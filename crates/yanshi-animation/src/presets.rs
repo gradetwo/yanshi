@@ -816,6 +816,7 @@ pub fn tadpoles_looking_for_mama(
                 stagger_mode: crate::text_and_fx::TextStaggerMode::None,
                 stagger_start_frame: 0,
                 stagger_delay_frames: 2.0,
+                path_points: None,
                 typewriter_chars_per_sec: 5.0,
         },
     });
@@ -850,6 +851,7 @@ pub fn tadpoles_looking_for_mama(
                 kind: "climax".into(),
             },
         ],
+        variables: Default::default(),
     }
 }
 
@@ -1443,6 +1445,7 @@ INK & MOTION ENGINE"
                 stagger_mode: crate::text_and_fx::TextStaggerMode::None,
                 stagger_start_frame: 0,
                 stagger_delay_frames: 2.0,
+                path_points: None,
                 typewriter_chars_per_sec: 16.0,
         },
     });
@@ -1465,6 +1468,7 @@ INK & MOTION ENGINE"
             label: "产品入场".into(),
             kind: "hero".into(),
         }],
+        variables: Default::default(),
     }
 }
 
@@ -1654,6 +1658,7 @@ pub fn cartoon_rig_bounce(
         post_process: crate::timeline::PostProcess::default(),
         markers: Vec::new(),
         transitions: Vec::new(),
+        variables: Default::default(),
     }
 }
 

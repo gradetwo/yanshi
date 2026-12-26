@@ -15,7 +15,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
 use yanshi_animation::{
-    audit_project_diagnostics, encode_base64, export_animation, presets, AnimTrack,
+    audit_project_diagnostics, encode_base64, export_animation, presets, shot_recipes, AnimTrack,
     AnimationEngine, AnimationProject,
     BlendMode, Camera2D, DropShadow, Easing, ExportFormat, ExportOptions, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, LayerEffects, LightSweep, LoopMode, MotionPath,
@@ -257,6 +257,7 @@ fn normalize_shape_tag(raw: &str) -> String {
         "ellipse" => "ellipse".to_owned(),
         "rect" | "rectangle" => "rect".to_owned(),
         "roundedrect" | "rounded_rect" | "round_rect" => "rounded_rect".to_owned(),
+        "brushstroke" | "brush_stroke" | "brush" => "brush_stroke".to_owned(),
         "polygon" => "polygon".to_owned(),
         "polyline" | "line" => "polyline".to_owned(),
         "ring" | "arc" => "ring".to_owned(),
@@ -617,6 +618,10 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(0.0, 1.0) as f32;
+    let perceptual_scale = obj
+        .get("perceptual_scale")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(LayerEffects {
         drop_shadow,
         glow,
@@ -628,6 +633,7 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
         trim_start_frame,
         trim_end_frame,
         motion_blur_shutter,
+        perceptual_scale,
     })
 }
 
@@ -666,6 +672,11 @@ fn parse_transitions(val: Option<&Value>) -> Result<Vec<TransitionClip>> {
             "iris_circle" | "iris" => (TransitionKind::IrisCircle, [8, 10, 14, 255]),
             "wipe_left" => (TransitionKind::WipeLeft, [8, 10, 14, 255]),
             "wipe_right" => (TransitionKind::WipeRight, [8, 10, 14, 255]),
+            "blur_slide" | "blurslide" => (TransitionKind::BlurSlide, [255, 255, 255, 255]),
+            "zoom_blur" | "zoomblur" => (TransitionKind::ZoomBlur, [255, 255, 255, 255]),
+            "film_burn" | "filmburn" => (TransitionKind::FilmBurn, [255, 165, 60, 230]),
+            "glow_dissolve" | "dissolve" => (TransitionKind::GlowDissolve, [10, 12, 18, 255]),
+            "flash_cut" | "flash" => (TransitionKind::FlashCut, [255, 255, 255, 240]),
             other => {
                 return Err(err_detail!(
                     InvalidArgument,
@@ -1172,6 +1183,12 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
         }
     } else if let Some(preset) = args.get("preset").and_then(Value::as_str) {
         match preset {
+            "shot_recipes" | "shotcraft" => {
+                shot_recipes::build_shot_recipes_showcase_project(width, height, fps)
+            }
+            "painterly_story" | "painterly" => {
+                shot_recipes::build_painterly_procedural_project(width, height, fps)
+            }
             "tadpoles" | "ink" | "tadpoles_looking_for_mama" => {
                 presets::tadpoles_looking_for_mama(width, height, fps, total_frames)
             }
@@ -1215,6 +1232,7 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
             markers: Vec::new(),
             post_process: PostProcess::default(),
             transitions: Vec::new(),
+            variables: Default::default(),
         }
     };
 
@@ -1613,6 +1631,10 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     "fade_up" | "fadeup" => TextStaggerMode::FadeUp,
                     "pop_scale" | "pop" => TextStaggerMode::PopScale,
                     "slide_left" | "slide" => TextStaggerMode::SlideLeft,
+                    "clip_slide_up" | "clip_up" => TextStaggerMode::ClipSlideUp,
+                    "word_fade_up" => TextStaggerMode::WordFadeUp,
+                    "word_clip_slide_up" | "word_clip_up" => TextStaggerMode::WordClipSlideUp,
+                    "line_clip_slide_up" | "line_clip_up" => TextStaggerMode::LineClipSlideUp,
                     _ => TextStaggerMode::None,
                 };
                 let stagger_start_frame = args
@@ -1647,6 +1669,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     stagger_mode,
                     stagger_start_frame,
                     stagger_delay_frames,
+                    path_points: None,
                 }
             }
             "particles" => {
@@ -1717,6 +1740,8 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     .as_str()
                 {
                     "radial" => GradientKind::Radial,
+                    "linear_oklch" | "oklch" => GradientKind::LinearOklch,
+                    "radial_oklch" => GradientKind::RadialOklch,
                     _ => GradientKind::Linear,
                 };
                 let angle_deg = args.get("angle_deg").and_then(Value::as_f64).unwrap_or(90.0) as f32;
@@ -2375,6 +2400,8 @@ pub(super) fn write_export_animation_video(
         Some("gif") => ExportFormat::Gif,
         Some("apng") => ExportFormat::Apng,
         Some("png_sequence" | "png") => ExportFormat::PngSequence,
+        Some("otio" | "opentimelineio") => ExportFormat::OpenTimelineIo,
+        Some("jianying" | "capcut" | "jy") => ExportFormat::JianYingDraft,
         _ => ExportFormat::from_path(&guarded),
     };
     let scale = args

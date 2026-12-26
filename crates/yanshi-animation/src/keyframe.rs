@@ -293,6 +293,131 @@ impl Default for Transform2D {
     }
 }
 
+fn lerp_perceptual_scale_scalar(a: f32, b: f32, t: f32) -> f32 {
+    // Remotion perceptual-scale: interpolate signed visual area (scale * |scale|) linearly
+    // so optical zoom velocity feels constant instead of slow-then-rushing.
+    let area_a = a * a.abs();
+    let area_b = b * b.abs();
+    let area = area_a + (area_b - area_a) * t;
+    area.signum() * area.abs().sqrt()
+}
+
+impl Transform2D {
+    /// 感知面积线性缩放插值（借鉴 Remotion `output: 'perceptual-scale'`）。
+    #[must_use]
+    pub fn lerp_perceptual_scale(&self, other: &Self, t: f32) -> Self {
+        Self {
+            tx: self.tx.lerp(&other.tx, t),
+            ty: self.ty.lerp(&other.ty, t),
+            sx: lerp_perceptual_scale_scalar(self.sx, other.sx, t),
+            sy: lerp_perceptual_scale_scalar(self.sy, other.sy, t),
+            rot_deg: self.rot_deg.lerp(&other.rot_deg, t),
+            skew_x_deg: self.skew_x_deg.lerp(&other.skew_x_deg, t),
+            skew_y_deg: self.skew_y_deg.lerp(&other.skew_y_deg, t),
+            pivot_x: self.pivot_x.lerp(&other.pivot_x, t),
+            pivot_y: self.pivot_y.lerp(&other.pivot_y, t),
+            opacity: self.opacity.lerp(&other.opacity, t).clamp(0.0, 1.0),
+        }
+    }
+}
+
+impl AnimTrack<Transform2D> {
+    /// 按感知缩放（面积线性）求值 2D 变换轨道。
+    #[must_use]
+    pub fn eval_perceptual_scale(&self, frame: f32) -> Transform2D {
+        if self.keyframes.is_empty() {
+            return self.default_value;
+        }
+        if frame <= self.keyframes[0].frame {
+            return self.keyframes[0].value;
+        }
+        let last = &self.keyframes[self.keyframes.len() - 1];
+        if frame >= last.frame {
+            return last.value;
+        }
+        let idx = self
+            .keyframes
+            .partition_point(|k| k.frame <= frame)
+            .saturating_sub(1);
+        let a = &self.keyframes[idx];
+        let b = &self.keyframes[idx + 1];
+        let span = (b.frame - a.frame).max(1e-5);
+        let raw_t = ((frame - a.frame) / span).clamp(0.0, 1.0);
+        let eased = a.easing.eval(raw_t);
+        a.value.lerp_perceptual_scale(&b.value, eased)
+    }
+}
+
+/// OKLCH 感知均匀色彩空间插值（避免高饱和度补色在 sRGB 中间发灰脏色）。
+#[must_use]
+#[allow(clippy::excessive_precision)]
+pub fn oklch_lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
+    let t = t.clamp(0.0, 1.0);
+    let to_lin = |c: u8| -> f32 {
+        let s = c as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let to_srgb = |l: f32| -> u8 {
+        let l = l.clamp(0.0, 1.0);
+        let s = if l <= 0.0031308 {
+            12.92 * l
+        } else {
+            1.055 * l.powf(1.0 / 2.4) - 0.055
+        };
+        (s.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    let rgb_to_oklab = |c: [u8; 4]| -> (f32, f32, f32) {
+        let r = to_lin(c[0]);
+        let g = to_lin(c[1]);
+        let bl = to_lin(c[2]);
+        let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * bl).cbrt();
+        let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * bl).cbrt();
+        let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * bl).cbrt();
+        (
+            0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+        )
+    };
+    let (l1, a1, b1) = rgb_to_oklab(a);
+    let (l2, a2, b2) = rgb_to_oklab(b);
+    let c1 = a1.hypot(b1);
+    let c2 = a2.hypot(b2);
+    let l = l1 + (l2 - l1) * t;
+    let c = c1 + (c2 - c1) * t;
+    let (oa, ob) = if c1 < 1e-4 || c2 < 1e-4 {
+        (a1 + (a2 - a1) * t, b1 + (b2 - b1) * t)
+    } else {
+        let h1 = b1.atan2(a1);
+        let h2 = b2.atan2(a2);
+        let mut dh = h2 - h1;
+        if dh > std::f32::consts::PI {
+            dh -= std::f32::consts::TAU;
+        } else if dh < -std::f32::consts::PI {
+            dh += std::f32::consts::TAU;
+        }
+        let h = h1 + dh * t;
+        (c * h.cos(), c * h.sin())
+    };
+    let l_ = l + 0.3963377774 * oa + 0.2158037573 * ob;
+    let m_ = l - 0.1055613458 * oa - 0.0638541728 * ob;
+    let s_ = l - 0.0894841775 * oa - 1.2914855480 * ob;
+    let ll = l_ * l_ * l_;
+    let mm = m_ * m_ * m_;
+    let ss = s_ * s_ * s_;
+    let r = 4.0767416621 * ll - 3.3077115913 * mm + 0.2309699292 * ss;
+    let g = -1.2684380046 * ll + 2.6097574011 * mm - 0.3413193965 * ss;
+    let bl = -0.0041960863 * ll - 0.7034186147 * mm + 1.7076147010 * ss;
+    let alpha = (a[3] as f32 + (b[3] as f32 - a[3] as f32) * t)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    [to_srgb(r), to_srgb(g), to_srgb(bl), alpha]
+}
+
 impl Interpolate for Transform2D {
     fn lerp(&self, other: &Self, t: f32) -> Self {
         Self {

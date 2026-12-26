@@ -16,6 +16,7 @@ pub mod export;
 pub mod ink_motion;
 pub mod keyframe;
 pub mod presets;
+pub mod shot_recipes;
 pub mod rig;
 pub mod text_and_fx;
 
@@ -24,8 +25,8 @@ pub mod timeline;
 
 pub use camera::{Camera2D, CameraSample};
 pub use compositor::{audit_project_diagnostics, AnimationEngine, ProjectDiagnostics};
-pub use export::{export_animation, ExportError, ExportFormat, ExportOptions, ExportReport};
-pub use keyframe::{Affine2D, AnimTrack, Easing, Interpolate, Keyframe, Transform2D};
+pub use export::{build_jianying_draft_json, build_otio_timeline_json, export_animation, ExportError, ExportFormat, ExportOptions, ExportReport};
+pub use keyframe::{oklch_lerp_rgba, Affine2D, AnimTrack, Easing, Interpolate, Keyframe, Transform2D};
 pub use rig::{
     BoneAttachment, BoneAttachmentShape, BoneDef, Rig2D, SolvedBone, TwoBoneIkConstraint,
 };
@@ -162,6 +163,7 @@ mod integration_tests {
             post_process: PostProcess::default(),
             markers: Vec::new(),
             transitions: Vec::new(),
+            variables: Default::default(),
         };
 
         let mut engine = AnimationEngine::new(proj);
@@ -232,6 +234,7 @@ mod integration_tests {
             post_process: PostProcess::default(),
             markers: Vec::new(),
             transitions: Vec::new(),
+            variables: Default::default(),
         };
 
         let mut engine = AnimationEngine::new(project);
@@ -365,6 +368,7 @@ mod integration_tests {
             ],
             markers: Vec::new(),
             transitions: Vec::new(),
+            variables: Default::default(),
         };
 
         // Round-trip JSON serialization
@@ -490,6 +494,7 @@ mod integration_tests {
             ],
             markers: Vec::new(),
             transitions: Vec::new(),
+            variables: Default::default(),
         };
 
         let mut engine = AnimationEngine::new(project);
@@ -565,6 +570,7 @@ mod integration_tests {
             }],
             markers: Vec::new(),
             transitions: Vec::new(),
+            variables: Default::default(),
         };
         let mut e_raw = AnimationEngine::new(make_bmp_proj(encode_base64(&raw_rgba)));
         let mut e_png = AnimationEngine::new(make_bmp_proj(encode_base64(&png_bytes)));
@@ -738,6 +744,7 @@ mod integration_tests {
                         stagger_mode: TextStaggerMode::FadeUp,
                         stagger_start_frame: 2,
                         stagger_delay_frames: 1.5,
+                        path_points: None,
                     },
                 },
             ],
@@ -748,6 +755,7 @@ mod integration_tests {
                 kind: TransitionKind::InkWashWipe,
                 color: [4, 5, 8, 255],
             }],
+            variables: Default::default(),
         };
 
         let mut engine = AnimationEngine::new(proj);
@@ -947,6 +955,7 @@ mod integration_tests {
                     stagger_mode: TextStaggerMode::None,
                     stagger_start_frame: 0,
                     stagger_delay_frames: 0.0,
+                    path_points: None,
                 },
             )
         };
@@ -967,6 +976,7 @@ mod integration_tests {
             tracks: vec![t_poly, t_ring, t_blur, t_neg, t_txt1, t_txt2],
             markers: Vec::new(),
             transitions: Vec::new(),
+            variables: Default::default(),
         };
 
         let diag = audit_project_diagnostics(&proj);
@@ -1003,5 +1013,70 @@ mod integration_tests {
             }
         }
         assert!(red_span >= 18, "shutter motion blur should widen red span beyond 16px, got {red_span}");
+    }
+
+    #[test]
+    fn shotcraft_remotion_iart_full_suite() {
+        // 1. Perceptual Scale: area-linear midpoint between 0.0 and 2.0 is sqrt(2) ≈ 1.414 (not 1.0)
+        let a = Transform2D { sx: 0.0, sy: 0.0, ..Default::default() };
+        let b = Transform2D { sx: 2.0, sy: 2.0, ..Default::default() };
+        let mid = a.lerp_perceptual_scale(&b, 0.5);
+        assert!((mid.sx - std::f32::consts::SQRT_2).abs() < 0.02, "perceptual scale mid={}", mid.sx);
+
+        // 2. OKLCH color interpolation between saturated red and cyan stays vibrant (not muddy grey)
+        let mid_oklch = oklch_lerp_rgba([255, 0, 80, 255], [0, 220, 255, 255], 0.5);
+        let max_ch = mid_oklch[0].max(mid_oklch[1]).max(mid_oklch[2]);
+        let min_ch = mid_oklch[0].min(mid_oklch[1]).min(mid_oklch[2]);
+        assert!(max_ch - min_ch > 80, "OKLCH midpoint must remain vibrant, got {:?}", mid_oklch);
+
+        // 3. Shot recipes showcase project + variable substitution + cinema transitions + OTIO/JianYing export
+        let mut proj = shot_recipes::build_shot_recipes_showcase_project(320, 180, 24);
+        proj.variables.insert("brand".into(), "ACME".into());
+        let mut engine = AnimationEngine::new(proj);
+        assert!(engine.project().title.contains("ACME"), "variables must substitute title");
+
+        // Render 4 distinct shots + transition midpoints
+        let f12 = engine.render_frame(12);   // text_as_mask
+        let f45 = engine.render_frame(45);   // BlurSlide transition
+        let f68 = engine.render_frame(68);   // kinetic_word_tunnel + Text on Path
+        let f90 = engine.render_frame(90);   // FilmBurn transition
+        let f112 = engine.render_frame(112); // axis_rescale_chart
+        let f160 = engine.render_frame(160); // bento_grid_zoom
+        assert_ne!(f12, f68);
+        assert_ne!(f68, f112);
+        assert_ne!(f112, f160);
+        assert_ne!(f45, f90);
+
+        // Export OTIO & JianYing draft JSON
+        let tmp_otio = std::env::temp_dir().join("yanshi_suite_test.otio");
+        let tmp_jy = std::env::temp_dir().join("yanshi_suite_jy");
+        let _ = std::fs::remove_file(&tmp_otio);
+        let _ = std::fs::remove_dir_all(&tmp_jy);
+
+        export_animation(
+            &mut engine,
+            &tmp_otio,
+            ExportOptions { format: ExportFormat::OpenTimelineIo, ..Default::default() },
+        ).expect("otio export");
+        let otio_txt = std::fs::read_to_string(&tmp_otio).expect("read otio");
+        assert!(otio_txt.contains("Timeline.1"));
+
+        export_animation(
+            &mut engine,
+            &tmp_jy,
+            ExportOptions { format: ExportFormat::JianYingDraft, ..Default::default() },
+        ).expect("jianying export");
+        let jy_txt = std::fs::read_to_string(tmp_jy.join("draft_content.json")).expect("read jy");
+        assert!(jy_txt.contains("yanshi_jianying_draft"));
+        assert!(jy_txt.contains("track_text_main"));
+        let _ = std::fs::remove_file(&tmp_otio);
+        let _ = std::fs::remove_dir_all(&tmp_jy);
+
+        // 4. Painterly procedural BrushStroke (Ink/Watercolor/Oil/Marker/Pencil) + Trim Paths
+        let p_proj = shot_recipes::build_painterly_procedural_project(320, 180, 24);
+        let mut p_eng = AnimationEngine::new(p_proj);
+        let pf0 = p_eng.render_frame(0);
+        let pf80 = p_eng.render_frame(80);
+        assert_ne!(pf0, pf80, "painterly trim paths must paint strokes over time");
     }
 }
