@@ -1,6 +1,7 @@
 //! 帧合成器：层级元素组变换、抗锯齿矢量光栅化、矢量变形插值、2D 骨骼渲染、
 //! 水墨物理合成、宣纸锁屏纹理、多平面景深模糊与洋葱皮预览。
 
+use crate::oklch_lerp_rgba;
 use crate::text_and_fx::{TextAlign, 
     apply_layer_effects_in_place, apply_light_sweep_in_place, apply_line_boil_in_place,
     rasterize_particles_rgba, rasterize_text_rgba, running_sum_blur_f32,
@@ -13,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ink_motion::InkTrackRuntime;
 use crate::keyframe::{Affine2D, Interpolate};
 use crate::rig::{BoneAttachmentShape, Rig2D};
-use crate::timeline::{
+use crate::timeline::{BrushMedium, 
     AnimationProject, BlendMode, CelFrame, GradientKind, GradientStop, LoopMode, MorphKeyframe,
     OnionSkinConfig, PaperLockMode, PostProcess, RevealKind, RevealMask, Track, TrackKind,
     TransitionClip, TransitionKind,
@@ -38,7 +39,8 @@ pub struct AnimationEngine {
 impl AnimationEngine {
     /// 基于 `AnimationProject` 初始化合成引擎并预烘焙静态层与宣纸底纸。
     #[must_use]
-    pub fn new(project: AnimationProject) -> Self {
+    pub fn new(mut project: AnimationProject) -> Self {
+        project.apply_variables();
         let mut static_cache = BTreeMap::new();
         let mut static_bboxes = BTreeMap::new();
         let mut prebaked_effects = BTreeSet::new();
@@ -115,6 +117,7 @@ impl AnimationEngine {
                     stagger_mode: TextStaggerMode::None,
                     stagger_start_frame,
                     stagger_delay_frames,
+                    path_points,
                 } => {
                     // 非打字机静态文字：启动时一次性预烘焙字形 + 图层特效，避免每帧重复光栅化与高斯模糊
                     let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
@@ -143,6 +146,7 @@ impl AnimationEngine {
                             stagger_mode: TextStaggerMode::None,
                             stagger_start_frame: *stagger_start_frame,
                             stagger_delay_frames: *stagger_delay_frames,
+                            path_points: path_points.as_deref(),
                             frame: 0.0,
                             fps: project.fps,
                         },
@@ -537,6 +541,7 @@ impl AnimationEngine {
                     stagger_mode,
                     stagger_start_frame,
                     stagger_delay_frames,
+                    path_points,
                 } => {
                     let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
                     rasterize_text_rgba(
@@ -564,6 +569,7 @@ impl AnimationEngine {
                             stagger_mode: *stagger_mode,
                             stagger_start_frame: *stagger_start_frame,
                             stagger_delay_frames: *stagger_delay_frames,
+                            path_points: path_points.as_deref(),
                             frame: q_frame_f,
                             fps: self.project.fps,
                         },
@@ -863,6 +869,7 @@ impl AnimationEngine {
                 stagger_mode,
                 stagger_start_frame,
                 stagger_delay_frames,
+                path_points,
             } = &track.content
             {
                 let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
@@ -891,6 +898,7 @@ impl AnimationEngine {
                         stagger_mode: *stagger_mode,
                         stagger_start_frame: *stagger_start_frame,
                         stagger_delay_frames: *stagger_delay_frames,
+                        path_points: path_points.as_deref(),
                         frame: q_frame_f,
                         fps: self.project.fps,
                     },
@@ -1020,7 +1028,11 @@ fn eval_track_hierarchy(
         crate::timeline::ExposureMode::OnOnes => frame_f,
         other => other.quantize_frame(frame_u) as f32,
     };
-    let mut tf = track.transform.sample(q_f);
+    let mut tf = if track.effects.perceptual_scale {
+        track.transform.eval_perceptual_scale(q_f)
+    } else {
+        track.transform.sample(q_f)
+    };
     if let Some(mp) = &track.motion_path {
         if let Some((mx, my, opt_deg)) = mp.sample(q_f) {
             tf.tx += mx;
@@ -1414,6 +1426,169 @@ fn rasterize_shape(buf: &mut [u8], w: u32, h: u32, shape: &VectorShape) {
             *end_deg,
             *fill,
         ),
+        VectorShape::BrushStroke {
+            points,
+            width,
+            color,
+            medium,
+            seed,
+        } => rasterize_brush_stroke(buf, w, h, points, *width, *color, *medium, *seed),
+    }
+}
+
+/// 程序化原生媒介手绘笔触光栅化（水墨/水彩/马克笔/油画/铅笔）。
+#[allow(clippy::too_many_arguments)]
+fn rasterize_brush_stroke(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    points: &[[f32; 2]],
+    width: f32,
+    color: [u8; 4],
+    medium: BrushMedium,
+    seed: u32,
+) {
+    if points.len() < 2 || width <= 0.2 || color[3] == 0 {
+        return;
+    }
+    let mut cum = Vec::with_capacity(points.len());
+    cum.push(0.0f32);
+    let mut total_len = 0.0f32;
+    for seg in points.windows(2) {
+        total_len += (seg[1][0] - seg[0][0]).hypot(seg[1][1] - seg[0][1]);
+        cum.push(total_len);
+    }
+    if total_len < 1e-3 {
+        return;
+    }
+    let hash01 = |i: u32, j: u32| -> f32 {
+        let mut x = i.wrapping_mul(374_761_393)
+            ^ j.wrapping_mul(668_265_263)
+            ^ seed.wrapping_mul(2_246_822_519);
+        x = (x ^ (x >> 13)).wrapping_mul(1_274_126_177);
+        ((x ^ (x >> 16)) & 0xFFFF) as f32 / 65535.0
+    };
+
+    let step = (width * 0.18).clamp(1.2, 4.5);
+    let steps = (total_len / step).ceil().max(2.0) as usize;
+    let base_r = (width * 0.5).max(0.8);
+
+    for si in 0..=steps {
+        let frac = si as f32 / steps as f32;
+        let s = frac * total_len;
+        let mut seg_i = cum.partition_point(|&d| d < s).saturating_sub(1);
+        if seg_i >= points.len() - 1 {
+            seg_i = points.len() - 2;
+        }
+        let seg_len = (cum[seg_i + 1] - cum[seg_i]).max(1e-5);
+        let lf = ((s - cum[seg_i]) / seg_len).clamp(0.0, 1.0);
+        let p0 = points[seg_i];
+        let p1 = points[seg_i + 1];
+        let cx = p0[0] + (p1[0] - p0[0]) * lf;
+        let cy = p0[1] + (p1[1] - p0[1]) * lf;
+        let ang = (p1[1] - p0[1]).atan2(p1[0] - p0[0]);
+        let (sin_a, cos_a) = ang.sin_cos();
+        let nx = -sin_a;
+        let ny = cos_a;
+
+        let taper = match medium {
+            BrushMedium::Ink => {
+                let head = (frac / 0.14).clamp(0.28, 1.0);
+                let tail = ((1.0 - frac) / 0.22).clamp(0.16, 1.0);
+                head.min(tail) * (0.9 + 0.14 * (frac * 14.0).sin())
+            }
+            BrushMedium::Watercolor => 0.85 + 0.22 * (frac * 9.0 + seed as f32).sin(),
+            BrushMedium::Marker => 1.0,
+            BrushMedium::Oil => 0.78 + 0.25 * (frac * 6.0).sin().abs(),
+            BrushMedium::Pencil => 0.7 + 0.3 * hash01(si as u32, 3),
+        };
+        let r = (base_r * taper).max(0.7);
+        let pad = r + 2.5;
+        let x0 = ((cx - pad).floor() as i32).clamp(0, w as i32) as u32;
+        let x1 = ((cx + pad).ceil() as i32).clamp(0, w as i32) as u32;
+        let y0 = ((cy - pad).floor() as i32).clamp(0, h as i32) as u32;
+        let y1 = ((cy + pad).ceil() as i32).clamp(0, h as i32) as u32;
+
+        for py in y0..y1 {
+            let dy = py as f32 + 0.5 - cy;
+            for px in x0..x1 {
+                let dx = px as f32 + 0.5 - cx;
+                let along = dx * cos_a + dy * sin_a;
+                let across = dx * nx + dy * ny;
+                let dist = dx.hypot(dy);
+                let mut col = color;
+                let cov = match medium {
+                    BrushMedium::Ink => {
+                        let edge = (r + 0.6 - dist).clamp(0.0, 1.0);
+                        if edge <= 0.0 {
+                            0.0
+                        } else {
+                            let bristle_id = ((across / r.max(1.0) + 1.0) * 7.0) as u32;
+                            let dry = if frac > 0.58 && hash01(bristle_id, seed) > (1.35 - frac * 0.75) {
+                                0.22
+                            } else {
+                                1.0
+                            };
+                            edge * dry * 0.65
+                        }
+                    }
+                    BrushMedium::Watercolor => {
+                        let norm = dist / r.max(0.5);
+                        if norm >= 1.15 {
+                            0.0
+                        } else {
+                            let soft = (1.15 - norm).clamp(0.0, 1.0);
+                            let rim = if norm > 0.68 { 1.32 } else { 0.85 };
+                            if norm > 0.72 {
+                                col[0] = (col[0] as f32 * 0.86) as u8;
+                                col[1] = (col[1] as f32 * 0.86) as u8;
+                                col[2] = (col[2] as f32 * 0.88) as u8;
+                            }
+                            (soft * 0.26 * rim).min(0.45)
+                        }
+                    }
+                    BrushMedium::Marker => {
+                        let ca = 0.819f32;
+                        let sa = 0.573f32;
+                        let u_nib = (dx * ca + dy * sa).abs();
+                        let v_nib = (-dx * sa + dy * ca).abs();
+                        let cu = (r * 0.36 + 0.5 - u_nib).clamp(0.0, 1.0);
+                        let cv = (r * 1.05 + 0.5 - v_nib).clamp(0.0, 1.0);
+                        cu * cv * 0.32
+                    }
+                    BrushMedium::Oil => {
+                        let edge = (r + 0.5 - dist).clamp(0.0, 1.0);
+                        if edge <= 0.0 {
+                            0.0
+                        } else {
+                            let ridge = (across / r.max(1.0) * 6.0).sin() * 0.5 + 0.5;
+                            let hi = (ridge * 22.0) as i32 - 8;
+                            col[0] = (col[0] as i32 + hi).clamp(0, 255) as u8;
+                            col[1] = (col[1] as i32 + hi).clamp(0, 255) as u8;
+                            col[2] = (col[2] as i32 + hi).clamp(0, 255) as u8;
+                            edge * (0.45 + 0.35 * ridge)
+                        }
+                    }
+                    BrushMedium::Pencil => {
+                        let edge = (r + 0.5 - dist).clamp(0.0, 1.0);
+                        if edge <= 0.0 {
+                            0.0
+                        } else {
+                            let grain = hash01(px, py);
+                            let along_skip = (along.abs() < r * 0.85) as u8 as f32;
+                            if grain > 0.38 {
+                                edge * along_skip * (0.28 + 0.45 * grain)
+                            } else {
+                                0.0
+                            }
+                        }
+                    }
+                };
+                if cov > 0.004 {
+                    blend_pixel_src_over(buf, w, px, py, col, cov);
+                }
+            }
+        }
     }
 }
 
@@ -2193,8 +2368,8 @@ fn rasterize_gradient_rgba(
     }
     let mut sorted: Vec<GradientStop> = stops.to_vec();
     sorted.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    let use_oklch = matches!(kind, GradientKind::LinearOklch | GradientKind::RadialOklch);
     let sample_stop = |t: f32, x: u32, y: u32| -> [u8; 4] {
-        // 交错梯度噪声抖动（±0.5/255），彻底消除暗调影棚渐变 8-bit 色带
         let ign = (52.982_918 * ((x as f32 * 0.067_110_56 + y as f32 * 0.005_837_15).fract())).fract();
         let dither = ign - 0.5;
         let tc = t.clamp(0.0, 1.0);
@@ -2210,6 +2385,15 @@ fn rasterize_gradient_rgba(
             let b = pair[1];
             if tc >= a.pos && tc <= b.pos {
                 let f = ((tc - a.pos) / (b.pos - a.pos).max(1e-5)).clamp(0.0, 1.0);
+                if use_oklch {
+                    let c = oklch_lerp_rgba(a.color, b.color, f);
+                    return [
+                        (c[0] as f32 + dither).clamp(0.0, 255.0).round() as u8,
+                        (c[1] as f32 + dither).clamp(0.0, 255.0).round() as u8,
+                        (c[2] as f32 + dither).clamp(0.0, 255.0).round() as u8,
+                        c[3],
+                    ];
+                }
                 return [
                     (a.color[0] as f32 * (1.0 - f) + b.color[0] as f32 * f + dither).clamp(0.0, 255.0).round() as u8,
                     (a.color[1] as f32 * (1.0 - f) + b.color[1] as f32 * f + dither).clamp(0.0, 255.0).round() as u8,
@@ -2224,7 +2408,7 @@ fn rasterize_gradient_rgba(
     let wf = w as f32;
     let hf = h as f32;
     match kind {
-        GradientKind::Linear => {
+        GradientKind::Linear | GradientKind::LinearOklch => {
             let rad = angle_deg.to_radians();
             let dir_x = rad.cos();
             let dir_y = rad.sin();
@@ -2244,7 +2428,7 @@ fn rasterize_gradient_rgba(
                 }
             }
         }
-        GradientKind::Radial => {
+        GradientKind::Radial | GradientKind::RadialOklch => {
             let cx = if center_x.abs() > 1e-3 || center_y.abs() > 1e-3 {
                 center_x
             } else {
@@ -2689,6 +2873,122 @@ fn apply_transitions_in_place(
                     }
                 }
             }
+            TransitionKind::BlurSlide => {
+                let peak = (std::f32::consts::PI * u).sin().clamp(0.0, 1.0);
+                let radius = (peak * wf * 0.055).round() as i32;
+                if radius >= 2 {
+                    let src = buf.to_vec();
+                    let taps = 9i32;
+                    let half = taps / 2;
+                    for y in 0..h {
+                        let row = (y * w) as usize * 4;
+                        for x in 0..w {
+                            let mut r = 0u32;
+                            let mut g = 0u32;
+                            let mut b = 0u32;
+                            for k in -half..=half {
+                                let sx = (x as i32 + k * radius / half.max(1)).clamp(0, w as i32 - 1) as usize;
+                                let o = row + sx * 4;
+                                r += src[o] as u32;
+                                g += src[o + 1] as u32;
+                                b += src[o + 2] as u32;
+                            }
+                            let off = row + (x as usize) * 4;
+                            buf[off] = (r / taps as u32) as u8;
+                            buf[off + 1] = (g / taps as u32) as u8;
+                            buf[off + 2] = (b / taps as u32) as u8;
+                        }
+                    }
+                }
+            }
+            TransitionKind::ZoomBlur => {
+                let peak = (std::f32::consts::PI * u).sin().clamp(0.0, 1.0);
+                let strength = peak * 0.14;
+                if strength > 0.005 {
+                    let src = buf.to_vec();
+                    let cx = wf * 0.5;
+                    let cy = hf * 0.5;
+                    const SAMPLES: usize = 7;
+                    for y in 0..h {
+                        let dy = y as f32 - cy;
+                        let row = (y * w) as usize * 4;
+                        for x in 0..w {
+                            let dx = x as f32 - cx;
+                            let mut r = 0u32;
+                            let mut g = 0u32;
+                            let mut b = 0u32;
+                            for s in 0..SAMPLES {
+                                let f = 1.0 - strength * (s as f32 / (SAMPLES - 1) as f32);
+                                let sx = (cx + dx * f).round().clamp(0.0, wf - 1.0) as usize;
+                                let sy = (cy + dy * f).round().clamp(0.0, hf - 1.0) as usize;
+                                let o = (sy * w as usize + sx) * 4;
+                                r += src[o] as u32;
+                                g += src[o + 1] as u32;
+                                b += src[o + 2] as u32;
+                            }
+                            let off = row + (x as usize) * 4;
+                            buf[off] = (r / SAMPLES as u32) as u8;
+                            buf[off + 1] = (g / SAMPLES as u32) as u8;
+                            buf[off + 2] = (b / SAMPLES as u32) as u8;
+                        }
+                    }
+                }
+            }
+            TransitionKind::FilmBurn => {
+                let peak = (std::f32::consts::PI * u).sin().clamp(0.0, 1.0);
+                let cx = wf * (0.25 + 0.5 * u);
+                let cy = hf * 0.48;
+                let max_r = wf.hypot(hf) * 0.65;
+                for y in 0..h {
+                    let row = (y * w) as usize * 4;
+                    let dy = y as f32 - cy;
+                    for x in 0..w {
+                        let dx = x as f32 - cx;
+                        let n = ((x as f32 * 0.015).sin() * (y as f32 * 0.013).cos()) * 0.18;
+                        let d = (dx.hypot(dy) / max_r + n).clamp(0.0, 1.2);
+                        let glow = ((1.0 - d * 0.85).max(0.0) * peak * 1.35).clamp(0.0, 1.0);
+                        if glow <= 0.005 {
+                            continue;
+                        }
+                        let off = row + (x as usize) * 4;
+                        let core = (glow * glow).min(1.0);
+                        let add_r = (glow * 255.0 + core * 120.0) * base_a;
+                        let add_g = (glow * 128.0 + core * 145.0) * base_a;
+                        let add_b = (glow * 34.0 + core * 110.0) * base_a;
+                        buf[off] = (buf[off] as f32 + add_r).min(255.0) as u8;
+                        buf[off + 1] = (buf[off + 1] as f32 + add_g).min(255.0) as u8;
+                        buf[off + 2] = (buf[off + 2] as f32 + add_b).min(255.0) as u8;
+                    }
+                }
+            }
+            TransitionKind::GlowDissolve => {
+                let peak = (std::f32::consts::PI * u).sin().clamp(0.0, 1.0);
+                for y in 0..h {
+                    let row = (y * w) as usize * 4;
+                    for x in 0..w {
+                        let off = row + (x as usize) * 4;
+                        let lum = (buf[off] as f32 * 0.299 + buf[off + 1] as f32 * 0.587 + buf[off + 2] as f32 * 0.114) / 255.0;
+                        let edge_dist = (lum - peak).abs();
+                        let rim = (1.0 - edge_dist / 0.16).clamp(0.0, 1.0) * peak;
+                        let wash = (peak * 0.85 * base_a).clamp(0.0, 1.0);
+                        for c in 0..3 {
+                            let base_v = buf[off + c] as f32 * (1.0 - wash) + col[c] as f32 * wash;
+                            buf[off + c] = (base_v + rim * 180.0).clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                }
+            }
+            TransitionKind::FlashCut => {
+                let peak = (std::f32::consts::PI * u).sin().clamp(0.0, 1.0);
+                let flash = (peak * peak * base_a).clamp(0.0, 1.0);
+                if flash > 0.004 {
+                    for px in buf.chunks_exact_mut(4) {
+                        px[0] = (px[0] as f32 + (col[0] as f32 - px[0] as f32) * flash).clamp(0.0, 255.0) as u8;
+                        px[1] = (px[1] as f32 + (col[1] as f32 - px[1] as f32) * flash).clamp(0.0, 255.0) as u8;
+                        px[2] = (px[2] as f32 + (col[2] as f32 - px[2] as f32) * flash).clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
         }
     }
 }
@@ -2788,6 +3088,49 @@ fn trim_vector_shape(shape: &VectorShape, progress: f32) -> Option<VectorShape> 
             r1: *r0 + (*r1 - *r0) * t,
             color: *color,
         }),
+        VectorShape::BrushStroke {
+            points,
+            width,
+            color,
+            medium,
+            seed,
+        } => {
+            if points.len() < 2 {
+                return Some(shape.clone());
+            }
+            let mut seg_lens = Vec::with_capacity(points.len() - 1);
+            let mut total = 0.0f32;
+            for seg in points.windows(2) {
+                let d = (seg[1][0] - seg[0][0]).hypot(seg[1][1] - seg[0][1]);
+                seg_lens.push(d);
+                total += d;
+            }
+            if total <= 1e-4 {
+                return Some(shape.clone());
+            }
+            let target = total * t;
+            let mut out_pts = Vec::with_capacity(points.len());
+            out_pts.push(points[0]);
+            let mut acc = 0.0f32;
+            for (idx, &d) in seg_lens.iter().enumerate() {
+                if acc + d >= target {
+                    let frac = ((target - acc) / d.max(1e-5)).clamp(0.0, 1.0);
+                    let p0 = points[idx];
+                    let p1 = points[idx + 1];
+                    out_pts.push([p0[0] + (p1[0] - p0[0]) * frac, p0[1] + (p1[1] - p0[1]) * frac]);
+                    break;
+                }
+                acc += d;
+                out_pts.push(points[idx + 1]);
+            }
+            Some(VectorShape::BrushStroke {
+                points: out_pts,
+                width: *width,
+                color: *color,
+                medium: *medium,
+                seed: *seed,
+            })
+        }
         other => Some(other.clone()),
     }
 }

@@ -30,6 +30,14 @@ pub enum TextStaggerMode {
     PopScale,
     /// 逐字自右向左滑入显现。
     SlideLeft,
+    /// 逐字基线裁切遮罩滑出（苹果发布会与 Kinetic Typography 经典动效）。
+    ClipSlideUp,
+    /// 按词柔和上浮错峰。
+    WordFadeUp,
+    /// 按词基线裁切遮罩滑出。
+    WordClipSlideUp,
+    /// 按行基线裁切遮罩滑出。
+    LineClipSlideUp,
 }
 
 /// 程序化粒子类型（确定性无状态求值，支持任意帧随机跳转）。
@@ -166,6 +174,9 @@ pub struct LayerEffects {
     /// 轨道级电影快门运动模糊（0.0=关闭，0.5=180° 标准电影快门，上限 1.0）。
     #[serde(default)]
     pub motion_blur_shutter: f32,
+    /// 启用 Remotion 风格感知面积线性缩放（`sx`/`sy` 按视觉面积均匀过渡）。
+    #[serde(default)]
+    pub perceptual_scale: bool,
 }
 
 fn default_boil_fps() -> f32 { 8.0 }
@@ -412,6 +423,7 @@ pub struct TextRenderParams<'a> {
     pub stagger_mode: TextStaggerMode,
     pub stagger_start_frame: u32,
     pub stagger_delay_frames: f32,
+    pub path_points: Option<&'a [[f32; 2]]>,
     pub frame: f32,
     pub fps: u32,
 }
@@ -658,31 +670,93 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
             let baseline_y = params.y + ascent + line_idx as f32 * line_step;
             let mut pen_x = start_x;
             let mut prev_gid = None;
+            let mut word_idx: usize = 0;
+            let mut in_word = false;
+            let clip_y_max = (baseline_y + (-scaled.descent()).max(params.font_size * 0.22)).ceil() as i32;
+            let clip_y_min = (baseline_y - scaled.ascent() - params.font_size * 0.12).floor() as i32;
+            let is_clipped = matches!(
+                params.stagger_mode,
+                TextStaggerMode::ClipSlideUp
+                    | TextStaggerMode::WordClipSlideUp
+                    | TextStaggerMode::LineClipSlideUp
+            );
+
+            let path_cum: Option<(Vec<f32>, f32)> = params.path_points.and_then(|pts| {
+                if pts.len() < 2 {
+                    return None;
+                }
+                let mut cum = Vec::with_capacity(pts.len());
+                cum.push(0.0f32);
+                let mut total = 0.0f32;
+                for seg in pts.windows(2) {
+                    total += (seg[1][0] - seg[0][0]).hypot(seg[1][1] - seg[0][1]);
+                    cum.push(total);
+                }
+                if total > 1e-3 { Some((cum, total)) } else { None }
+            });
+            let mut path_dist = if let Some((_, total_len)) = &path_cum {
+                match params.align {
+                    TextAlign::Center => ((total_len - line_w) * 0.5).max(0.0),
+                    TextAlign::Right => (total_len - line_w).max(0.0),
+                    TextAlign::Left => 0.0,
+                }
+            } else {
+                0.0
+            };
 
             for ch in line.chars() {
                 if emitted >= visible_chars {
                     break;
                 }
+                if ch.is_whitespace() {
+                    if in_word {
+                        word_idx += 1;
+                        in_word = false;
+                    }
+                } else {
+                    in_word = true;
+                }
                 let char_idx = emitted;
                 emitted += 1;
                 let gid = font.glyph_id(ch);
                 if let Some(pg) = prev_gid {
-                    pen_x += scaled.kern(pg, gid);
+                    let k = scaled.kern(pg, gid);
+                    pen_x += k;
+                    path_dist += k;
                 }
+                let adv = scaled.h_advance(gid) + params.letter_spacing;
                 let (dx_off, dy_off, char_alpha, char_scale) =
                     if params.stagger_mode != TextStaggerMode::None {
                         let delay = params.stagger_delay_frames.max(0.5);
-                        let char_start = params.stagger_start_frame as f32 + char_idx as f32 * delay;
-                        let dur = 10.0f32;
+                        let unit_idx = match params.stagger_mode {
+                            TextStaggerMode::WordFadeUp | TextStaggerMode::WordClipSlideUp => word_idx,
+                            TextStaggerMode::LineClipSlideUp => line_idx,
+                            _ => char_idx,
+                        };
+                        let char_start = params.stagger_start_frame as f32 + unit_idx as f32 * delay;
+                        let dur = match params.stagger_mode {
+                            TextStaggerMode::ClipSlideUp
+                            | TextStaggerMode::WordClipSlideUp
+                            | TextStaggerMode::LineClipSlideUp => 12.0f32,
+                            _ => 10.0f32,
+                        };
                         let u = ((params.frame - char_start) / dur).clamp(0.0, 1.0);
                         if u <= 0.001 {
-                            pen_x += scaled.h_advance(gid) + params.letter_spacing;
+                            pen_x += adv;
+                            path_dist += adv;
                             prev_gid = Some(gid);
                             continue;
                         }
                         let e = 1.0 - (1.0 - u).powi(3);
                         match params.stagger_mode {
-                            TextStaggerMode::FadeUp => (0.0, (1.0 - e) * params.font_size * 0.55, e, 1.0),
+                            TextStaggerMode::FadeUp | TextStaggerMode::WordFadeUp => {
+                                (0.0, (1.0 - e) * params.font_size * 0.55, e, 1.0)
+                            }
+                            TextStaggerMode::ClipSlideUp
+                            | TextStaggerMode::WordClipSlideUp
+                            | TextStaggerMode::LineClipSlideUp => {
+                                (0.0, (1.0 - e) * params.font_size * 1.15, (u * 3.0).min(1.0), 1.0)
+                            }
                             TextStaggerMode::PopScale => {
                                 let sc = if u < 0.7 {
                                     0.4 + 0.72 * (u / 0.7)
@@ -698,25 +772,66 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
                         (0.0, 0.0, 1.0, 1.0)
                     };
                 let g_scale = PxScale::from((params.font_size * char_scale).clamp(6.0, 512.0));
-                let glyph = gid.with_scale_and_position(
-                    g_scale,
-                    ab_glyph::point(pen_x + dx_off, baseline_y + dy_off),
-                );
-                if let Some(outlined) = font.outline_glyph(glyph) {
-                    let bb = outlined.px_bounds();
-                    outlined.draw(|px, py, cov| {
-                        let ix = bb.min.x as i32 + px as i32;
-                        let iy = bb.min.y as i32 + py as i32;
-                        if ix >= 0 && iy >= 0 && (ix as u32) < w && (iy as u32) < h {
-                            let idx = (iy as u32 * w + ix as u32) as usize;
-                            let v = cov * char_alpha;
-                            if v > mask[idx] {
-                                mask[idx] = v;
+                if let (Some(pts), Some((cum, total_len))) = (params.path_points, &path_cum) {
+                    let s = (path_dist + adv * 0.5).clamp(0.0, *total_len);
+                    let mut seg_i = cum.partition_point(|&d| d < s).saturating_sub(1);
+                    if seg_i >= pts.len() - 1 {
+                        seg_i = pts.len() - 2;
+                    }
+                    let d0 = cum[seg_i];
+                    let d1 = cum[seg_i + 1];
+                    let frac = ((s - d0) / (d1 - d0).max(1e-5)).clamp(0.0, 1.0);
+                    let p0 = pts[seg_i];
+                    let p1 = pts[seg_i + 1];
+                    let anchor_x = p0[0] + (p1[0] - p0[0]) * frac;
+                    let anchor_y = p0[1] + (p1[1] - p0[1]) * frac;
+                    let angle = (p1[1] - p0[1]).atan2(p1[0] - p0[0]);
+                    let (sin_a, cos_a) = angle.sin_cos();
+                    let glyph = gid.with_scale_and_position(g_scale, ab_glyph::point(0.0, 0.0));
+                    if let Some(outlined) = font.outline_glyph(glyph) {
+                        let bb = outlined.px_bounds();
+                        let gx_mid = (bb.min.x + bb.max.x) * 0.5;
+                        outlined.draw(|px, py, cov| {
+                            let lx = bb.min.x + px as f32 - gx_mid + dx_off;
+                            let ly = bb.min.y + py as f32 + dy_off;
+                            let wx = anchor_x + lx * cos_a - ly * sin_a;
+                            let wy = anchor_y + lx * sin_a + ly * cos_a;
+                            let ix = wx.round() as i32;
+                            let iy = wy.round() as i32;
+                            if ix >= 0 && iy >= 0 && (ix as u32) < w && (iy as u32) < h {
+                                let idx = (iy as u32 * w + ix as u32) as usize;
+                                let v = cov * char_alpha;
+                                if v > mask[idx] {
+                                    mask[idx] = v;
+                                }
                             }
-                        }
-                    });
+                        });
+                    }
+                } else {
+                    let glyph = gid.with_scale_and_position(
+                        g_scale,
+                        ab_glyph::point(pen_x + dx_off, baseline_y + dy_off),
+                    );
+                    if let Some(outlined) = font.outline_glyph(glyph) {
+                        let bb = outlined.px_bounds();
+                        outlined.draw(|px, py, cov| {
+                            let ix = bb.min.x as i32 + px as i32;
+                            let iy = bb.min.y as i32 + py as i32;
+                            if is_clipped && (iy > clip_y_max || iy < clip_y_min) {
+                                return;
+                            }
+                            if ix >= 0 && iy >= 0 && (ix as u32) < w && (iy as u32) < h {
+                                let idx = (iy as u32 * w + ix as u32) as usize;
+                                let v = cov * char_alpha;
+                                if v > mask[idx] {
+                                    mask[idx] = v;
+                                }
+                            }
+                        });
+                    }
                 }
-                pen_x += scaled.h_advance(gid) + params.letter_spacing;
+                pen_x += adv;
+                path_dist += adv;
                 prev_gid = Some(gid);
             }
             if emitted >= visible_chars {
@@ -1394,6 +1509,7 @@ mod tests {
                 stagger_mode: TextStaggerMode::None,
                 stagger_start_frame: 0,
                 stagger_delay_frames: 1.5,
+                path_points: None,
             },
         );
         let painted_h = buf_h.chunks_exact(4).filter(|p| p[3] > 20).count();
@@ -1430,6 +1546,7 @@ mod tests {
                 stagger_mode: TextStaggerMode::None,
                 stagger_start_frame: 0,
                 stagger_delay_frames: 1.5,
+                path_points: None,
             },
         );
         let painted_v = buf_v.chunks_exact(4).filter(|p| p[3] > 20).count();

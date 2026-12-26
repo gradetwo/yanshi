@@ -187,6 +187,37 @@ pub enum VectorShape {
         end_deg: f32,
         fill: [u8; 4],
     },
+    /// 程序化原生媒介手绘笔触（支持水墨/水彩/马克笔/油画/铅笔材质与 Trim Paths 实时运笔）。
+    BrushStroke {
+        points: Vec<[f32; 2]>,
+        width: f32,
+        color: [u8; 4],
+        #[serde(default)]
+        medium: BrushMedium,
+        #[serde(default = "default_brush_seed")]
+        seed: u32,
+    },
+}
+
+/// 程序化手绘动画媒介材质。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushMedium {
+    /// 书法水墨（首尾笔锋提按 + 飞白枯笔丝痕）。
+    #[default]
+    Ink,
+    /// 湿润水彩（柔和羽化 + 边缘水渍回流暗边）。
+    Watercolor,
+    /// 扁头马克笔（斜切笔头半透明叠色）。
+    Marker,
+    /// 厚涂油画（多股鬃毛肌理与微亮高光脊）。
+    Oil,
+    /// 石墨素描铅笔（纸纹噪点颗粒感）。
+    Pencil,
+}
+
+fn default_brush_seed() -> u32 {
+    42
 }
 
 fn default_full_circle_deg() -> f32 {
@@ -200,6 +231,10 @@ pub enum GradientKind {
     #[default]
     Linear,
     Radial,
+    /// OKLCH 感知均匀色彩空间线性渐变（无发灰中间态）。
+    LinearOklch,
+    /// OKLCH 感知均匀色彩空间径向渐变。
+    RadialOklch,
 }
 
 /// 渐变色标（位置 `0..=1` 与 RGBA8 颜色）。
@@ -376,6 +411,9 @@ pub enum TrackKind {
         stagger_start_frame: u32,
         #[serde(default = "default_stagger_delay")]
         stagger_delay_frames: f32,
+        /// 可选路径文字折线点集（Text on a Path，沿弧长排布并按切线自动旋转字形）。
+        #[serde(default)]
+        path_points: Option<Vec<[f32; 2]>>,
     },
     /// 确定性程序化粒子轨（水波涟漪/墨雾/花瓣/星芒/散景光斑/气泡）。
     Particles {
@@ -862,6 +900,9 @@ pub struct AnimationProject {
     /// 多镜头转场片段（叠化/水墨晕染转场/圆形虹膜/方向擦除），按帧范围自动合成。
     #[serde(default)]
     pub transitions: Vec<TransitionClip>,
+    /// 数据驱动参数化变量表（渲染前自动替换文本与标题中的 `{{key}}` 占位符，适合 CSV/JSON 批量出片）。
+    #[serde(default)]
+    pub variables: std::collections::HashMap<String, String>,
 }
 
 /// 镜头转场类型（借鉴 Remotion / DaVinci Resolve 与传统水墨晕染美学）。
@@ -879,6 +920,16 @@ pub enum TransitionKind {
     WipeLeft,
     /// 向右羽化擦除过场。
     WipeRight,
+    /// 电影级方向动感模糊横甩过场（借鉴 Remotion `blurSlide`）。
+    BlurSlide,
+    /// 径向缩放动感模糊过场（借鉴 Remotion `zoomBlur`）。
+    ZoomBlur,
+    /// 胶片漏光灼烧过场（借鉴 Remotion `filmBurn`）。
+    FilmBurn,
+    /// 发光高亮边缘溶解过场（借鉴 Remotion `dissolve`）。
+    GlowDissolve,
+    /// 闪光灯快门瞬切覆盖层（非缩短型接缝 Overlay，适合三连闪切/高对比硬切）。
+    FlashCut,
 }
 
 /// 单段转场配置（峰值在 `(start_frame + end_frame)/2` 处，适合覆盖镜头切点）。
@@ -901,6 +952,33 @@ fn default_paper_grain() -> f32 {
 }
 
 impl AnimationProject {
+    /// 将 `self.variables` 中的 `{{key}}` 占位符批量替换到标题、轨道名与所有 `TrackKind::Text` 文本内容中。
+    pub fn apply_variables(&mut self) -> usize {
+        if self.variables.is_empty() {
+            return 0;
+        }
+        let mut count = 0usize;
+        let subst = |s: &mut String, vars: &std::collections::HashMap<String, String>| -> usize {
+            let mut n = 0usize;
+            for (k, v) in vars {
+                let needle = format!("{{{{{k}}}}}");
+                if s.contains(&needle) {
+                    *s = s.replace(&needle, v);
+                    n += 1;
+                }
+            }
+            n
+        };
+        count += subst(&mut self.title, &self.variables);
+        for track in &mut self.tracks {
+            count += subst(&mut track.name, &self.variables);
+            if let TrackKind::Text { text, .. } = &mut track.content {
+                count += subst(text, &self.variables);
+            }
+        }
+        count
+    }
+
     /// 导出项目为格式化 JSON 字符串。
     pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)

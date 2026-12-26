@@ -24,6 +24,10 @@ pub enum ExportFormat {
     Apng,
     /// 逐帧 PNG 图像序列（写入输出目录）。
     PngSequence,
+    /// OpenTimelineIO 标准工程时间线 JSON（`.otio`，兼容 DaVinci Resolve / Premiere / After Effects）。
+    OpenTimelineIo,
+    /// 剪映专业版可编辑草稿工程 JSON（`draft_content.json`，拆解镜头/文字轨道供二次精修）。
+    JianYingDraft,
 }
 
 impl ExportFormat {
@@ -41,6 +45,8 @@ impl ExportFormat {
             Some("mov") => Self::ProRes4444Alpha,
             Some("gif") => Self::Gif,
             Some("apng") => Self::Apng,
+            Some("otio") => Self::OpenTimelineIo,
+            Some("json") => Self::JianYingDraft,
             _ => Self::PngSequence,
         }
     }
@@ -142,6 +148,46 @@ pub fn export_animation(
         .max(range_start);
     let range_end_excl = range_end_incl + 1;
     let frames_to_render = range_end_excl - range_start;
+
+    if opts.format == ExportFormat::OpenTimelineIo {
+        let json_str = build_otio_timeline_json(engine.project());
+        if let Some(parent) = output_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(output_path, json_str.as_bytes())?;
+        return Ok(ExportReport {
+            frames_rendered: total_frames,
+            output_width: src_w,
+            output_height: src_h,
+            fps,
+            format: opts.format,
+        });
+    }
+
+    if opts.format == ExportFormat::JianYingDraft {
+        let (draft_content, draft_meta) = build_jianying_draft_json(engine.project());
+        if output_path.extension().and_then(|e| e.to_str()) == Some("json") {
+            if let Some(parent) = output_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            std::fs::write(output_path, draft_content.as_bytes())?;
+        } else {
+            std::fs::create_dir_all(output_path)?;
+            std::fs::write(output_path.join("draft_content.json"), draft_content.as_bytes())?;
+            std::fs::write(output_path.join("draft_meta_info.json"), draft_meta.as_bytes())?;
+        }
+        return Ok(ExportReport {
+            frames_rendered: total_frames,
+            output_width: src_w,
+            output_height: src_h,
+            fps,
+            format: opts.format,
+        });
+    }
 
     if opts.format == ExportFormat::PngSequence {
         std::fs::create_dir_all(output_path)?;
@@ -273,7 +319,7 @@ pub fn export_animation(
         ExportFormat::Apng => {
             cmd.args(["-f", "apng", "-plays", "0"]);
         }
-        ExportFormat::PngSequence => unreachable!(),
+        ExportFormat::PngSequence | ExportFormat::OpenTimelineIo | ExportFormat::JianYingDraft => unreachable!(),
     }
 
     cmd.arg(output_path);
@@ -432,4 +478,200 @@ fn scale_rgba_bilinear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8
         }
     }
     dst
+}
+
+
+/// 生成符合 OpenTimelineIO 规范的 `.otio` 工程时间线 JSON 字符串。
+#[must_use]
+pub fn build_otio_timeline_json(project: &crate::timeline::AnimationProject) -> String {
+    let fps = project.fps.max(1) as f64;
+    let total = project.total_frames as f64;
+    let mut video_tracks = Vec::new();
+    for track in &project.tracks {
+        if !track.visible {
+            continue;
+        }
+        let start = track.in_frame.unwrap_or(0) as f64;
+        let end = track
+            .out_frame
+            .map(|e| (e + 1).min(project.total_frames))
+            .unwrap_or(project.total_frames) as f64;
+        let dur = (end - start).max(1.0);
+        let mut children = Vec::new();
+        if start > 0.0 {
+            children.push(serde_json::json!({
+                "OTIO_SCHEMA": "Gap.1",
+                "name": "gap",
+                "source_range": {
+                    "OTIO_SCHEMA": "TimeRange.1",
+                    "start_time": { "OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": 0.0 },
+                    "duration": { "OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": start }
+                }
+            }));
+        }
+        let kind_label = match &track.content {
+            crate::timeline::TrackKind::Text { text, .. } => format!("text:{text}"),
+            crate::timeline::TrackKind::StaticShapes { .. } => "static_shapes".to_string(),
+            crate::timeline::TrackKind::Gradient { .. } => "gradient".to_string(),
+            crate::timeline::TrackKind::Particles { .. } => "particles".to_string(),
+            crate::timeline::TrackKind::BitmapRgba { .. } => "bitmap".to_string(),
+            crate::timeline::TrackKind::InkPhysics { .. } => "ink_physics".to_string(),
+            _ => "layer".to_string(),
+        };
+        children.push(serde_json::json!({
+            "OTIO_SCHEMA": "Clip.1",
+            "name": track.name,
+            "metadata": {
+                "yanshi_track_id": track.id,
+                "z_index": track.z_index,
+                "kind": kind_label,
+                "motion_blur_shutter": track.effects.motion_blur_shutter
+            },
+            "source_range": {
+                "OTIO_SCHEMA": "TimeRange.1",
+                "start_time": { "OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": 0.0 },
+                "duration": { "OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": dur }
+            }
+        }));
+        video_tracks.push(serde_json::json!({
+            "OTIO_SCHEMA": "Track.1",
+            "name": track.id,
+            "kind": "Video",
+            "children": children
+        }));
+    }
+    let markers: Vec<serde_json::Value> = project
+        .markers
+        .iter()
+        .map(|m| {
+            serde_json::json!({
+                "OTIO_SCHEMA": "Marker.1",
+                "name": m.label,
+                "color": "CYAN",
+                "marked_range": {
+                    "OTIO_SCHEMA": "TimeRange.1",
+                    "start_time": { "OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": m.frame as f64 },
+                    "duration": { "OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": 1.0 }
+                }
+            })
+        })
+        .collect();
+    let root = serde_json::json!({
+        "OTIO_SCHEMA": "Timeline.1",
+        "name": project.title,
+        "metadata": {
+            "generator": "yanshi-animation",
+            "width": project.width,
+            "height": project.height,
+            "fps": project.fps,
+            "total_frames": project.total_frames,
+            "transitions": project.transitions.len()
+        },
+        "global_start_time": { "OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": 0.0 },
+        "tracks": {
+            "OTIO_SCHEMA": "Stack.1",
+            "name": "tracks",
+            "markers": markers,
+            "source_range": {
+                "OTIO_SCHEMA": "TimeRange.1",
+                "start_time": { "OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": 0.0 },
+                "duration": { "OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": total }
+            },
+            "children": video_tracks
+        }
+    });
+    serde_json::to_string_pretty(&root).unwrap_or_else(|_| "{}".into())
+}
+
+/// 生成剪映专业版可编辑草稿工程（`draft_content.json`, `draft_meta_info.json`），
+/// 将视觉轨与文字轨按微秒级时间轴拆解，便于在剪映中直接微调文案与剪点。
+#[must_use]
+pub fn build_jianying_draft_json(project: &crate::timeline::AnimationProject) -> (String, String) {
+    let fps = project.fps.max(1) as u64;
+    let frame_us = |f: u32| -> u64 { (f as u64 * 1_000_000) / fps };
+    let total_us = frame_us(project.total_frames);
+
+    let mut text_materials = Vec::new();
+    let mut video_segments = Vec::new();
+    let mut text_segments = Vec::new();
+
+    for (idx, track) in project.tracks.iter().enumerate() {
+        if !track.visible {
+            continue;
+        }
+        let start_f = track.in_frame.unwrap_or(0);
+        let end_f = track
+            .out_frame
+            .map(|e| (e + 1).min(project.total_frames))
+            .unwrap_or(project.total_frames);
+        let start_us = frame_us(start_f);
+        let dur_us = frame_us(end_f.saturating_sub(start_f).max(1));
+        let seg_id = format!("yanshi_seg_{idx:03}");
+        let mat_id = format!("yanshi_mat_{idx:03}");
+
+        if let crate::timeline::TrackKind::Text {
+            text,
+            font_size,
+            color,
+            ..
+        } = &track.content
+        {
+            text_materials.push(serde_json::json!({
+                "id": mat_id,
+                "type": "text",
+                "content": text,
+                "font_size": font_size,
+                "text_color": format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]),
+                "track_id": track.id
+            }));
+            text_segments.push(serde_json::json!({
+                "id": seg_id,
+                "material_id": mat_id,
+                "target_timerange": { "start": start_us, "duration": dur_us },
+                "render_index": 14000 + track.z_index
+            }));
+        } else {
+            video_segments.push(serde_json::json!({
+                "id": seg_id,
+                "material_id": mat_id,
+                "name": track.name,
+                "track_id": track.id,
+                "target_timerange": { "start": start_us, "duration": dur_us },
+                "source_timerange": { "start": 0, "duration": dur_us },
+                "render_index": track.z_index
+            }));
+        }
+    }
+
+    let draft_content = serde_json::json!({
+        "id": "yanshi_jianying_draft",
+        "version": 360000,
+        "fps": project.fps,
+        "duration": total_us,
+        "canvas_config": {
+            "width": project.width,
+            "height": project.height,
+            "ratio": format!("{}:{}", project.width, project.height)
+        },
+        "materials": {
+            "texts": text_materials,
+            "videos": []
+        },
+        "tracks": [
+            { "id": "track_video_main", "type": "video", "segments": video_segments },
+            { "id": "track_text_main", "type": "text", "segments": text_segments }
+        ]
+    });
+
+    let draft_meta = serde_json::json!({
+        "draft_name": project.title,
+        "tm_duration": total_us,
+        "draft_resolution": format!("{}x{}", project.width, project.height),
+        "generator": "yanshi-animation"
+    });
+
+    (
+        serde_json::to_string_pretty(&draft_content).unwrap_or_else(|_| "{}".into()),
+        serde_json::to_string_pretty(&draft_meta).unwrap_or_else(|_| "{}".into()),
+    )
 }
