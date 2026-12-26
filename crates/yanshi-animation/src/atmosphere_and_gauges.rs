@@ -12,6 +12,7 @@ pub enum GaugeKind {
     #[default]
     VuMeter,
     /// 复古合成器旋钮（锯齿/齿轮轮廓、外环刻度、指针线与底部指示灯）。
+    #[serde(alias = "knob")]
     RotaryKnob,
     /// CRT 示波器（暗底网格 + 动态正弦/谐波发光波形）。
     Oscilloscope,

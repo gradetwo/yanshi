@@ -139,6 +139,55 @@ fn store_with_project_mut<R>(
     Ok(out)
 }
 
+/// 灵活帧号解析器：兼容数字帧号（如 `24` / `12.5`）、秒数字符串（如 `"1.5s"`）、百分比字符串（如 `"50%"`）或对象 `{sec}` / `{pct}`。
+fn parse_frame_flexible(val: Option<&Value>, fps: u32, total_frames: u32) -> Result<Option<f32>> {
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    if let Some(n) = v.as_f64() {
+        return Ok(Some(n as f32));
+    }
+    if let Some(s) = v.as_str() {
+        let trimmed = s.trim().to_ascii_lowercase();
+        if let Some(pct_s) = trimmed.strip_suffix('%') {
+            let pct = pct_s.trim().parse::<f32>().map_err(|_| {
+                err_detail!(InvalidArgument, format!("无效百分比时间 `{s}`（示例: \"50%\"）"))
+            })?;
+            let max_f = total_frames.saturating_sub(1) as f32;
+            return Ok(Some((pct / 100.0).clamp(0.0, 1.0) * max_f));
+        }
+        if let Some(sec_s) = trimmed.strip_suffix("sec").or_else(|| trimmed.strip_suffix('s')) {
+            let sec = sec_s.trim().parse::<f32>().map_err(|_| {
+                err_detail!(InvalidArgument, format!("无效秒数时间 `{s}`（示例: \"1.5s\"）"))
+            })?;
+            return Ok(Some((sec * fps.max(1) as f32).max(0.0)));
+        }
+        if let Ok(n) = trimmed.parse::<f32>() {
+            return Ok(Some(n));
+        }
+        return Err(err_detail!(
+            InvalidArgument,
+            format!("无法解析时间 `{s}`（支持帧数、\"1.5s\" 或 \"50%\"）")
+        ));
+    }
+    if let Some(obj) = v.as_object() {
+        if let Some(sec) = obj.get("sec").or_else(|| obj.get("time_sec")).and_then(Value::as_f64) {
+            return Ok(Some((sec as f32 * fps.max(1) as f32).max(0.0)));
+        }
+        if let Some(pct) = obj.get("pct").and_then(Value::as_f64) {
+            let max_f = total_frames.saturating_sub(1) as f32;
+            return Ok(Some((pct as f32).clamp(0.0, 1.0) * max_f));
+        }
+    }
+    Err(err_detail!(
+        InvalidArgument,
+        "时间/帧号参数格式无效（支持数字帧号、\"1.5s\"、\"50%\" 或 {sec}/{pct}）"
+    ))
+}
+
 fn parse_easing(val: Option<&Value>) -> Result<Easing> {
     let Some(v) = val else {
         return Ok(Easing::Linear);
@@ -150,6 +199,8 @@ fn parse_easing(val: Option<&Value>) -> Result<Easing> {
             "ease_in_quad" | "ease_in" => Ok(Easing::EaseInQuad),
             "ease_out_quad" | "ease_out" => Ok(Easing::EaseOutQuad),
             "ease_in_out_quad" | "ease_in_out" => Ok(Easing::EaseInOutQuad),
+            "ease_in_cubic" => Ok(Easing::EaseInCubic),
+            "ease_out_cubic" => Ok(Easing::EaseOutCubic),
             "ease_in_out_cubic" => Ok(Easing::EaseInOutCubic),
             "ease_out_expo" | "apple_ease" => Ok(Easing::CubicBezier {
                 x1: 0.16,
@@ -665,14 +716,18 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
         .get("perceptual_scale")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let perspective: Option<PerspectiveQuad> = obj
-        .get("perspective")
-        .filter(|v| !v.is_null())
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
-    let mesh_warp: Option<MeshWarp> = obj
-        .get("mesh_warp")
-        .filter(|v| !v.is_null())
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let perspective: Option<PerspectiveQuad> = match obj.get("perspective").filter(|v| !v.is_null()) {
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| {
+            err_detail!(InvalidArgument, format!("effects.perspective 解析失败: {e}"))
+        })?),
+        None => None,
+    };
+    let mesh_warp: Option<MeshWarp> = match obj.get("mesh_warp").filter(|v| !v.is_null()) {
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| {
+            err_detail!(InvalidArgument, format!("effects.mesh_warp 解析失败: {e}"))
+        })?),
+        None => None,
+    };
     let afterimage_count = obj
         .get("afterimage_count")
         .and_then(Value::as_u64)
@@ -714,18 +769,24 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
         turbulence_scale: obj.get("turbulence_scale").and_then(Value::as_f64).unwrap_or(48.0).clamp(4.0, 512.0) as f32,
         turbulence_hz: obj.get("turbulence_hz").and_then(Value::as_f64).unwrap_or(1.5).clamp(0.0, 24.0) as f32,
         tint_color: obj.get("tint_color").map(|v| parse_rgba4(Some(v), [255, 255, 255, 0])),
-        rim_light: obj
-            .get("rim_light")
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::from_value::<RimLight>(v.clone()).ok()),
-        cast_shadow: obj
-            .get("cast_shadow")
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::from_value::<CastShadow>(v.clone()).ok()),
-        color_adjust: obj
-            .get("color_adjust")
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::from_value::<TrackColorAdjust>(v.clone()).ok()),
+        rim_light: match obj.get("rim_light").filter(|v| !v.is_null()) {
+            Some(v) => Some(serde_json::from_value::<RimLight>(v.clone()).map_err(|e| {
+                err_detail!(InvalidArgument, format!("effects.rim_light 解析失败: {e}（字段: angle_deg, follow_point_light, color, width_px, intensity）"))
+            })?),
+            None => None,
+        },
+        cast_shadow: match obj.get("cast_shadow").filter(|v| !v.is_null()) {
+            Some(v) => Some(serde_json::from_value::<CastShadow>(v.clone()).map_err(|e| {
+                err_detail!(InvalidArgument, format!("effects.cast_shadow 解析失败: {e}（字段: skew_x, scale_y, offset_y, opacity, blur_px, color）"))
+            })?),
+            None => None,
+        },
+        color_adjust: match obj.get("color_adjust").filter(|v| !v.is_null()) {
+            Some(v) => Some(serde_json::from_value::<TrackColorAdjust>(v.clone()).map_err(|e| {
+                err_detail!(InvalidArgument, format!("effects.color_adjust 解析失败: {e}（字段: brightness, contrast, saturation, hue_shift_deg）"))
+            })?),
+            None => None,
+        },
     })
 }
 
@@ -1498,18 +1559,147 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
         }
     }
 
+    // 支持在预设/工程之上直接应用 overrides（variables / post_process / track_patches）
+    if let Some(ov) = args.get("overrides").and_then(Value::as_object) {
+        if let Some(vars) = ov.get("variables").and_then(Value::as_object) {
+            store_with_project_mut(&doc_key, |p| {
+                for (k, v) in vars {
+                    let s = match v {
+                        Value::String(st) => st.clone(),
+                        other => other.to_string(),
+                    };
+                    p.variables.insert(k.clone(), s);
+                }
+                p.apply_variables();
+                Ok(())
+            })?;
+        }
+        if let Some(pp_val) = ov.get("post_process").filter(|v| !v.is_null()) {
+            let pp = parse_post_process(Some(pp_val))?;
+            store_with_project_mut(&doc_key, |p| {
+                p.post_process = pp;
+                Ok(())
+            })?;
+        }
+        if let Some(patches) = ov
+            .get("track_patches")
+            .or_else(|| ov.get("tracks"))
+            .and_then(Value::as_array)
+        {
+            for item in patches {
+                let mut to = item.as_object().cloned().ok_or_else(|| {
+                    err_detail!(InvalidArgument, "overrides.track_patches 每项必须为 JSON 对象")
+                })?;
+                if !to.contains_key("doc_id") {
+                    to.insert("doc_id".to_owned(), Value::String(doc_key.clone()));
+                }
+                write_add_animation_track(ctx, &Value::Object(to))?;
+            }
+        }
+    }
+
     let final_proj = store_get_project(&doc_key).ok_or_else(|| {
         err_detail!(Degraded, format!("动画工程 {doc_key} 初始化状态异常"))
     })?;
-    Ok(project_summary_json(&doc_key, &final_proj, false))
+    let mut out = project_summary_json(&doc_key, &final_proj, false);
+
+    // 一步建场 + 审图：支持 preview_contact_sheet / smart_contact_sheet 直接返回内联联系表 PNG
+    let want_smart = args
+        .get("smart_contact_sheet")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let want_sheet = want_smart
+        || args
+            .get("preview_contact_sheet")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    if want_sheet {
+        let samples = args.get("samples").and_then(Value::as_u64).unwrap_or(6).clamp(2, 24) as u32;
+        let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(3).clamp(1, 8) as u32;
+        let thumb_max_w = args
+            .get("thumb_max_w")
+            .and_then(Value::as_u64)
+            .unwrap_or(240)
+            .clamp(48, 640) as u32;
+        let mut engine = AnimationEngine::new(final_proj);
+        let (sw, sh, rgba) = if want_smart {
+            engine.render_smart_contact_sheet(samples, cols, thumb_max_w)
+        } else {
+            engine.render_contact_sheet(samples, cols, thumb_max_w)
+        };
+        if let Some(png) = yanshi_render::png::encode_png_fast(sw, sh, &rgba) {
+            out["preview_contact_sheet"] = json!({
+                "smart": want_smart,
+                "width": sw,
+                "height": sh,
+                "bytes": png.len(),
+                "image_base64_png": encode_base64(&png),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// 2. `add_animation_track`：向动画工程添加或替换轨道（支持元素组、水墨、骨骼、矢量变形、逐帧与直接捕获当前画布/图层）。
 pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    let args = args
+    let raw_args = args
         .as_object()
         .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
-    let doc_key = animation_doc_key(ctx, args);
+    let doc_key = animation_doc_key(ctx, raw_args);
+
+    // 批量增改模式：单次调用同时批量更新多条轨道 + 可选 post_process / camera_keyframes
+    if let Some(batch) = raw_args.get("tracks").and_then(Value::as_array) {
+        for item in batch {
+            let mut to = item.as_object().cloned().ok_or_else(|| {
+                err_detail!(InvalidArgument, "tracks 批量数组每项必须为 JSON 对象")
+            })?;
+            if !to.contains_key("doc_id") {
+                to.insert("doc_id".to_owned(), Value::String(doc_key.clone()));
+            }
+            write_add_animation_track(ctx, &Value::Object(to))?;
+        }
+        if let Some(pp_val) = raw_args.get("post_process").filter(|v| !v.is_null()) {
+            let pp = parse_post_process(Some(pp_val))?;
+            store_with_project_mut(&doc_key, |p| {
+                p.post_process = pp;
+                Ok(())
+            })?;
+        }
+        if let Some(cam_kfs) = raw_args.get("camera_keyframes").and_then(Value::as_array) {
+            store_with_project_mut(&doc_key, |p| {
+                let fps = p.fps;
+                let total = p.total_frames;
+                for item in cam_kfs {
+                    if let Some(ko) = item.as_object() {
+                        if let Some(fr) = parse_frame_flexible(ko.get("frame"), fps, total)? {
+                            let e = parse_easing(ko.get("easing"))?;
+                            apply_camera_keyframe_obj(&mut p.camera, ko, fr, e);
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        let final_proj = store_get_project(&doc_key)
+            .ok_or_else(|| err_detail!(Degraded, format!("动画工程 {doc_key} 不存在")))?;
+        return Ok(project_summary_json(&doc_key, &final_proj, false));
+    }
+
+    // 支持 `params: { ... }` 按 kind 隔离的子参数对象（与扁平参数无缝向后兼容，顶层键优先）
+    let merged_map: Map<String, Value>;
+    let args: &Map<String, Value> = if let Some(params_obj) = raw_args.get("params").and_then(Value::as_object) {
+        let mut m = params_obj.clone();
+        for (k, v) in raw_args {
+            if k != "params" {
+                m.insert(k.clone(), v.clone());
+            }
+        }
+        merged_map = m;
+        &merged_map
+    } else {
+        raw_args
+    };
+
     let track_id = args
         .get("track_id")
         .and_then(Value::as_str)
@@ -1683,14 +1873,48 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 }
             }
             "slot_switch" | "switch" => {
-                let slots: std::collections::BTreeMap<String, SlotAsset> = args
-                    .get("slots")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or_default();
-                let cues: Vec<SlotCue> = args
-                    .get("cues")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or_default();
+                let slots: std::collections::BTreeMap<String, SlotAsset> = match args.get("slots").filter(|v| !v.is_null()) {
+                    Some(Value::Array(arr)) => {
+                        let mut map = std::collections::BTreeMap::new();
+                        for (i, item) in arr.iter().enumerate() {
+                            let obj = item.as_object().ok_or_else(|| {
+                                err_detail!(InvalidArgument, format!("slots[{i}] 必须为对象"))
+                            })?;
+                            let name = obj
+                                .get("name")
+                                .or_else(|| obj.get("id"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.trim().is_empty())
+                                .ok_or_else(|| {
+                                    err_detail!(InvalidArgument, format!("slots[{i}] 缺少 name 字段"))
+                                })?
+                                .to_owned();
+                            let mut norm = obj.clone();
+                            if !norm.contains_key("asset_kind") {
+                                if norm.contains_key("shapes") {
+                                    norm.insert("asset_kind".to_owned(), Value::String("shapes".to_owned()));
+                                } else {
+                                    norm.insert("asset_kind".to_owned(), Value::String("bitmap".to_owned()));
+                                }
+                            }
+                            let asset: SlotAsset = serde_json::from_value(Value::Object(norm)).map_err(|e| {
+                                err_detail!(InvalidArgument, format!("slots[{i}] (`{name}`) 解析失败: {e}"))
+                            })?;
+                            map.insert(name, asset);
+                        }
+                        map
+                    }
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+                        err_detail!(InvalidArgument, format!("slots 解析失败: {e}（支持对象映射或 [{{name, ...}}] 数组）"))
+                    })?,
+                    None => std::collections::BTreeMap::new(),
+                };
+                let cues: Vec<SlotCue> = match args.get("cues").filter(|v| !v.is_null()) {
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+                        err_detail!(InvalidArgument, format!("cues 解析失败: {e}"))
+                    })?,
+                    None => Vec::new(),
+                };
                 let default_slot = args.get("default_slot").and_then(Value::as_str).map(str::to_owned);
                 TrackKind::SlotSwitch {
                     canvas_w: proj_w,
@@ -2029,12 +2253,18 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     stagger_mode,
                     stagger_start_frame,
                     stagger_delay_frames,
-                    path_points: args
-                        .get("path_points")
-                        .and_then(|v| serde_json::from_value(v.clone()).ok()),
-                    fill_gradient: args
-                        .get("fill_gradient")
-                        .and_then(|v| serde_json::from_value(v.clone()).ok()),
+                    path_points: match args.get("path_points").filter(|v| !v.is_null()) {
+                        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| {
+                            err_detail!(InvalidArgument, format!("path_points 解析失败: {e}"))
+                        })?),
+                        None => None,
+                    },
+                    fill_gradient: match args.get("fill_gradient").filter(|v| !v.is_null()) {
+                        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| {
+                            err_detail!(InvalidArgument, format!("fill_gradient 解析失败: {e}"))
+                        })?),
+                        None => None,
+                    },
                     gradient_angle_deg: args
                         .get("gradient_angle_deg")
                         .and_then(Value::as_f64)
@@ -2188,14 +2418,13 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
     let total_frames = store_get_project(&doc_key)
         .map(|p| p.total_frames)
         .unwrap_or(72);
-    let in_frame = args
-        .get("in_frame")
-        .and_then(Value::as_u64)
-        .map(|v| v as u32);
-    let out_frame = args
-        .get("out_frame")
-        .and_then(Value::as_u64)
-        .map(|v| v as u32);
+    let (proj_fps_for_time, proj_total_for_time) = store_get_project(&doc_key)
+        .map(|p| (p.fps, p.total_frames))
+        .unwrap_or((24, 72));
+    let in_frame = parse_frame_flexible(args.get("in_frame"), proj_fps_for_time, proj_total_for_time)?
+        .map(|f| f.max(0.0).round() as u32);
+    let out_frame = parse_frame_flexible(args.get("out_frame"), proj_fps_for_time, proj_total_for_time)?
+        .map(|f| f.max(0.0).round() as u32);
     let motion_path = parse_motion_path(args.get("motion_path"), total_frames)?;
     let reveal_mask = parse_reveal_mask(args.get("reveal_mask"))?;
     let effects = parse_layer_effects(args.get("effects"))?;
@@ -2288,7 +2517,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 if let Some(kfs) = inline_keyframes {
                     for kf in &kfs {
                         if let Some(ko) = kf.as_object() {
-                            apply_track_keyframe_obj(existing, ko)?;
+                            apply_track_keyframe_obj(existing, ko, proj_fps_for_time, proj_total_for_time)?;
                         }
                     }
                 }
@@ -2329,7 +2558,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         if let Some(kfs) = inline_keyframes {
             for kf in &kfs {
                 if let Some(ko) = kf.as_object() {
-                    apply_track_keyframe_obj(&mut track, ko)?;
+                    apply_track_keyframe_obj(&mut track, ko, proj_fps_for_time, proj_total_for_time)?;
                 }
             }
         }
@@ -2367,11 +2596,11 @@ fn apply_camera_keyframe_obj(
 fn apply_track_keyframe_obj(
     track: &mut Track,
     obj: &Map<String, Value>,
+    fps: u32,
+    total_frames: u32,
 ) -> Result<(f32, Transform2D, Value)> {
-    let frame = obj
-        .get("frame")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| err_detail!(InvalidArgument, "关键帧缺少必填字段 frame"))? as f32;
+    let frame = parse_frame_flexible(obj.get("frame"), fps, total_frames)?
+        .ok_or_else(|| err_detail!(InvalidArgument, "关键帧缺少必填字段 frame"))?;
     let easing = parse_easing(obj.get("easing"))?;
     let base_tf = track.transform.sample(frame);
     let merged = if let Some(tf_obj) = obj.get("transform") {
@@ -2416,6 +2645,8 @@ pub(super) fn write_set_animation_keyframe(
             return Err(err_detail!(InvalidArgument, "keyframes 批量数组不能为空"));
         }
         return store_with_project_mut(&doc_key, |proj| {
+            let p_fps = proj.fps;
+            let p_total = proj.total_frames;
             if clear_existing {
                 if let Some(dt) = default_target {
                     if dt == "camera" {
@@ -2456,7 +2687,7 @@ pub(super) fn write_set_animation_keyframe(
                             format!("找不到动画轨道 {target}")
                         ));
                     };
-                    apply_track_keyframe_obj(track, ko)?;
+                    apply_track_keyframe_obj(track, ko, p_fps, p_total)?;
                 }
                 applied += 1;
             }
@@ -2481,6 +2712,8 @@ pub(super) fn write_set_animation_keyframe(
     let easing = parse_easing(args.get("easing"))?;
 
     store_with_project_mut(&doc_key, |proj| {
+        let p_fps = proj.fps;
+        let p_total = proj.total_frames;
         if target == "camera" {
             if clear_existing {
                 proj.camera = Camera2D::centered(proj.width, proj.height);
@@ -2502,7 +2735,7 @@ pub(super) fn write_set_animation_keyframe(
         if clear_existing {
             track.transform.keyframes.clear();
         }
-        let (_, merged, reveal_prog_out) = apply_track_keyframe_obj(track, args)?;
+        let (_, merged, reveal_prog_out) = apply_track_keyframe_obj(track, args, p_fps, p_total)?;
         Ok(json!({
             "ok": true,
             "target": target,
@@ -3186,5 +3419,116 @@ mod tests {
             meta.len()
         );
         let _ = std::fs::remove_file(&out_mp4);
+    }
+
+    #[test]
+    fn mcp_animation_ergonomics_batch_overrides_preview_strict_errors_and_flexible_time() {
+        let mut ws = Workspace::in_memory(DocumentSettings::default());
+        let doc_id = "anim_doc_ergonomics";
+        ws.create_document(NewDocument::new(doc_id, 320, 180), "human:1", "s1")
+            .expect("doc");
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, doc_id, "human:1", "s1");
+
+        // 1. One-shot create_animation with preset + overrides + smart_contact_sheet preview
+        let res = registry.call(
+            &mut ctx,
+            "create_animation",
+            &json!({
+                "preset": "guofeng_darkroom",
+                "width": 240,
+                "height": 135,
+                "fps": 24,
+                "total_frames": 48,
+                "smart_contact_sheet": true,
+                "samples": 4,
+                "cols": 2,
+                "thumb_max_w": 120,
+                "overrides": {
+                    "post_process": { "film_grain": 0.12, "letterbox_ratio": 2.39 },
+                    "track_patches": [
+                        { "track_id": "gf_figure", "in_frame": "0.5s", "out_frame": "100%" }
+                    ]
+                }
+            }),
+        );
+        assert_eq!(res["ok"], json!(true), "one-shot preset+overrides+preview: {res}");
+        let b64 = res["preview_contact_sheet"]["image_base64_png"]
+            .as_str()
+            .unwrap_or("");
+        assert!(b64.len() > 200, "smart_contact_sheet base64 PNG should be embedded");
+
+        // 2. Strict error on malformed rim_light (no silent swallow!)
+        let bad_rim = registry.call(
+            &mut ctx,
+            "add_animation_track",
+            &json!({
+                "track_id": "gf_figure",
+                "effects": {
+                    "rim_light": { "color": "not_a_valid_color_string", "intensity": 1.0 }
+                }
+            }),
+        );
+        assert_eq!(
+            bad_rim["ok"],
+            json!(false),
+            "malformed rim_light color must fail explicitly instead of silently dropping"
+        );
+
+        // 3. Batch track update + params scoped object + hex color in rim_light + array slots
+        let batch_res = registry.call(
+            &mut ctx,
+            "add_animation_track",
+            &json!({
+                "tracks": [
+                    {
+                        "track_id": "gf_figure",
+                        "effects": {
+                            "rim_light": { "follow_light": true, "color": "#FFD888", "width_px": 7.0, "intensity": 1.2 }
+                        }
+                    },
+                    {
+                        "track_id": "scoped_badge",
+                        "kind": "text",
+                        "z_index": 30,
+                        "in_frame": "0.25s",
+                        "out_frame": "75%",
+                        "params": {
+                            "text": "SCOPED",
+                            "x": 40,
+                            "y": 30,
+                            "font_size": 18,
+                            "color": "#FFF0D0"
+                        }
+                    },
+                    {
+                        "track_id": "face_slots",
+                        "kind": "slot_switch",
+                        "z_index": 31,
+                        "slots": [
+                            { "name": "idle", "width": 16, "height": 16 }
+                        ],
+                        "cues": [
+                            { "frame": 0, "slot": "idle" }
+                        ]
+                    }
+                ]
+            }),
+        );
+        assert_eq!(batch_res["ok"], json!(true), "batch tracks + params + array slots: {batch_res}");
+
+        // 4. Flexible time in set_animation_keyframe ("1.0s" & "50%")
+        let kf_res = registry.call(
+            &mut ctx,
+            "set_animation_keyframe",
+            &json!({
+                "target": "scoped_badge",
+                "keyframes": [
+                    { "frame": "0.5s", "tx": 10.0, "easing": "ease_out_cubic" },
+                    { "frame": "50%", "tx": 40.0, "easing": "ease_in_cubic" }
+                ]
+            }),
+        );
+        assert_eq!(kf_res["ok"], json!(true), "flexible time keyframes: {kf_res}");
     }
 }

@@ -850,3 +850,76 @@ fn test_turn9_spring_ribbon_rim_light_tapered_morph_matte_feather_and_recipes() 
         assert_ne!(a, b);
     }
 }
+
+#[test]
+fn test_diagnostics_integrity_flexible_serde_and_point_light_no_clipping() {
+    // 1. Flexible Hex color + aliases deserialization
+    let rim: RimLight = serde_json::from_str(
+        r##"{"follow_light": true, "color": "#FFCC66", "width_px": 5.0, "intensity": 1.1}"##,
+    )
+    .expect("deserialize RimLight with alias and hex");
+    assert!(rim.follow_point_light);
+    assert_eq!(rim.color, [255, 204, 102, 255]);
+
+    let pp: PostProcess = serde_json::from_str(r#"{"film_grain": 0.15}"#).expect("PostProcess alias");
+    assert!((pp.grain_strength - 0.15).abs() < 1e-5);
+
+    // 2. PointLight placed near x=0 and translated right via transform must NOT produce a vertical clip edge
+    let w = 240u32;
+    let h = 135u32;
+    let mut proj = make_project("pl_noclip", w, h, 24, 12, [0, 0, 0, 255]);
+    let mut pl = make_track(
+        "light",
+        10,
+        TrackKind::PointLight {
+            canvas_w: w,
+            canvas_h: h,
+            x: 10.0,
+            y: 67.0,
+            radius: 70.0,
+            color: [255, 180, 90, 255],
+            intensity: 1.4,
+            intensity_keyframes: None,
+            flicker_hz: 0.0,
+            flicker_amp: 0.0,
+            falloff_power: 1.5,
+            seed: 1,
+        },
+    );
+    pl.blend_mode = BlendMode::Screen;
+    pl.transform = AnimTrack::constant(Transform2D {
+        tx: 110.0,
+        ..Default::default()
+    });
+    proj.tracks.push(pl);
+    let mut eng = AnimationEngine::new(proj);
+    let frame = eng.render_frame(0);
+    // Light center is now at x=120, y=67; check symmetric brightness at x=90 (left of center) vs x=150 (right of center)
+    let px_left = frame[((67 * w + 90) * 4) as usize];
+    let px_right = frame[((67 * w + 150) * 4) as usize];
+    assert!(px_left > 20, "left side of shifted PointLight must not be clipped (got {px_left})");
+    assert!(
+        (px_left as i32 - px_right as i32).abs() <= 16,
+        "shifted PointLight should be symmetric around screen center (left={px_left}, right={px_right})"
+    );
+
+    // 3. audit_project_diagnostics catches dangling parent_id, matte_track_id, cycle, and inverted in/out window
+    let mut bad = make_project("bad_diag", 200, 100, 24, 24, [0, 0, 0, 255]);
+    let mut t1 = make_track("a", 1, TrackKind::Group);
+    t1.parent_id = Some("b".to_owned());
+    let mut t2 = make_track("b", 2, TrackKind::Group);
+    t2.parent_id = Some("a".to_owned());
+    let mut t3 = make_track("c", 3, TrackKind::Group);
+    t3.parent_id = Some("missing_parent".to_owned());
+    t3.matte_track_id = Some("missing_matte".to_owned());
+    t3.in_frame = Some(20);
+    t3.out_frame = Some(10);
+    bad.tracks.extend([t1, t2, t3]);
+
+    let diag = yanshi_animation::audit_project_diagnostics(&bad);
+    let joined = diag.layout_warnings.join(" | ");
+    assert!(joined.contains("循环 parent_id"), "must detect cycle: {joined}");
+    assert!(joined.contains("missing_parent"), "must detect dangling parent: {joined}");
+    assert!(joined.contains("missing_matte"), "must detect dangling matte: {joined}");
+    assert!(joined.contains("大于 out_frame"), "must detect inverted window: {joined}");
+}

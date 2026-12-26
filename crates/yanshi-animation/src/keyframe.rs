@@ -17,6 +17,10 @@ pub enum Easing {
     EaseOutQuad,
     /// 二次缓入缓出。
     EaseInOutQuad,
+    /// 三次缓入。
+    EaseInCubic,
+    /// 三次缓出。
+    EaseOutCubic,
     /// 三次缓入缓出。
     EaseInOutCubic,
     /// 标准 CSS/AE 三次贝塞尔缓动曲线 `(x1, y1, x2, y2)`，`x1, x2 ∈ [0, 1]`。
@@ -51,6 +55,11 @@ impl Easing {
                 } else {
                     1.0 - 2.0 * (1.0 - t) * (1.0 - t)
                 }
+            }
+            Self::EaseInCubic => t * t * t,
+            Self::EaseOutCubic => {
+                let u = 1.0 - t;
+                1.0 - u * u * u
             }
             Self::EaseInOutCubic => {
                 if t < 0.5 {
@@ -638,5 +647,51 @@ mod tests {
         let (rx, ry) = inv.transform_point(x, y);
         assert!((rx - 123.0).abs() < 1e-3);
         assert!((ry - 45.0).abs() < 1e-3);
+    }
+}
+
+/// 通用 RGBA8 颜色反序列化器：同时兼容 `[r,g,b,a]`、`[r,g,b]` 以及 `"#RGB"` / `"#RRGGBB"` / `"#RRGGBBAA"` 十六进制字符串。
+pub fn deserialize_rgba4_flexible<'de, D>(deserializer: D) -> Result<[u8; 4], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ColorInput {
+        Rgba([u8; 4]),
+        Rgb([u8; 3]),
+        Hex(String),
+    }
+
+    match ColorInput::deserialize(deserializer)? {
+        ColorInput::Rgba(c) => Ok(c),
+        ColorInput::Rgb([r, g, b]) => Ok([r, g, b, 255]),
+        ColorInput::Hex(s) => {
+            let h = s.trim().trim_start_matches('#');
+            match h.len() {
+                3 => {
+                    let r = u8::from_str_radix(&h[0..1], 16).map_err(serde::de::Error::custom)?;
+                    let g = u8::from_str_radix(&h[1..2], 16).map_err(serde::de::Error::custom)?;
+                    let b = u8::from_str_radix(&h[2..3], 16).map_err(serde::de::Error::custom)?;
+                    Ok([r * 17, g * 17, b * 17, 255])
+                }
+                6 => {
+                    let r = u8::from_str_radix(&h[0..2], 16).map_err(serde::de::Error::custom)?;
+                    let g = u8::from_str_radix(&h[2..4], 16).map_err(serde::de::Error::custom)?;
+                    let b = u8::from_str_radix(&h[4..6], 16).map_err(serde::de::Error::custom)?;
+                    Ok([r, g, b, 255])
+                }
+                8 => {
+                    let r = u8::from_str_radix(&h[0..2], 16).map_err(serde::de::Error::custom)?;
+                    let g = u8::from_str_radix(&h[2..4], 16).map_err(serde::de::Error::custom)?;
+                    let b = u8::from_str_radix(&h[4..6], 16).map_err(serde::de::Error::custom)?;
+                    let a = u8::from_str_radix(&h[6..8], 16).map_err(serde::de::Error::custom)?;
+                    Ok([r, g, b, a])
+                }
+                _ => Err(serde::de::Error::custom(format!(
+                    "无效颜色值 `{s}`（支持 #RGB / #RRGGBB / #RRGGBBAA 或 [r,g,b,a]）"
+                ))),
+            }
+        }
     }
 }
