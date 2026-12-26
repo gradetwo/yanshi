@@ -290,7 +290,7 @@ fn main() {
                 "track_id": "s1_b2_txt",
                 "kind": "text", "z_index": 24, "in_frame": 48, "out_frame": 72,
                 "text": "落笔，有重量。",
-                "x": 84, "y": 546, "font_size": 48, "font_family": "serif-regular",
+                "x": 84, "y": 552, "font_size": 48, "font_family": "serif-regular",
                 "color": [244, 241, 234, 255], "align": "left", "letter_spacing": 3.2,
                 "keyframes": [
                     { "frame": 48, "ty": 6.0, "opacity": 0.0 },
@@ -305,15 +305,15 @@ fn main() {
                 "gradient_kind": "linear", "angle_deg": 90.0,
                 "stops": [
                     { "pos": 0.0, "color": [0, 0, 0, 0] },
-                    { "pos": 0.58, "color": [0, 0, 0, 0] },
-                    { "pos": 1.0, "color": [8, 8, 10, 210] }
+                    { "pos": 0.68, "color": [0, 0, 0, 0] },
+                    { "pos": 1.0, "color": [10, 10, 12, 178] }
                 ]
             },
             {
                 "track_id": "s1_b3_txt",
                 "kind": "text", "z_index": 24, "in_frame": 72, "out_frame": 96,
                 "text": "光影，有呼吸。",
-                "x": 84, "y": 556, "font_size": 48, "font_family": "serif-regular",
+                "x": 84, "y": 552, "font_size": 48, "font_family": "serif-regular",
                 "color": [244, 241, 234, 255], "align": "left", "letter_spacing": 3.2,
                 "keyframes": [
                     { "frame": 72, "ty": 6.0, "opacity": 0.0 },
@@ -356,8 +356,8 @@ fn main() {
                 "track_id": "s2_eyebrow",
                 "kind": "text", "z_index": 24,
                 "text": "LIEZI   ·   10TH CENTURY BC",
-                "x": 86, "y": 244, "font_size": 13, "font_path": FONT_INTER_MED,
-                "color": [152, 146, 136, 225], "align": "left", "letter_spacing": 3.2,
+                "x": 86, "y": 240, "font_size": 15, "font_path": FONT_INTER_MED,
+                "color": [188, 176, 156, 240], "align": "left", "letter_spacing": 3.2,
                 "keyframes": [
                     { "frame": 4, "opacity": 0.0 },
                     { "frame": 16, "opacity": 1.0, "easing": "apple_ease" }
@@ -378,8 +378,8 @@ fn main() {
                 "track_id": "s2_line_a",
                 "kind": "text", "z_index": 26, "in_frame": 6, "out_frame": 48,
                 "text": "三千年前，他以木革胶漆造出「人」。",
-                "x": 86, "y": 406, "font_size": 24, "font_family": "serif-regular",
-                "color": [174, 168, 158, 240], "align": "left", "letter_spacing": 1.6,
+                "x": 86, "y": 404, "font_size": 28, "font_family": "serif-regular",
+                "color": [214, 208, 198, 250], "align": "left", "letter_spacing": 1.6,
                 "keyframes": [
                     { "frame": 6, "ty": 6.0, "opacity": 0.0 },
                     { "frame": 16, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
@@ -391,8 +391,8 @@ fn main() {
                 "track_id": "s2_line_b",
                 "kind": "text", "z_index": 26, "in_frame": 48, "out_frame": 96,
                 "text": "今天，偃师以代码醒来。",
-                "x": 86, "y": 406, "font_size": 24, "font_family": "serif-regular",
-                "color": [218, 200, 166, 255], "align": "left", "letter_spacing": 2.0,
+                "x": 86, "y": 404, "font_size": 28, "font_family": "serif-regular",
+                "color": [236, 214, 172, 255], "align": "left", "letter_spacing": 2.0,
                 "keyframes": [
                     { "frame": 48, "ty": 6.0, "opacity": 0.0 },
                     { "frame": 58, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
@@ -692,15 +692,15 @@ fn main() {
                 "track_id": "s5_lbl_l",
                 "kind": "text", "z_index": 24, "in_frame": 48, "out_frame": 96,
                 "text": "SVG VECTOR  ·  ∞ SCALE",
-                "x": 224, "y": 286, "font_size": 12, "font_path": FONT_INTER_MED,
-                "color": [212, 188, 144, 230], "align": "center", "letter_spacing": 3.0
+                "x": 248, "y": 284, "font_size": 15, "font_path": FONT_INTER_MED,
+                "color": [228, 204, 158, 248], "align": "center", "letter_spacing": 3.0
             },
             {
                 "track_id": "s5_lbl_r",
                 "kind": "text", "z_index": 24, "in_frame": 48, "out_frame": 96,
                 "text": "RASTER  ·  22×22 PX",
-                "x": 1056, "y": 286, "font_size": 12, "font_path": FONT_INTER_MED,
-                "color": [138, 134, 128, 210], "align": "center", "letter_spacing": 3.0
+                "x": 1032, "y": 284, "font_size": 15, "font_path": FONT_INTER_MED,
+                "color": [178, 174, 166, 235], "align": "center", "letter_spacing": 3.0
             },
             {
                 "track_id": "s5_b_eyebrow",
@@ -882,8 +882,8 @@ fn main() {
                 "track_id": "s7_tagline",
                 "kind": "text", "z_index": 24,
                 "text": "为人类与 AI 共创而生的原生创作引擎",
-                "x": "50%", "y": 462, "font_size": 22, "font_family": "serif-regular",
-                "color": [166, 160, 150, 240], "align": "center", "letter_spacing": 2.8,
+                "x": "50%", "y": 460, "font_size": 26, "font_family": "serif-regular",
+                "color": [206, 200, 190, 248], "align": "center", "letter_spacing": 2.8,
                 "keyframes": [
                     { "frame": 18, "ty": 8.0, "opacity": 0.0 },
                     { "frame": 30, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
@@ -893,8 +893,8 @@ fn main() {
                 "track_id": "s7_url",
                 "kind": "text", "z_index": 24,
                 "text": "yanshi-online.wangda.today",
-                "x": "50%", "y": 538, "font_size": 15, "font_path": FONT_INTER_MED,
-                "color": [134, 130, 122, 230], "align": "center", "letter_spacing": 2.8,
+                "x": "50%", "y": 536, "font_size": 18, "font_path": FONT_INTER_MED,
+                "color": [168, 162, 150, 240], "align": "center", "letter_spacing": 2.8,
                 "keyframes": [
                     { "frame": 26, "opacity": 0.0 },
                     { "frame": 40, "opacity": 1.0, "easing": "apple_ease" }
@@ -931,12 +931,20 @@ fn main() {
 
     let score_m4a = repo_root.join("assets/promo/yanshi-yeban-score.m4a");
     if score_m4a.exists() {
+        // 按 Cinetic v3 交付规范写入显式 Rec.709 色彩标签与高码率无色带编码，确保 Safari/macOS/iOS 色彩一致
         run_ffmpeg(&[
             "-i", video_only_mp4.to_str().unwrap(),
             "-i", score_m4a.to_str().unwrap(),
             "-map", "0:v:0",
             "-map", "1:a:0",
-            "-c:v", "copy",
+            "-c:v", "libx264",
+            "-crf", "16",
+            "-preset", "medium",
+            "-pix_fmt", "yuv420p",
+            "-color_range", "tv",
+            "-colorspace", "bt709",
+            "-color_primaries", "bt709",
+            "-color_trc", "bt709",
             "-c:a", "copy",
             "-movflags", "+faststart",
             final_mp4.to_str().unwrap(),
