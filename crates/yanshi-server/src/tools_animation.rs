@@ -17,7 +17,7 @@ use std::sync::{Mutex, OnceLock};
 use yanshi_animation::{
     encode_base64, export_animation, presets, AnimTrack, AnimationEngine, AnimationProject,
     BlendMode, Camera2D, DropShadow, Easing, ExportFormat, ExportOptions, ExposureMode,
-    GradientKind, GradientStop, InkStrokeClip, LayerEffects, LoopMode, MotionPath, OnionSkinConfig,
+    GradientKind, GradientStop, InkStrokeClip, LayerEffects, LightSweep, LoopMode, MotionPath, OnionSkinConfig,
     Oscillate2D, OuterGlow, PaperLockMode, ParticleKind, PostProcess, RevealKind, RevealMask,
     TextAlign, Track, TrackKind, Transform2D,
 };
@@ -131,9 +131,12 @@ fn parse_paper_lock(s: Option<&str>) -> PaperLockMode {
 }
 
 fn parse_blend_mode(s: Option<&str>) -> BlendMode {
-    match s {
+    match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("multiply") => BlendMode::Multiply,
         Some("screen") => BlendMode::Screen,
+        Some("add" | "linear_dodge" | "plus") => BlendMode::Add,
+        Some("overlay") => BlendMode::Overlay,
+        Some("soft_light" | "softlight") => BlendMode::SoftLight,
         _ => BlendMode::SrcOver,
     }
 }
@@ -517,10 +520,31 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
                 .unwrap_or(1.0)
                 .clamp(0.0, 3.0) as f32,
         });
+    let light_sweep = obj
+        .get("light_sweep")
+        .and_then(Value::as_object)
+        .map(|lo| LightSweep {
+            angle_deg: lo.get("angle_deg").and_then(Value::as_f64).unwrap_or(28.0) as f32,
+            width_px: lo
+                .get("width_px")
+                .and_then(Value::as_f64)
+                .unwrap_or(56.0)
+                .clamp(6.0, 400.0) as f32,
+            color: parse_rgba4(lo.get("color"), [255, 248, 232, 255]),
+            intensity: lo
+                .get("intensity")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.55)
+                .clamp(0.0, 2.5) as f32,
+            start_frame: lo.get("start_frame").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+            end_frame: lo.get("end_frame").and_then(Value::as_f64).unwrap_or(48.0) as f32,
+            repeat: lo.get("repeat").and_then(Value::as_bool).unwrap_or(true),
+        });
     Ok(LayerEffects {
         drop_shadow,
         glow,
         blur_px,
+        light_sweep,
     })
 }
 
@@ -581,7 +605,214 @@ fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
         shake_amplitude: f("shake_amplitude", 0.0).clamp(0.0, 64.0),
         shake_frequency: f("shake_frequency", 6.0).clamp(0.5, 40.0),
         shake_seed: obj.get("shake_seed").and_then(Value::as_u64).unwrap_or(2026),
+        bloom_strength: f("bloom_strength", 0.0).clamp(0.0, 1.5),
+        bloom_threshold: f("bloom_threshold", 0.72).clamp(0.25, 0.99),
+        bloom_radius: obj
+            .get("bloom_radius")
+            .and_then(Value::as_u64)
+            .unwrap_or(8)
+            .clamp(2, 24) as u32,
+        grain_strength: f("grain_strength", 0.0).clamp(0.0, 0.25),
+        chromatic_aberration: f("chromatic_aberration", 0.0).clamp(0.0, 4.0),
+        filmic_tone_map: obj
+            .get("filmic_tone_map")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
+}
+
+/// 边界漫水影棚去底（仅清除与四边连通的背景色，完整保留产品内部高光与白色标志），
+/// 并在半透明边缘做羽化与去白边色溢净化。
+fn remove_studio_background_in_place(rgba: &mut [u8], w: u32, h: u32, threshold: f32, feather: f32) {
+    let wi = w as usize;
+    let hi = h as usize;
+    if wi < 2 || hi < 2 || rgba.len() < wi * hi * 4 {
+        return;
+    }
+    let sample = |x: usize, y: usize| -> [f32; 3] {
+        let o = (y * wi + x) * 4;
+        [rgba[o] as f32, rgba[o + 1] as f32, rgba[o + 2] as f32]
+    };
+    let corners = [
+        sample(0, 0),
+        sample(wi - 1, 0),
+        sample(0, hi - 1),
+        sample(wi - 1, hi - 1),
+    ];
+    let bg = [
+        (corners[0][0] + corners[1][0] + corners[2][0] + corners[3][0]) * 0.25,
+        (corners[0][1] + corners[1][1] + corners[2][1] + corners[3][1]) * 0.25,
+        (corners[0][2] + corners[1][2] + corners[2][2] + corners[3][2]) * 0.25,
+    ];
+    let color_dist = |buf: &[u8], o: usize| -> f32 {
+        let dr = buf[o] as f32 - bg[0];
+        let dg = buf[o + 1] as f32 - bg[1];
+        let db = buf[o + 2] as f32 - bg[2];
+        (0.299 * dr * dr + 0.587 * dg * dg + 0.114 * db * db).sqrt()
+    };
+
+    let thresh = threshold.clamp(2.0, 140.0);
+    let feath = feather.clamp(1.0, 120.0);
+    let outer = thresh + feath;
+
+    let mut visited = vec![0u8; wi * hi];
+    let mut queue = VecDeque::with_capacity((wi + hi) * 2);
+    let try_push = |buf: &[u8], x: usize, y: usize, vis: &mut [u8], q: &mut VecDeque<(usize, usize)>| {
+        let idx = y * wi + x;
+        if vis[idx] != 0 {
+            return;
+        }
+        let d = color_dist(buf, idx * 4);
+        if d <= outer {
+            vis[idx] = 1;
+            q.push_back((x, y));
+        }
+    };
+    for x in 0..wi {
+        try_push(rgba, x, 0, &mut visited, &mut queue);
+        try_push(rgba, x, hi - 1, &mut visited, &mut queue);
+    }
+    for y in 0..hi {
+        try_push(rgba, 0, y, &mut visited, &mut queue);
+        try_push(rgba, wi - 1, y, &mut visited, &mut queue);
+    }
+
+    while let Some((x, y)) = queue.pop_front() {
+        let idx = y * wi + x;
+        let o = idx * 4;
+        let d = color_dist(rgba, o);
+        if d <= thresh {
+            rgba[o] = 0;
+            rgba[o + 1] = 0;
+            rgba[o + 2] = 0;
+            rgba[o + 3] = 0;
+        } else {
+            let a = ((d - thresh) / feath).clamp(0.0, 1.0);
+            let orig_a = rgba[o + 3] as f32 / 255.0;
+            let new_a = orig_a * a;
+            // 去背景色溢（防止白底抠图在暗背景上出现白边）
+            let denom = a.max(0.32);
+            for c in 0..3 {
+                let raw = rgba[o + c] as f32;
+                let clean = (raw - bg[c] * (1.0 - a)) / denom;
+                rgba[o + c] = clean.clamp(0.0, 255.0).round() as u8;
+            }
+            rgba[o + 3] = (new_a * 255.0).clamp(0.0, 255.0).round() as u8;
+        }
+        // 仅从深度背景像素继续向外扩散，避免穿透细窄浅色物体边缘
+        if d <= thresh + feath * 0.45 {
+            if x > 0 {
+                try_push(rgba, x - 1, y, &mut visited, &mut queue);
+            }
+            if x + 1 < wi {
+                try_push(rgba, x + 1, y, &mut visited, &mut queue);
+            }
+            if y > 0 {
+                try_push(rgba, x, y - 1, &mut visited, &mut queue);
+            }
+            if y + 1 < hi {
+                try_push(rgba, x, y + 1, &mut visited, &mut queue);
+            }
+        }
+    }
+}
+
+fn load_image_track_rgba(
+    ctx: &ToolContext<'_>,
+    raw_path: &str,
+    canvas_w: u32,
+    canvas_h: u32,
+    dst_rect: Option<[f32; 4]>,
+    remove_bg: Option<(f32, f32)>,
+) -> Result<(u32, u32, Vec<u8>)> {
+    let safe_path = guarded_output_path(ctx, raw_path)?;
+    let bytes = std::fs::read(&safe_path).map_err(|e| {
+        err_detail!(
+            InvalidArgument,
+            format!("读取 image_path 失败 ({}): {e}", safe_path.display())
+        )
+    })?;
+
+    // 优先尝试 PNG（零开销），否则按 JPEG 解码
+    let (src_w, src_h, mut src_rgba) = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        yanshi_render::png::decode_png(&bytes).ok_or_else(|| {
+            err_detail!(InvalidArgument, "PNG 图像解码失败，请确认文件完整有效")
+        })?
+    } else {
+        let dyn_img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+            .map_err(|e| {
+                err_detail!(
+                    InvalidArgument,
+                    format!("图像解码失败（目前支持 PNG / JPEG）: {e}")
+                )
+            })?;
+        let rgba_img = dyn_img.to_rgba8();
+        let (iw, ih) = rgba_img.dimensions();
+        (iw, ih, rgba_img.into_raw())
+    };
+
+    if src_w == 0 || src_h == 0 {
+        return Err(err_detail!(InvalidArgument, "导入图片尺寸无效"));
+    }
+
+    if let Some((thresh, feather)) = remove_bg {
+        remove_studio_background_in_place(&mut src_rgba, src_w, src_h, thresh, feather);
+    }
+
+    let [rx, ry, rw, rh] = dst_rect.unwrap_or_else(|| {
+        let m_w = canvas_w as f32 * 0.76;
+        let m_h = canvas_h as f32 * 0.76;
+        [(canvas_w as f32 - m_w) * 0.5, (canvas_h as f32 - m_h) * 0.5, m_w, m_h]
+    });
+    let scale = (rw.max(1.0) / src_w as f32).min(rh.max(1.0) / src_h as f32);
+    let fit_w = ((src_w as f32 * scale).round() as u32).max(1);
+    let fit_h = ((src_h as f32 * scale).round() as u32).max(1);
+    let ox = (rx + (rw - fit_w as f32) * 0.5).round() as i32;
+    let oy = (ry + (rh - fit_h as f32) * 0.5).round() as i32;
+
+    // 预乘 Alpha 后做高质量 Lanczos3 缩放，再反预乘，彻底避免透明边缘黑边
+    let mut pm_src = vec![0u8; src_rgba.len()];
+    for (d, s) in pm_src.chunks_exact_mut(4).zip(src_rgba.chunks_exact(4)) {
+        let a = s[3] as u32;
+        d[0] = ((s[0] as u32 * a + 127) / 255) as u8;
+        d[1] = ((s[1] as u32 * a + 127) / 255) as u8;
+        d[2] = ((s[2] as u32 * a + 127) / 255) as u8;
+        d[3] = s[3];
+    }
+    let img_buf = image::RgbaImage::from_raw(src_w, src_h, pm_src)
+        .ok_or_else(|| err_detail!(InvalidArgument, "构建源像素缓冲失败"))?;
+    let resized = image::imageops::resize(
+        &img_buf,
+        fit_w,
+        fit_h,
+        image::imageops::FilterType::Lanczos3,
+    );
+
+    let mut out = vec![0u8; (canvas_w as usize) * (canvas_h as usize) * 4];
+    for y in 0..fit_h {
+        let dy = oy + y as i32;
+        if dy < 0 || dy >= canvas_h as i32 {
+            continue;
+        }
+        for x in 0..fit_w {
+            let dx = ox + x as i32;
+            if dx < 0 || dx >= canvas_w as i32 {
+                continue;
+            }
+            let p = resized.get_pixel(x, y).0;
+            let a = p[3];
+            if a == 0 {
+                continue;
+            }
+            let off = ((dy as u32 * canvas_w + dx as u32) as usize) * 4;
+            let inv_a = 255.0 / a as f32;
+            out[off] = (p[0] as f32 * inv_a).clamp(0.0, 255.0).round() as u8;
+            out[off + 1] = (p[1] as f32 * inv_a).clamp(0.0, 255.0).round() as u8;
+            out[off + 2] = (p[2] as f32 * inv_a).clamp(0.0, 255.0).round() as u8;
+            out[off + 3] = a;
+        }
+    }
+    Ok((canvas_w, canvas_h, out))
 }
 
 fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bool) -> Value {
@@ -908,7 +1139,50 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let content = if from_layer_id.is_some() || from_canvas {
+    let image_path = args
+        .get("image_path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+
+    let content = if let Some(img_path) = image_path {
+        let dst_rect = args.get("dst_rect").and_then(Value::as_array).and_then(|arr| {
+            if arr.len() >= 4 {
+                Some([
+                    arr[0].as_f64()? as f32,
+                    arr[1].as_f64()? as f32,
+                    arr[2].as_f64()? as f32,
+                    arr[3].as_f64()? as f32,
+                ])
+            } else {
+                None
+            }
+        });
+        let remove_bg = args.get("remove_bg").and_then(|v| {
+            if v.as_bool() == Some(true) {
+                Some((30.0f32, 26.0f32))
+            } else if let Some(obj) = v.as_object() {
+                if obj.get("enabled").and_then(Value::as_bool) == Some(false) {
+                    None
+                } else {
+                    Some((
+                        obj.get("threshold").and_then(Value::as_f64).unwrap_or(30.0) as f32,
+                        obj.get("feather").and_then(Value::as_f64).unwrap_or(26.0) as f32,
+                    ))
+                }
+            } else {
+                None
+            }
+        });
+        let (cw, ch) = store_get_project(&doc_key)
+            .map(|p| (p.width, p.height))
+            .unwrap_or((640, 360));
+        let (rw, rh, rgba) = load_image_track_rgba(ctx, img_path, cw, ch, dst_rect, remove_bg)?;
+        TrackKind::BitmapRgba {
+            width: rw,
+            height: rh,
+            rgba_b64: encode_base64(&rgba),
+        }
+    } else if from_layer_id.is_some() || from_canvas {
         let target_doc_id = if ctx.doc_id.is_empty() {
             doc_key.as_str()
         } else {

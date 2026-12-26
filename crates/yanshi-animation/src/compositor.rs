@@ -2,7 +2,7 @@
 //! 水墨物理合成、宣纸锁屏纹理、多平面景深模糊与洋葱皮预览。
 
 use crate::text_and_fx::{
-    apply_layer_effects_in_place, rasterize_particles_rgba, rasterize_text_rgba,
+    apply_layer_effects_in_place, apply_light_sweep_in_place, rasterize_particles_rgba, rasterize_text_rgba,
     ParticleRenderParams, TextRenderParams,
 };
 
@@ -56,7 +56,7 @@ impl AnimationEngine {
                     if buf.len() != expected {
                         buf.resize(expected, 0);
                     }
-                    if !track.effects.is_empty() {
+                    if track.effects.has_static_effects() {
                         apply_layer_effects_in_place(&mut buf, *width, *height, &track.effects);
                         prebaked_effects.insert(track.id.clone());
                     }
@@ -74,7 +74,7 @@ impl AnimationEngine {
                     for shape in shapes {
                         rasterize_shape(&mut buf, *canvas_w, *canvas_h, shape);
                     }
-                    if !track.effects.is_empty() {
+                    if track.effects.has_static_effects() {
                         apply_layer_effects_in_place(&mut buf, *canvas_w, *canvas_h, &track.effects);
                         prebaked_effects.insert(track.id.clone());
                     }
@@ -130,7 +130,7 @@ impl AnimationEngine {
                             fps: project.fps,
                         },
                     );
-                    if !track.effects.is_empty() {
+                    if track.effects.has_static_effects() {
                         apply_layer_effects_in_place(&mut buf, *canvas_w, *canvas_h, &track.effects);
                         prebaked_effects.insert(track.id.clone());
                     }
@@ -183,7 +183,7 @@ impl AnimationEngine {
                         *radius,
                         stops,
                     );
-                    if !track.effects.is_empty() {
+                    if track.effects.has_static_effects() {
                         apply_layer_effects_in_place(&mut buf, *canvas_w, *canvas_h, &track.effects);
                         prebaked_effects.insert(track.id.clone());
                     }
@@ -565,11 +565,14 @@ impl AnimationEngine {
                 }
             };
 
-            // 图层视觉特效（仅对未预烘焙的动态轨道逐帧计算）
+            // 图层视觉特效（静态投影/发光仅对未预烘焙的动态轨道逐帧计算；扫光按帧实时求值）
             let mut active_bbox = cached_bbox;
-            if !track.effects.is_empty() && !self.prebaked_effects.contains(&track.id) {
+            if track.effects.has_static_effects() && !self.prebaked_effects.contains(&track.id) {
                 apply_layer_effects_in_place(layer_buf.to_mut(), src_w, src_h, &track.effects);
                 active_bbox = None;
+            }
+            if let Some(sweep) = &track.effects.light_sweep {
+                apply_light_sweep_in_place(layer_buf.to_mut(), src_w, src_h, sweep, q_frame_f);
             }
 
             // 羽化揭示遮罩（擦除 / 虹膜 / 手卷展开）
@@ -603,7 +606,7 @@ impl AnimationEngine {
         }
 
         if self.project.post_process.has_color_or_vignette() {
-            apply_post_process_in_place(&mut out, w, h, &self.project.post_process);
+            apply_post_process_in_place(&mut out, w, h, &self.project.post_process, frame_f.floor().max(0.0) as u32);
         }
 
         out
@@ -1462,11 +1465,7 @@ fn composite_affine_layer(
                 for c in 0..3 {
                     let sc = src[soff + c] as f32;
                     let dc = dst[doff + c] as f32;
-                    let blended = match blend_mode {
-                        BlendMode::SrcOver => sc,
-                        BlendMode::Multiply => (sc * dc) / 255.0,
-                        BlendMode::Screen => 255.0 - ((255.0 - sc) * (255.0 - dc)) / 255.0,
-                    };
+                    let blended = blend_channel_mode(blend_mode, sc, dc);
                     let mix_c = if da > 0.001 {
                         blended * da + sc * (1.0 - da)
                     } else {
@@ -1548,11 +1547,7 @@ fn composite_affine_layer(
             for c in 0..3 {
                 let sc = sample[c];
                 let dc = dst[off + c] as f32;
-                let blended = match blend_mode {
-                    BlendMode::SrcOver => sc,
-                    BlendMode::Multiply => (sc * dc) / 255.0,
-                    BlendMode::Screen => 255.0 - ((255.0 - sc) * (255.0 - dc)) / 255.0,
-                };
+                let blended = blend_channel_mode(blend_mode, sc, dc);
                 // Porter-Duff 混合（若底图透明则退回 SrcOver）
                 let mix_c = if da > 0.001 {
                     blended * da + sc * (1.0 - da)
@@ -1568,6 +1563,30 @@ fn composite_affine_layer(
 }
 
 #[inline]
+fn blend_channel_mode(mode: BlendMode, sc: f32, dc: f32) -> f32 {
+    match mode {
+        BlendMode::SrcOver => sc,
+        BlendMode::Multiply => (sc * dc) / 255.0,
+        BlendMode::Screen => 255.0 - ((255.0 - sc) * (255.0 - dc)) / 255.0,
+        BlendMode::Add => (sc + dc).min(255.0),
+        BlendMode::Overlay => {
+            if dc < 127.5 {
+                (2.0 * sc * dc / 255.0).min(255.0)
+            } else {
+                255.0 - (2.0 * (255.0 - sc) * (255.0 - dc) / 255.0)
+            }
+        }
+        BlendMode::SoftLight => {
+            let s = sc / 255.0;
+            let d = dc / 255.0;
+            let res = (1.0 - 2.0 * s) * d * d + 2.0 * s * d;
+            (res * 255.0).clamp(0.0, 255.0)
+        }
+    }
+}
+
+/// 预乘 Alpha 双线性采样：消除亮色边缘/抠图在旋转缩放时与透明黑像素混合产生的暗边杂色。
+#[inline]
 fn sample_bilinear_rgba(src: &[u8], w: u32, h: u32, fx: f32, fy: f32) -> [f32; 4] {
     let x0 = (fx.floor() as i32).clamp(0, w as i32 - 1) as usize;
     let y0 = (fy.floor() as i32).clamp(0, h as i32 - 1) as usize;
@@ -1581,12 +1600,30 @@ fn sample_bilinear_rgba(src: &[u8], w: u32, h: u32, fx: f32, fy: f32) -> [f32; 4
     let i01 = (y1 * w as usize + x0) * 4;
     let i11 = (y1 * w as usize + x1) * 4;
 
-    let mut out = [0.0f32; 4];
-    for c in 0..4 {
-        let top = src[i00 + c] as f32 * (1.0 - wx) + src[i10 + c] as f32 * wx;
-        let bot = src[i01 + c] as f32 * (1.0 - wx) + src[i11 + c] as f32 * wx;
-        out[c] = top * (1.0 - wy) + bot * wy;
+    let a00 = src[i00 + 3] as f32;
+    let a10 = src[i10 + 3] as f32;
+    let a01 = src[i01 + 3] as f32;
+    let a11 = src[i11 + 3] as f32;
+
+    let w00 = (1.0 - wx) * (1.0 - wy);
+    let w10 = wx * (1.0 - wy);
+    let w01 = (1.0 - wx) * wy;
+    let w11 = wx * wy;
+
+    let a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+    if a <= 0.25 {
+        return [0.0, 0.0, 0.0, 0.0];
     }
+    let inv_a = 1.0 / a;
+    let mut out = [0.0f32; 4];
+    for c in 0..3 {
+        let pm = src[i00 + c] as f32 * a00 * w00
+            + src[i10 + c] as f32 * a10 * w10
+            + src[i01 + c] as f32 * a01 * w01
+            + src[i11 + c] as f32 * a11 * w11;
+        out[c] = (pm * inv_a).clamp(0.0, 255.0);
+    }
+    out[3] = a.clamp(0.0, 255.0);
     out
 }
 
@@ -1893,7 +1930,10 @@ fn rasterize_gradient_rgba(
     }
     let mut sorted: Vec<GradientStop> = stops.to_vec();
     sorted.sort_by(|a, b| a.pos.total_cmp(&b.pos));
-    let sample_stop = |t: f32| -> [u8; 4] {
+    let sample_stop = |t: f32, x: u32, y: u32| -> [u8; 4] {
+        // 交错梯度噪声抖动（±0.5/255），彻底消除暗调影棚渐变 8-bit 色带
+        let ign = (52.982_918 * ((x as f32 * 0.067_110_56 + y as f32 * 0.005_837_15).fract())).fract();
+        let dither = ign - 0.5;
         let tc = t.clamp(0.0, 1.0);
         if tc <= sorted[0].pos {
             return sorted[0].color;
@@ -1908,10 +1948,10 @@ fn rasterize_gradient_rgba(
             if tc >= a.pos && tc <= b.pos {
                 let f = ((tc - a.pos) / (b.pos - a.pos).max(1e-5)).clamp(0.0, 1.0);
                 return [
-                    (a.color[0] as f32 * (1.0 - f) + b.color[0] as f32 * f).round() as u8,
-                    (a.color[1] as f32 * (1.0 - f) + b.color[1] as f32 * f).round() as u8,
-                    (a.color[2] as f32 * (1.0 - f) + b.color[2] as f32 * f).round() as u8,
-                    (a.color[3] as f32 * (1.0 - f) + b.color[3] as f32 * f).round() as u8,
+                    (a.color[0] as f32 * (1.0 - f) + b.color[0] as f32 * f + dither).clamp(0.0, 255.0).round() as u8,
+                    (a.color[1] as f32 * (1.0 - f) + b.color[1] as f32 * f + dither).clamp(0.0, 255.0).round() as u8,
+                    (a.color[2] as f32 * (1.0 - f) + b.color[2] as f32 * f + dither).clamp(0.0, 255.0).round() as u8,
+                    (a.color[3] as f32 * (1.0 - f) + b.color[3] as f32 * f).clamp(0.0, 255.0).round() as u8,
                 ];
             }
         }
@@ -1935,7 +1975,7 @@ fn rasterize_gradient_rgba(
                     let dx = x as f32 + 0.5 - cx;
                     let proj = dx * dir_x + dy * dir_y;
                     let t = (proj / (2.0 * half_span) + 0.5).clamp(0.0, 1.0);
-                    let col = sample_stop(t);
+                    let col = sample_stop(t, x, y);
                     let off = row + (x as usize) * 4;
                     buf[off..off + 4].copy_from_slice(&col);
                 }
@@ -1964,7 +2004,7 @@ fn rasterize_gradient_rgba(
                 for x in 0..w {
                     let dx = x as f32 + 0.5 - cx;
                     let t = ((dx * dx + dy * dy).sqrt() * inv_rad).clamp(0.0, 1.0);
-                    let col = sample_stop(t);
+                    let col = sample_stop(t, x, y);
                     let off = row + (x as usize) * 4;
                     buf[off..off + 4].copy_from_slice(&col);
                 }
@@ -1986,25 +2026,180 @@ fn sample_camera_shake(t_sec: f32, pp: &PostProcess) -> (f32, f32) {
     (sx, sy)
 }
 
-fn apply_post_process_in_place(buf: &mut [u8], w: u32, h: u32, pp: &PostProcess) {
-    let contrast = pp.contrast.clamp(0.2, 2.5);
-    let sat = pp.saturation.clamp(0.0, 2.5);
-    let warmth = pp.warmth.clamp(-1.0, 1.0);
-    let vig = pp.vignette_strength.clamp(0.0, 1.0);
-    let soft = pp.vignette_softness.clamp(0.1, 1.0);
+#[inline]
+fn aces_filmic(x: f32) -> f32 {
+    let v = x.max(0.0);
+    ((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14)).clamp(0.0, 1.0)
+}
+
+fn apply_post_process_in_place(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    pp: &PostProcess,
+    frame_seed: u32,
+) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    let wi = w as usize;
+    let hi = h as usize;
     let cx = w as f32 * 0.5;
     let cy = h as f32 * 0.5;
     let inv_cx = 1.0 / cx.max(1.0);
     let inv_cy = 1.0 / cy.max(1.0);
 
+    // 1. 可选径向镜头色散（Chromatic Aberration）
+    let ca = pp.chromatic_aberration.clamp(0.0, 4.0);
+    if ca > 0.05 {
+        let src = buf.to_vec();
+        for y in 0..h {
+            let ny = (y as f32 + 0.5 - cy) * inv_cy;
+            let row = (y as usize) * wi * 4;
+            for x in 0..w {
+                let nx = (x as f32 + 0.5 - cx) * inv_cx;
+                let r2 = (nx * nx + ny * ny).min(2.0);
+                let shift_x = nx * r2 * ca;
+                let shift_y = ny * r2 * ca;
+                let rx = ((x as f32 + shift_x).round() as i32).clamp(0, w as i32 - 1) as usize;
+                let ry = ((y as f32 + shift_y).round() as i32).clamp(0, h as i32 - 1) as usize;
+                let bx = ((x as f32 - shift_x).round() as i32).clamp(0, w as i32 - 1) as usize;
+                let by = ((y as f32 - shift_y).round() as i32).clamp(0, h as i32 - 1) as usize;
+                let off = row + (x as usize) * 4;
+                buf[off] = src[(ry * wi + rx) * 4];
+                buf[off + 2] = src[(by * wi + bx) * 4 + 2];
+            }
+        }
+    }
+
+    // 2. 可选半分辨率光学泛光（Optical Bloom / Halation）
+    let bloom_str = pp.bloom_strength.clamp(0.0, 1.5);
+    let bloom_buf: Option<(usize, usize, Vec<f32>)> = if bloom_str > 0.002 && w >= 4 && h >= 4 {
+        let bw = (wi / 2).max(2);
+        let bh = (hi / 2).max(2);
+        let thresh = pp.bloom_threshold.clamp(0.25, 0.99);
+        let knee = (1.0 - thresh).max(0.05);
+        let mut cur = vec![0.0f32; bw * bh * 3];
+        for by in 0..bh {
+            let sy = (by * 2).min(hi - 1);
+            let sy1 = (sy + 1).min(hi - 1);
+            for bx in 0..bw {
+                let sx = (bx * 2).min(wi - 1);
+                let sx1 = (sx + 1).min(wi - 1);
+                let mut acc = [0.0f32; 3];
+                for &(px, py) in &[(sx, sy), (sx1, sy), (sx, sy1), (sx1, sy1)] {
+                    let o = (py * wi + px) * 4;
+                    acc[0] += buf[o] as f32;
+                    acc[1] += buf[o + 1] as f32;
+                    acc[2] += buf[o + 2] as f32;
+                }
+                let r = acc[0] / (4.0 * 255.0);
+                let g = acc[1] / (4.0 * 255.0);
+                let b = acc[2] / (4.0 * 255.0);
+                let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                if luma > thresh {
+                    let w_hi = ((luma - thresh) / knee).clamp(0.0, 1.5);
+                    let bo = (by * bw + bx) * 3;
+                    cur[bo] = r * w_hi;
+                    cur[bo + 1] = g * w_hi;
+                    cur[bo + 2] = b * w_hi;
+                }
+            }
+        }
+        let rad = (pp.bloom_radius as usize / 2).clamp(1, 16);
+        let win = (2 * rad + 1) as f32;
+        let mut tmp = vec![0.0f32; bw * bh * 3];
+        for _ in 0..2 {
+            // 水平模糊
+            for y in 0..bh {
+                let row = y * bw;
+                for x in 0..bw {
+                    let mut acc = [0.0f32; 3];
+                    for dx in -(rad as isize)..=(rad as isize) {
+                        let sx = (x as isize + dx).clamp(0, bw as isize - 1) as usize;
+                        let o = (row + sx) * 3;
+                        acc[0] += cur[o];
+                        acc[1] += cur[o + 1];
+                        acc[2] += cur[o + 2];
+                    }
+                    let o = (row + x) * 3;
+                    tmp[o] = acc[0] / win;
+                    tmp[o + 1] = acc[1] / win;
+                    tmp[o + 2] = acc[2] / win;
+                }
+            }
+            // 垂直模糊
+            for x in 0..bw {
+                for y in 0..bh {
+                    let mut acc = [0.0f32; 3];
+                    for dy in -(rad as isize)..=(rad as isize) {
+                        let sy = (y as isize + dy).clamp(0, bh as isize - 1) as usize;
+                        let o = (sy * bw + x) * 3;
+                        acc[0] += tmp[o];
+                        acc[1] += tmp[o + 1];
+                        acc[2] += tmp[o + 2];
+                    }
+                    let o = (y * bw + x) * 3;
+                    cur[o] = acc[0] / win;
+                    cur[o + 1] = acc[1] / win;
+                    cur[o + 2] = acc[2] / win;
+                }
+            }
+        }
+        Some((bw, bh, cur))
+    } else {
+        None
+    };
+
+    // 3. 单遍调色 + Bloom 叠加 + Filmic 色调映射 + 暗角 + 胶片微颗粒
+    let contrast = pp.contrast.clamp(0.2, 2.5);
+    let sat = pp.saturation.clamp(0.0, 2.5);
+    let warmth = pp.warmth.clamp(-1.0, 1.0);
+    let vig = pp.vignette_strength.clamp(0.0, 1.0);
+    let soft = pp.vignette_softness.clamp(0.1, 1.0);
+    let grain = pp.grain_strength.clamp(0.0, 0.25);
+    let filmic = pp.filmic_tone_map;
+    let seed_mix = (frame_seed.wrapping_mul(747_796_405)).wrapping_add(2_891_336_453);
+
     for y in 0..h {
         let ny = (y as f32 + 0.5 - cy) * inv_cy;
-        let row = (y * w) as usize * 4;
+        let row = (y as usize) * wi * 4;
         for x in 0..w {
             let off = row + (x as usize) * 4;
             let mut r = buf[off] as f32 / 255.0;
             let mut g = buf[off + 1] as f32 / 255.0;
             let mut b = buf[off + 2] as f32 / 255.0;
+
+            if let Some((bw, bh, ref bdata)) = bloom_buf {
+                let fx = ((x as f32 + 0.5) * 0.5 - 0.5).clamp(0.0, (bw - 1) as f32);
+                let fy = ((y as f32 + 0.5) * 0.5 - 0.5).clamp(0.0, (bh - 1) as f32);
+                let x0 = fx.floor() as usize;
+                let y0 = fy.floor() as usize;
+                let x1 = (x0 + 1).min(bw - 1);
+                let y1 = (y0 + 1).min(bh - 1);
+                let wx = fx - x0 as f32;
+                let wy = fy - y0 as f32;
+                let i00 = (y0 * bw + x0) * 3;
+                let i10 = (y0 * bw + x1) * 3;
+                let i01 = (y1 * bw + x0) * 3;
+                let i11 = (y1 * bw + x1) * 3;
+                let w00 = (1.0 - wx) * (1.0 - wy);
+                let w10 = wx * (1.0 - wy);
+                let w01 = (1.0 - wx) * wy;
+                let w11 = wx * wy;
+                let br = bdata[i00] * w00 + bdata[i10] * w10 + bdata[i01] * w01 + bdata[i11] * w11;
+                let bg = bdata[i00 + 1] * w00
+                    + bdata[i10 + 1] * w10
+                    + bdata[i01 + 1] * w01
+                    + bdata[i11 + 1] * w11;
+                let bb = bdata[i00 + 2] * w00
+                    + bdata[i10 + 2] * w10
+                    + bdata[i01 + 2] * w01
+                    + bdata[i11 + 2] * w11;
+                r += br * bloom_str;
+                g += bg * bloom_str;
+                b += bb * bloom_str;
+            }
 
             if (contrast - 1.0).abs() > 0.002 {
                 r = (r - 0.5) * contrast + 0.5;
@@ -2022,6 +2217,12 @@ fn apply_post_process_in_place(buf: &mut [u8], w: u32, h: u32, pp: &PostProcess)
                 g += warmth * 0.02;
                 b -= warmth * 0.08;
             }
+            if filmic {
+                // 适度保留原色明度，仅柔和滚降高光区，避免过暗
+                r = r * 0.35 + aces_filmic(r * 1.15) * 0.65;
+                g = g * 0.35 + aces_filmic(g * 1.15) * 0.65;
+                b = b * 0.35 + aces_filmic(b * 1.15) * 0.65;
+            }
             if vig > 0.002 {
                 let nx = (x as f32 + 0.5 - cx) * inv_cx;
                 let dist = (nx * nx + ny * ny).sqrt();
@@ -2031,6 +2232,21 @@ fn apply_post_process_in_place(buf: &mut [u8], w: u32, h: u32, pp: &PostProcess)
                 r *= factor;
                 g *= factor;
                 b *= factor;
+            }
+            if grain > 0.001 {
+                let mut hval = (x.wrapping_mul(374_761_393))
+                    .wrapping_add(y.wrapping_mul(668_265_263))
+                    ^ seed_mix;
+                hval = (hval ^ (hval >> 13)).wrapping_mul(1_274_126_177);
+                hval ^= hval >> 16;
+                let n = (hval as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                // 中间调颗粒感最强，纯黑/纯白自动衰减
+                let luma = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
+                let mid_w = 0.35 + 0.65 * (1.0 - (2.0 * luma - 1.0).abs());
+                let delta = n * grain * mid_w;
+                r += delta;
+                g += delta;
+                b += delta;
             }
             buf[off] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
             buf[off + 1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
