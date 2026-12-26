@@ -57,6 +57,12 @@ pub enum BlendMode {
     Multiply,
     /// 滤色（适合水波反光、高光粒子）。
     Screen,
+    /// 线性减淡/叠加发光（适合扫光、镜头光斑、高光轮廓）。
+    Add,
+    /// 叠加混合（增强明暗对比与材质反差）。
+    Overlay,
+    /// 柔光混合（柔和影棚补光与氛围色晕，不爆高光）。
+    SoftLight,
 }
 
 /// 宣纸纹理空间锁定策略（解决水墨动画帧间纸纹闪烁问题）。
@@ -721,6 +727,31 @@ pub struct PostProcess {
     /// 震动随机种子。
     #[serde(default = "default_particle_seed")]
     pub shake_seed: u64,
+    /// 光学泛光（Bloom / Halation）强度（0..1.5，默认 0 关闭）。
+    #[serde(default)]
+    pub bloom_strength: f32,
+    /// 光学泛光提取亮度阈值（0.3..1.0，默认 0.72）。
+    #[serde(default = "default_bloom_threshold")]
+    pub bloom_threshold: f32,
+    /// 光学泛光模糊半径（像素，2..24，默认 8）。
+    #[serde(default = "default_bloom_radius")]
+    pub bloom_radius: u32,
+    /// 胶片微颗粒强度（0..0.25，默认 0 关闭；同时消除 8-bit 渐变色带）。
+    #[serde(default)]
+    pub grain_strength: f32,
+    /// 径向镜头色散强度（像素，0..4.0，默认 0 关闭）。
+    #[serde(default)]
+    pub chromatic_aberration: f32,
+    /// 电影级 ACES 高光柔和滚降色调映射（默认 false）。
+    #[serde(default)]
+    pub filmic_tone_map: bool,
+}
+
+fn default_bloom_threshold() -> f32 {
+    0.72
+}
+fn default_bloom_radius() -> u32 {
+    8
 }
 
 fn default_vignette_softness() -> f32 {
@@ -744,6 +775,12 @@ impl Default for PostProcess {
             shake_amplitude: 0.0,
             shake_frequency: 6.0,
             shake_seed: 2026,
+            bloom_strength: 0.0,
+            bloom_threshold: default_bloom_threshold(),
+            bloom_radius: default_bloom_radius(),
+            grain_strength: 0.0,
+            chromatic_aberration: 0.0,
+            filmic_tone_map: false,
         }
     }
 }
@@ -755,6 +792,10 @@ impl PostProcess {
             || (self.contrast - 1.0).abs() > 0.002
             || (self.saturation - 1.0).abs() > 0.002
             || self.warmth.abs() > 0.002
+            || self.bloom_strength > 0.002
+            || self.grain_strength > 0.001
+            || self.chromatic_aberration > 0.05
+            || self.filmic_tone_map
     }
 }
 

@@ -59,6 +59,51 @@ fn default_glow_intensity() -> f32 {
     1.0
 }
 
+/// 动态扫光/镜面高光特效（严格受图层自身 Alpha 轮廓遮罩，适合产品广告金属/玻璃质感）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LightSweep {
+    /// 扫光带倾斜角度（度，默认 28°）。
+    #[serde(default = "default_sweep_angle")]
+    pub angle_deg: f32,
+    /// 扫光带宽度（像素，默认 56）。
+    #[serde(default = "default_sweep_width")]
+    pub width_px: f32,
+    /// 扫光高光颜色（默认暖白 `[255, 248, 232, 255]`）。
+    #[serde(default = "default_sweep_color")]
+    pub color: [u8; 4],
+    /// 扫光强度（0..2，默认 0.55）。
+    #[serde(default = "default_sweep_intensity")]
+    pub intensity: f32,
+    /// 扫光起始帧（默认 0）。
+    #[serde(default)]
+    pub start_frame: f32,
+    /// 扫光结束帧（默认 48）。
+    #[serde(default = "default_sweep_end")]
+    pub end_frame: f32,
+    /// 是否周期性循环扫过（默认 true）。
+    #[serde(default = "default_sweep_repeat")]
+    pub repeat: bool,
+}
+
+fn default_sweep_angle() -> f32 {
+    28.0
+}
+fn default_sweep_width() -> f32 {
+    56.0
+}
+fn default_sweep_color() -> [u8; 4] {
+    [255, 248, 232, 255]
+}
+fn default_sweep_intensity() -> f32 {
+    0.55
+}
+fn default_sweep_end() -> f32 {
+    48.0
+}
+fn default_sweep_repeat() -> bool {
+    true
+}
+
 /// 轨道级视觉特效组合（在仿射变换之前作用于图层缓冲）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub struct LayerEffects {
@@ -68,12 +113,130 @@ pub struct LayerEffects {
     pub glow: Option<OuterGlow>,
     #[serde(default)]
     pub blur_px: f32,
+    #[serde(default)]
+    pub light_sweep: Option<LightSweep>,
 }
 
 impl LayerEffects {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.drop_shadow.is_none() && self.glow.is_none() && self.blur_px < 0.5
+        self.drop_shadow.is_none()
+            && self.glow.is_none()
+            && self.blur_px < 0.5
+            && self.light_sweep.is_none()
+    }
+
+    #[must_use]
+    pub fn has_static_effects(&self) -> bool {
+        self.drop_shadow.is_some() || self.glow.is_some() || self.blur_px >= 0.5
+    }
+}
+
+/// 对图层非透明轮廓叠加随时间斜向扫过的镜面高光带（严格受源 Alpha 约束，不污染透明背景）。
+pub fn apply_light_sweep_in_place(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    sweep: &LightSweep,
+    frame: f32,
+) {
+    let intensity = sweep.intensity.clamp(0.0, 2.5);
+    if intensity <= 0.005 || w == 0 || h == 0 {
+        return;
+    }
+    let dur = (sweep.end_frame - sweep.start_frame).max(1.0);
+    let progress = if sweep.repeat {
+        if frame < sweep.start_frame {
+            return;
+        }
+        ((frame - sweep.start_frame) % dur) / dur
+    } else {
+        if frame < sweep.start_frame || frame > sweep.end_frame {
+            return;
+        }
+        ((frame - sweep.start_frame) / dur).clamp(0.0, 1.0)
+    };
+
+    // 计算非透明包围盒，使扫光精准横穿产品主体
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    for y in 0..h {
+        let row = (y * w) as usize * 4;
+        for x in 0..w {
+            if buf[row + (x as usize) * 4 + 3] > 8 {
+                if x < min_x { min_x = x; }
+                if x >= max_x { max_x = x + 1; }
+                if y < min_y { min_y = y; }
+                if y >= max_y { max_y = y + 1; }
+            }
+        }
+    }
+    if min_x >= max_x || min_y >= max_y {
+        return;
+    }
+
+    let rad = sweep.angle_deg.to_radians();
+    let nx = rad.cos();
+    let ny = rad.sin();
+    let corners = [
+        (min_x as f32, min_y as f32),
+        (max_x as f32, min_y as f32),
+        (min_x as f32, max_y as f32),
+        (max_x as f32, max_y as f32),
+    ];
+    let mut p_min = f32::INFINITY;
+    let mut p_max = f32::NEG_INFINITY;
+    for (cx, cy) in corners {
+        let proj = cx * nx + cy * ny;
+        p_min = p_min.min(proj);
+        p_max = p_max.max(proj);
+    }
+    let half_w = (sweep.width_px * 0.5).max(4.0);
+    let band_center = (p_min - half_w * 1.4) + progress * ((p_max - p_min) + half_w * 2.8);
+    let col_a = sweep.color[3] as f32 / 255.0;
+    let sr = sweep.color[0] as f32;
+    let sg = sweep.color[1] as f32;
+    let sb = sweep.color[2] as f32;
+
+    for y in min_y..max_y {
+        let row = (y * w) as usize * 4;
+        let fy = y as f32 + 0.5;
+        for x in min_x..max_x {
+            let off = row + (x as usize) * 4;
+            let a = buf[off + 3];
+            if a < 4 {
+                continue;
+            }
+            let fx = x as f32 + 0.5;
+            let dist = ((fx * nx + fy * ny) - band_center).abs();
+            if dist >= half_w {
+                continue;
+            }
+            let u = dist / half_w;
+            // 余弦平滑核心 + 尖锐高光脊
+            // 仅照亮不透明主体核心，避免扫光溢出到图层外围柔和投影/外发光的半透明区
+            let alpha_core = ((a as f32 / 255.0 - 0.58) / 0.42).clamp(0.0, 1.0);
+            if alpha_core <= 0.002 {
+                continue;
+            }
+            let smooth = 0.5 * (1.0 + (std::f32::consts::PI * u).cos());
+            let spec = (smooth * smooth * 0.68 + smooth.powi(6) * 0.32)
+                * intensity
+                * col_a
+                * alpha_core;
+            if spec <= 0.002 {
+                continue;
+            }
+            // 滤色 + 轻度加法，既提亮金属高光又不破坏暗部层次
+            let dr = buf[off] as f32;
+            let dg = buf[off + 1] as f32;
+            let db = buf[off + 2] as f32;
+            buf[off] = (dr + sr * spec * (1.0 - dr / 340.0)).clamp(0.0, 255.0).round() as u8;
+            buf[off + 1] = (dg + sg * spec * (1.0 - dg / 340.0)).clamp(0.0, 255.0).round() as u8;
+            buf[off + 2] = (db + sb * spec * (1.0 - db / 340.0)).clamp(0.0, 255.0).round() as u8;
+        }
     }
 }
 
@@ -996,6 +1159,7 @@ mod tests {
                     intensity: 0.8,
                 }),
                 blur_px: 0.0,
+                light_sweep: None,
             },
         );
         let after = buf.chunks_exact(4).filter(|p| p[3] > 10).count();

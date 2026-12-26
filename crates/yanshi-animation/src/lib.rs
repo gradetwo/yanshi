@@ -19,7 +19,7 @@ pub mod presets;
 pub mod rig;
 pub mod text_and_fx;
 
-pub use text_and_fx::{DropShadow, LayerEffects, OuterGlow, ParticleKind, TextAlign};
+pub use text_and_fx::{DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleKind, TextAlign};
 pub mod timeline;
 
 pub use camera::{Camera2D, CameraSample};
@@ -267,6 +267,7 @@ mod integration_tests {
                 shake_amplitude: 2.0,
                 shake_frequency: 4.0,
                 shake_seed: 7,
+                ..Default::default()
             },
             tracks: vec![
                 Track {
@@ -371,5 +372,112 @@ mod integration_tests {
         let (sw, sh, sheet) = engine.render_contact_sheet(4, 2, 80);
         assert!(sw >= 160 && sh >= 90);
         assert_eq!(sheet.len(), (sw * sh * 4) as usize);
+    }
+
+    #[test]
+    fn phase7_light_sweep_cinema_postprocess_and_blend_modes_work() {
+        let project = AnimationProject {
+            title: "phase7_cinema".to_owned(),
+            width: 160,
+            height: 90,
+            fps: 24,
+            total_frames: 24,
+            background_rgba: [12, 14, 20, 255],
+            paper_lock: PaperLockMode::None,
+            paper_grain_strength: 0.0,
+            camera: Camera2D::centered(160, 90),
+            post_process: PostProcess {
+                vignette_strength: 0.3,
+                bloom_strength: 0.45,
+                bloom_threshold: 0.65,
+                bloom_radius: 6,
+                grain_strength: 0.02,
+                chromatic_aberration: 1.0,
+                filmic_tone_map: true,
+                ..Default::default()
+            },
+            tracks: vec![
+                Track {
+                    id: "subject".to_owned(),
+                    name: "金属主体".to_owned(),
+                    parent_id: None,
+                    z_index: 5,
+                    depth: 0.0,
+                    parallax_factor: 1.0,
+                    blend_mode: BlendMode::SrcOver,
+                    exposure: ExposureMode::OnOnes,
+                    transform: AnimTrack::constant(Transform2D::default()),
+                    visible: true,
+                    in_frame: None,
+                    out_frame: None,
+                    motion_path: None,
+                    reveal_mask: None,
+                    effects: LayerEffects {
+                        light_sweep: Some(LightSweep {
+                            angle_deg: 25.0,
+                            width_px: 32.0,
+                            color: [255, 248, 230, 255],
+                            intensity: 0.9,
+                            start_frame: 0.0,
+                            end_frame: 20.0,
+                            repeat: false,
+                        }),
+                        ..Default::default()
+                    },
+                    oscillate: None,
+                    content: TrackKind::StaticShapes {
+                        canvas_w: 160,
+                        canvas_h: 90,
+                        shapes: vec![VectorShape::RoundedRect {
+                            x: 40.0,
+                            y: 20.0,
+                            w: 80.0,
+                            h: 50.0,
+                            rx: 8.0,
+                            fill: [60, 65, 78, 255],
+                            stroke: None,
+                            stroke_width: 0.0,
+                        }],
+                    },
+                },
+                Track {
+                    id: "flare".to_owned(),
+                    name: "叠加光晕".to_owned(),
+                    parent_id: None,
+                    z_index: 8,
+                    depth: 0.0,
+                    parallax_factor: 1.0,
+                    blend_mode: BlendMode::Add,
+                    exposure: ExposureMode::OnOnes,
+                    transform: AnimTrack::constant(Transform2D::default()),
+                    visible: true,
+                    in_frame: None,
+                    out_frame: None,
+                    motion_path: None,
+                    reveal_mask: None,
+                    effects: LayerEffects::default(),
+                    oscillate: None,
+                    content: TrackKind::StaticShapes {
+                        canvas_w: 160,
+                        canvas_h: 90,
+                        shapes: vec![VectorShape::Circle {
+                            cx: 80.0,
+                            cy: 45.0,
+                            radius: 14.0,
+                            fill: [220, 40, 45, 160],
+                            stroke: None,
+                            stroke_width: 0.0,
+                        }],
+                    },
+                },
+            ],
+            markers: Vec::new(),
+        };
+
+        let mut engine = AnimationEngine::new(project);
+        let f2 = engine.render_frame(2);
+        let f10 = engine.render_frame(10);
+        assert_ne!(f2, f10, "动态扫光与胶片颗粒必须产生帧间变化");
+        assert_eq!(f10, engine.render_frame_at_readonly(10.0), "并行只读路径必须逐字节一致");
     }
 }

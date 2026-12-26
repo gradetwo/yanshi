@@ -1369,6 +1369,7 @@ pub fn product_ad_showcase(
                 intensity: 0.75,
             }),
             blur_px: 0.0,
+            light_sweep: None,
         },
         oscillate: None,
         content: TrackKind::Text {
