@@ -770,6 +770,9 @@ pub fn tadpoles_looking_for_mama(
             speed_px_per_sec: 8.0,
             drift_x: 0.4,
             drift_y: 0.1,
+            sprite_path: None,
+            sprite_b64: None,
+            spin_deg_per_sec: 140.0,
             region: Some([60.0, 160.0, w - 120.0, h - 200.0]),
         },
     });
@@ -817,6 +820,11 @@ pub fn tadpoles_looking_for_mama(
                 stagger_start_frame: 0,
                 stagger_delay_frames: 2.0,
                 path_points: None,
+                        fill_gradient: None,
+                        gradient_angle_deg: 90.0,
+                        outer_stroke_color: None,
+                        outer_stroke_width: 0.0,
+                        skew_x_deg: 0.0,
                 typewriter_chars_per_sec: 5.0,
         },
     });
@@ -833,6 +841,7 @@ pub fn tadpoles_looking_for_mama(
         camera,
         tracks,
         post_process: crate::timeline::PostProcess::default(),
+            post_process_keyframes: Vec::new(),
         transitions: Vec::new(),
         markers: vec![
             TimelineMarker {
@@ -1336,6 +1345,9 @@ pub fn product_ad_showcase(
             drift_x: 6.0,
             drift_y: -4.0,
             region: None,
+                        sprite_path: None,
+                        sprite_b64: None,
+                        spin_deg_per_sec: 140.0,
         },
     });
 
@@ -1371,6 +1383,9 @@ pub fn product_ad_showcase(
             speed_px_per_sec: 8.0,
             drift_x: 0.0,
             drift_y: -3.0,
+            sprite_path: None,
+            sprite_b64: None,
+            spin_deg_per_sec: 140.0,
             region: Some([60.0, 40.0, w - 120.0, h - 80.0]),
         },
     });
@@ -1446,6 +1461,11 @@ INK & MOTION ENGINE"
                 stagger_start_frame: 0,
                 stagger_delay_frames: 2.0,
                 path_points: None,
+                        fill_gradient: None,
+                        gradient_angle_deg: 90.0,
+                        outer_stroke_color: None,
+                        outer_stroke_width: 0.0,
+                        skew_x_deg: 0.0,
                 typewriter_chars_per_sec: 16.0,
         },
     });
@@ -1462,6 +1482,7 @@ INK & MOTION ENGINE"
         camera,
         tracks,
         post_process: crate::timeline::PostProcess::default(),
+            post_process_keyframes: Vec::new(),
         transitions: Vec::new(),
         markers: vec![TimelineMarker {
             frame: 0,
@@ -1656,6 +1677,7 @@ pub fn cartoon_rig_bounce(
         camera,
         tracks,
         post_process: crate::timeline::PostProcess::default(),
+            post_process_keyframes: Vec::new(),
         markers: Vec::new(),
         transitions: Vec::new(),
         variables: Default::default(),

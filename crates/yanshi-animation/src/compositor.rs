@@ -4,7 +4,7 @@
 use crate::oklch_lerp_rgba;
 use crate::text_and_fx::{TextAlign, 
     apply_layer_effects_in_place, apply_light_sweep_in_place, apply_line_boil_in_place,
-    rasterize_particles_rgba, rasterize_text_rgba, running_sum_blur_f32,
+    rasterize_particles_rgba, rasterize_subtitle_rgba, rasterize_text_rgba, running_sum_blur_f32, ParticleKind,
     ParticleRenderParams, TextRenderParams, TextStaggerMode,
 };
 
@@ -12,11 +12,19 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ink_motion::InkTrackRuntime;
+use crate::media::{
+    extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles,
+    resolve_sequence_paths, select_sequence_index, SubtitleCue,
+};
+use crate::warp_and_vfx::{
+    apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays,
+    render_custom_sprite_particles, VolumetricRaysParams,
+};
 use crate::keyframe::{Affine2D, Interpolate};
 use crate::rig::{BoneAttachmentShape, Rig2D};
 use crate::timeline::{BrushMedium, 
     AnimationProject, BlendMode, CelFrame, GradientKind, GradientStop, LoopMode, MorphKeyframe,
-    OnionSkinConfig, PaperLockMode, PostProcess, RevealKind, RevealMask, Track, TrackKind,
+    OnionSkinConfig, PaperLockMode, PostProcess, RevealKind, RevealMask, SlotAsset, Track, TrackKind,
     TransitionClip, TransitionKind,
     VectorShape,
 };
@@ -34,6 +42,12 @@ pub struct AnimationEngine {
     ink_runtimes: BTreeMap<String, InkTrackRuntime>,
     /// 预计算的屏幕空间宣纸底纸缓冲（`PaperLockMode::ScreenSpace` 零闪烁复用）。
     screen_paper_rgba: Option<Vec<u8>>,
+    /// 预解析的位图序列与视频抽帧路径表：`track_id -> Vec<frame_path>`。
+    sequence_paths: BTreeMap<String, Vec<String>>,
+    /// 预解析的双语字幕时间轴：`track_id -> Vec<SubtitleCue>`。
+    subtitle_cues: BTreeMap<String, Vec<SubtitleCue>>,
+    /// 嵌套预合成子引擎：`track_id -> AnimationEngine`。
+    precomp_engines: BTreeMap<String, AnimationEngine>,
 }
 
 impl AnimationEngine {
@@ -45,6 +59,9 @@ impl AnimationEngine {
         let mut static_bboxes = BTreeMap::new();
         let mut prebaked_effects = BTreeSet::new();
         let mut ink_runtimes = BTreeMap::new();
+        let mut sequence_paths = BTreeMap::new();
+        let mut subtitle_cues = BTreeMap::new();
+        let mut precomp_engines = BTreeMap::new();
 
         for track in &project.tracks {
             match &track.content {
@@ -52,29 +69,66 @@ impl AnimationEngine {
                     width,
                     height,
                     rgba_b64,
+                    file_path,
+                    ..
                 } => {
-                    let expected = (*width as usize)
-                        .saturating_mul(*height as usize)
-                        .saturating_mul(4);
-                    let raw = crate::timeline::decode_base64(rgba_b64).unwrap_or_default();
-                    let mut buf = if raw.starts_with(&[0x89, b'P', b'N', b'G']) {
-                        yanshi_render::png::decode_png(&raw)
-                            .map(|(_, _, px)| px)
-                            .unwrap_or_default()
+                    let (mut bw, mut bh, mut buf) = if let Some(img) = load_bitmap_source(
+                        file_path.as_deref(),
+                        Some(rgba_b64.as_str()),
+                        *width,
+                        *height,
+                    ) {
+                        (img.width, img.height, img.pixels.clone())
                     } else {
-                        raw
+                        let expected = (*width as usize)
+                            .saturating_mul(*height as usize)
+                            .saturating_mul(4);
+                        (*width, *height, vec![0u8; expected])
                     };
-                    if buf.len() != expected {
-                        buf.resize(expected, 0);
+                    if bw == 0 || bh == 0 {
+                        bw = (*width).max(1);
+                        bh = (*height).max(1);
+                        buf.resize((bw as usize) * (bh as usize) * 4, 0);
                     }
                     if track.effects.has_static_effects() {
-                        apply_layer_effects_in_place(&mut buf, *width, *height, &track.effects);
+                        apply_layer_effects_in_place(&mut buf, bw, bh, &track.effects);
                         prebaked_effects.insert(track.id.clone());
                     }
-                    if let Some(bb) = compute_alpha_bbox(&buf, *width, *height) {
+                    if let Some(bb) = compute_alpha_bbox(&buf, bw, bh) {
                         static_bboxes.insert(track.id.clone(), bb);
                     }
-                    static_cache.insert(track.id.clone(), (*width, *height, buf));
+                    static_cache.insert(track.id.clone(), (bw, bh, buf));
+                }
+                TrackKind::BitmapSequence {
+                    frames_dir,
+                    frame_paths,
+                    ..
+                } => {
+                    let resolved = resolve_sequence_paths(frames_dir.as_deref(), frame_paths);
+                    sequence_paths.insert(track.id.clone(), resolved);
+                }
+                TrackKind::VideoClip {
+                    path,
+                    trim_in_sec,
+                    source_fps,
+                    ..
+                } => {
+                    let target_fps = source_fps.unwrap_or(project.fps).max(1);
+                    let max_f = project.total_frames.max(240).min(3600);
+                    if let Ok(frames) = extract_video_frames_cached(path, target_fps, *trim_in_sec, max_f) {
+                        sequence_paths.insert(track.id.clone(), frames);
+                    }
+                }
+                TrackKind::Subtitle {
+                    srt_path,
+                    srt_content,
+                    ..
+                } => {
+                    let cues = load_subtitles(srt_path.as_deref(), srt_content.as_deref());
+                    subtitle_cues.insert(track.id.clone(), cues);
+                }
+                TrackKind::Precomp { project: sub_proj, .. } => {
+                    precomp_engines.insert(track.id.clone(), AnimationEngine::new((**sub_proj).clone()));
                 }
                 TrackKind::StaticShapes {
                     canvas_w,
@@ -118,6 +172,11 @@ impl AnimationEngine {
                     stagger_start_frame,
                     stagger_delay_frames,
                     path_points,
+                    fill_gradient,
+                    gradient_angle_deg,
+                    outer_stroke_color,
+                    outer_stroke_width,
+                    skew_x_deg,
                 } => {
                     // 非打字机静态文字：启动时一次性预烘焙字形 + 图层特效，避免每帧重复光栅化与高斯模糊
                     let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
@@ -135,6 +194,11 @@ impl AnimationEngine {
                             color: *color,
                             stroke_color: *stroke_color,
                             stroke_width: *stroke_width,
+                            fill_gradient: fill_gradient.as_deref(),
+                            gradient_angle_deg: *gradient_angle_deg,
+                            outer_stroke_color: *outer_stroke_color,
+                            outer_stroke_width: *outer_stroke_width,
+                            skew_x_deg: *skew_x_deg,
                             align: *align,
                             vertical: *vertical,
                             letter_spacing: *letter_spacing,
@@ -219,7 +283,9 @@ impl AnimationEngine {
                 | TrackKind::Rigged { .. }
                 | TrackKind::Text { .. }
                 | TrackKind::StaticShapes { .. }
-                | TrackKind::Particles { .. } => {}
+                | TrackKind::Particles { .. }
+                | TrackKind::SlotSwitch { .. }
+                | TrackKind::VolumetricRays { .. } => {}
             }
         }
 
@@ -243,6 +309,9 @@ impl AnimationEngine {
             prebaked_effects,
             ink_runtimes,
             screen_paper_rgba,
+            sequence_paths,
+            subtitle_cues,
+            precomp_engines,
         }
     }
 
@@ -350,8 +419,12 @@ impl AnimationEngine {
         let h = self.project.height;
         let fps = self.project.fps.max(1) as f32;
         let mut cam = self.project.camera.sample(frame_f);
-        if self.project.post_process.shake_amplitude > 0.01 {
-            let (sx, sy) = sample_camera_shake(frame_f / fps, &self.project.post_process);
+        let active_pp = self
+            .project
+            .post_process
+            .sample_at(&self.project.post_process_keyframes, frame_f);
+        if active_pp.shake_amplitude > 0.01 {
+            let (sx, sy) = sample_camera_shake(frame_f / fps, &active_pp);
             cam.x += sx;
             cam.y += sy;
         }
@@ -542,6 +615,11 @@ impl AnimationEngine {
                     stagger_start_frame,
                     stagger_delay_frames,
                     path_points,
+                    fill_gradient,
+                    gradient_angle_deg,
+                    outer_stroke_color,
+                    outer_stroke_width,
+                    skew_x_deg,
                 } => {
                     let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
                     rasterize_text_rgba(
@@ -558,6 +636,11 @@ impl AnimationEngine {
                             color: *color,
                             stroke_color: *stroke_color,
                             stroke_width: *stroke_width,
+                            fill_gradient: fill_gradient.as_deref(),
+                            gradient_angle_deg: *gradient_angle_deg,
+                            outer_stroke_color: *outer_stroke_color,
+                            outer_stroke_width: *outer_stroke_width,
+                            skew_x_deg: *skew_x_deg,
                             align: *align,
                             vertical: *vertical,
                             letter_spacing: *letter_spacing,
@@ -590,28 +673,252 @@ impl AnimationEngine {
                     drift_x,
                     drift_y,
                     region,
+                    sprite_path,
+                    sprite_b64,
+                    spin_deg_per_sec,
                 } => {
                     let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
-                    rasterize_particles_rgba(
+                    if *particle_kind == ParticleKind::CustomSprite {
+                        if let Some(sp) = load_bitmap_source(
+                            sprite_path.as_deref(),
+                            sprite_b64.as_deref(),
+                            0,
+                            0,
+                        ) {
+                            render_custom_sprite_particles(
+                                &mut buf,
+                                *canvas_w,
+                                *canvas_h,
+                                &sp,
+                                *seed,
+                                *count,
+                                *min_size,
+                                *max_size,
+                                *speed_px_per_sec,
+                                *drift_x,
+                                *drift_y,
+                                *spin_deg_per_sec,
+                                *region,
+                                q_frame_f,
+                                self.project.fps,
+                            );
+                        }
+                    } else {
+                        rasterize_particles_rgba(
+                            &mut buf,
+                            *canvas_w,
+                            *canvas_h,
+                            &ParticleRenderParams {
+                                kind: *particle_kind,
+                                seed: *seed,
+                                count: *count,
+                                color: *color,
+                                secondary_color: *secondary_color,
+                                min_size: *min_size,
+                                max_size: *max_size,
+                                speed_px_per_sec: *speed_px_per_sec,
+                                drift_x: *drift_x,
+                                drift_y: *drift_y,
+                                region: *region,
+                                frame: q_frame_f,
+                                fps: self.project.fps,
+                            },
+                        );
+                    }
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                }
+                TrackKind::BitmapSequence {
+                    canvas_w,
+                    canvas_h,
+                    hold,
+                    loop_mode,
+                    start_frame_offset,
+                    ..
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    if let Some(paths) = self.sequence_paths.get(&track.id) {
+                        if let Some(idx) = select_sequence_index(
+                            paths.len(),
+                            q_frame,
+                            *hold,
+                            *start_frame_offset,
+                            *loop_mode,
+                        ) {
+                            if let Ok(img) = load_image_rgba(&paths[idx]) {
+                                blit_fit_rgba(&mut buf, *canvas_w, *canvas_h, &img.pixels, img.width, img.height);
+                            }
+                        }
+                    }
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                }
+                TrackKind::VideoClip {
+                    canvas_w,
+                    canvas_h,
+                    speed,
+                    loop_mode,
+                    ..
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    if let Some(paths) = self.sequence_paths.get(&track.id) {
+                        let local_f = (q_frame_f - track.in_frame.unwrap_or(0) as f32).max(0.0);
+                        let src_idx_f = (local_f * speed.max(0.05)).floor() as u32;
+                        if let Some(idx) = select_sequence_index(paths.len(), src_idx_f, 1, 0, *loop_mode) {
+                            if let Ok(img) = load_image_rgba(&paths[idx]) {
+                                blit_fit_rgba(&mut buf, *canvas_w, *canvas_h, &img.pixels, img.width, img.height);
+                            }
+                        }
+                    }
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                }
+                TrackKind::SlotSwitch {
+                    canvas_w,
+                    canvas_h,
+                    slots,
+                    cues,
+                    default_slot,
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    let active_slot = cues
+                        .iter()
+                        .filter(|c| c.frame <= q_frame_f + 1e-4)
+                        .max_by(|a, b| a.frame.total_cmp(&b.frame))
+                        .map(|c| c.slot.as_str())
+                        .or(default_slot.as_deref());
+                    if let Some(slot_name) = active_slot {
+                        if let Some(asset) = slots.get(slot_name) {
+                            match asset {
+                                SlotAsset::Shapes { shapes } => {
+                                    for shape in shapes {
+                                        rasterize_shape(&mut buf, *canvas_w, *canvas_h, shape);
+                                    }
+                                }
+                                SlotAsset::Bitmap {
+                                    file_path,
+                                    rgba_b64,
+                                    width,
+                                    height,
+                                } => {
+                                    if let Some(img) = load_bitmap_source(
+                                        file_path.as_deref(),
+                                        rgba_b64.as_deref(),
+                                        *width,
+                                        *height,
+                                    ) {
+                                        blit_fit_rgba(&mut buf, *canvas_w, *canvas_h, &img.pixels, img.width, img.height);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                }
+                TrackKind::Precomp {
+                    canvas_w,
+                    canvas_h,
+                    time_offset,
+                    time_scale,
+                    clip_rect,
+                    ..
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    if let Some(sub_eng) = self.precomp_engines.get(&track.id) {
+                        let sub_frame = ((q_frame_f - *time_offset) * *time_scale).max(0.0);
+                        let sub_rgba = sub_eng.render_frame_at_readonly(sub_frame);
+                        let sw = sub_eng.project().width;
+                        let sh = sub_eng.project().height;
+                        blit_fit_rgba(&mut buf, *canvas_w, *canvas_h, &sub_rgba, sw, sh);
+                        if let Some([cx, cy, cw, ch]) = clip_rect {
+                            let x0 = (*cx).max(0.0) as u32;
+                            let y0 = (*cy).max(0.0) as u32;
+                            let x1 = (*cx + *cw).min(*canvas_w as f32) as u32;
+                            let y1 = (*cy + *ch).min(*canvas_h as f32) as u32;
+                            for yy in 0..*canvas_h {
+                                for xx in 0..*canvas_w {
+                                    if xx < x0 || xx >= x1 || yy < y0 || yy >= y1 {
+                                        let o = ((yy * *canvas_w + xx) * 4) as usize;
+                                        buf[o + 3] = 0;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                }
+                TrackKind::VolumetricRays {
+                    canvas_w,
+                    canvas_h,
+                    origin_x,
+                    origin_y,
+                    angle_deg,
+                    spread_deg,
+                    ray_count,
+                    length,
+                    color,
+                    intensity,
+                    shimmer_hz,
+                    dust_strength,
+                    seed,
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    rasterize_volumetric_rays(
                         &mut buf,
                         *canvas_w,
                         *canvas_h,
-                        &ParticleRenderParams {
-                            kind: *particle_kind,
-                            seed: *seed,
-                            count: *count,
+                        &VolumetricRaysParams {
+                            origin_x: *origin_x,
+                            origin_y: *origin_y,
+                            angle_deg: *angle_deg,
+                            spread_deg: *spread_deg,
+                            ray_count: *ray_count,
+                            length: *length,
                             color: *color,
-                            secondary_color: *secondary_color,
-                            min_size: *min_size,
-                            max_size: *max_size,
-                            speed_px_per_sec: *speed_px_per_sec,
-                            drift_x: *drift_x,
-                            drift_y: *drift_y,
-                            region: *region,
-                            frame: q_frame_f,
-                            fps: self.project.fps,
+                            intensity: *intensity,
+                            shimmer_hz: *shimmer_hz,
+                            dust_strength: *dust_strength,
+                            seed: *seed,
                         },
+                        q_frame_f,
+                        self.project.fps,
                     );
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                }
+                TrackKind::Subtitle {
+                    canvas_w,
+                    canvas_h,
+                    font_size,
+                    secondary_font_size,
+                    font_family,
+                    font_path,
+                    color,
+                    secondary_color,
+                    stroke_color,
+                    stroke_width,
+                    bg_box_color,
+                    bottom_margin_px,
+                    line_spacing,
+                    ..
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    if let Some(cues) = self.subtitle_cues.get(&track.id) {
+                        rasterize_subtitle_rgba(
+                            &mut buf,
+                            *canvas_w,
+                            *canvas_h,
+                            cues,
+                            q_frame_f / self.project.fps.max(1) as f32,
+                            *font_size,
+                            *secondary_font_size,
+                            font_family.as_deref(),
+                            font_path.as_deref(),
+                            *color,
+                            *secondary_color,
+                            *stroke_color,
+                            *stroke_width,
+                            *bg_box_color,
+                            *bottom_margin_px,
+                            *line_spacing,
+                        );
+                    }
                     (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
                 }
             };
@@ -635,6 +942,19 @@ impl AnimationEngine {
                     q_frame_f,
                     self.project.fps,
                 );
+                active_bbox = None;
+            }
+
+            // 2D 网格自由变形（Mesh Warp）
+            if let Some(warp) = &track.effects.mesh_warp {
+                let warped = apply_mesh_warp(&layer_buf, src_w, src_h, warp, q_frame_f);
+                *layer_buf.to_mut() = warped;
+                active_bbox = None;
+            }
+            // 2.5D 卡片透视投影（Perspective Quad）
+            if let Some(persp) = &track.effects.perspective {
+                let projected = apply_perspective_quad(&layer_buf, src_w, src_h, persp);
+                *layer_buf.to_mut() = projected;
                 active_bbox = None;
             }
 
@@ -789,6 +1109,59 @@ impl AnimationEngine {
                 }
             }
 
+            // 日漫高速动作残影/拖尾（Afterimage Smear）
+            if track.effects.afterimage_count > 0 {
+                let count = track.effects.afterimage_count.min(8);
+                let step = track.effects.afterimage_step_frames.max(0.15);
+                let decay = track.effects.afterimage_decay.clamp(0.2, 0.88);
+                let ghost_src: Cow<'_, [u8]> = if let Some(tint) = track.effects.afterimage_tint {
+                    let mut tinted = layer_buf.to_vec();
+                    let ta = f32::from(tint[3]) / 255.0;
+                    for px in tinted.chunks_exact_mut(4) {
+                        if px[3] > 0 {
+                            px[0] = (f32::from(px[0]) * (1.0 - ta) + f32::from(tint[0]) * ta) as u8;
+                            px[1] = (f32::from(px[1]) * (1.0 - ta) + f32::from(tint[1]) * ta) as u8;
+                            px[2] = (f32::from(px[2]) * (1.0 - ta) + f32::from(tint[2]) * ta) as u8;
+                        }
+                    }
+                    Cow::Owned(tinted)
+                } else {
+                    Cow::Borrowed(&layer_buf)
+                };
+                for k in (1..=count).rev() {
+                    let gf = (frame_f - k as f32 * step).max(0.0);
+                    let mut g_cache = BTreeMap::new();
+                    let (g_world, g_op, _) = eval_track_hierarchy(
+                        &track.id,
+                        gf,
+                        fps,
+                        &track_map,
+                        &mut g_cache,
+                        0,
+                    );
+                    let g_cam = self.project.camera.sample(gf);
+                    let g_affine = g_cam
+                        .world_to_screen(w, h, track.parallax_factor)
+                        .then_after(Affine2D::translation(extra_offset.0, extra_offset.1))
+                        .then_after(g_world);
+                    let g_alpha = (g_op * decay.powi(k as i32)).clamp(0.0, 1.0);
+                    if g_alpha > 0.01 {
+                        composite_affine_layer(
+                            &mut out,
+                            w,
+                            h,
+                            &ghost_src,
+                            src_w,
+                            src_h,
+                            active_bbox,
+                            g_affine,
+                            g_alpha,
+                            track.blend_mode,
+                        );
+                    }
+                }
+            }
+
             composite_affine_layer(
                 &mut out,
                 w,
@@ -807,8 +1180,8 @@ impl AnimationEngine {
             apply_transitions_in_place(&mut out, w, h, &self.project.transitions, frame_f);
         }
 
-        if self.project.post_process.has_color_or_vignette() {
-            apply_post_process_in_place(&mut out, w, h, &self.project.post_process, frame_f.floor().max(0.0) as u32);
+        if active_pp.has_color_or_vignette() {
+            apply_post_process_in_place(&mut out, w, h, &active_pp, frame_f.floor().max(0.0) as u32);
         }
 
         out
@@ -870,6 +1243,11 @@ impl AnimationEngine {
                 stagger_start_frame,
                 stagger_delay_frames,
                 path_points,
+                fill_gradient,
+                gradient_angle_deg,
+                outer_stroke_color,
+                outer_stroke_width,
+                skew_x_deg,
             } = &track.content
             {
                 let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
@@ -887,6 +1265,11 @@ impl AnimationEngine {
                         color: *color,
                         stroke_color: *stroke_color,
                         stroke_width: *stroke_width,
+                        fill_gradient: fill_gradient.as_deref(),
+                        gradient_angle_deg: *gradient_angle_deg,
+                        outer_stroke_color: *outer_stroke_color,
+                        outer_stroke_width: *outer_stroke_width,
+                        skew_x_deg: *skew_x_deg,
                         align: *align,
                         vertical: *vertical,
                         letter_spacing: *letter_spacing,
@@ -1327,8 +1710,66 @@ fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32) {
                     .collect();
                 rasterize_polygon(buf, w, h, &world_pts, *fill, *stroke, *stroke_width);
             }
+            BoneAttachmentShape::Sprite {
+                file_path,
+                rgba_b64,
+                width,
+                height,
+                offset_x,
+                offset_y,
+                scale_x,
+                scale_y,
+                anchor_x,
+                anchor_y,
+                rot_offset_deg,
+            } => {
+                if let Some(img) = load_bitmap_source(
+                    file_path.as_deref(),
+                    rgba_b64.as_deref(),
+                    *width,
+                    *height,
+                ) {
+                    let ax = img.width as f32 * anchor_x.clamp(0.0, 1.0);
+                    let ay = img.height as f32 * anchor_y.clamp(0.0, 1.0);
+                    let local_tf = Affine2D::translation(*offset_x, *offset_y)
+                        .then_after(Affine2D::rotation_deg(*rot_offset_deg))
+                        .then_after(Affine2D::scale(*scale_x, *scale_y))
+                        .then_after(Affine2D::translation(-ax, -ay));
+                    let sprite_world = bone.world_affine.then_after(local_tf);
+                    composite_affine_layer(
+                        buf,
+                        w,
+                        h,
+                        &img.pixels,
+                        img.width,
+                        img.height,
+                        None,
+                        sprite_world,
+                        1.0,
+                        BlendMode::SrcOver,
+                    );
+                }
+            }
         }
     }
+}
+
+/// 将源图像按画布尺寸自适应绘制到目标缓冲（尺寸一致时零缩放直接拷贝）。
+fn blit_fit_rgba(dst: &mut [u8], dw: u32, dh: u32, src: &[u8], sw: u32, sh: u32) {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return;
+    }
+    if sw == dw && sh == dh && src.len() == dst.len() {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let sx = dw as f32 / sw as f32;
+    let sy = dh as f32 / sh as f32;
+    let scale = sx.min(sy);
+    let ox = (dw as f32 - sw as f32 * scale) * 0.5;
+    let oy = (dh as f32 - sh as f32 * scale) * 0.5;
+    let affine = Affine2D::translation(ox, oy).then_after(Affine2D::scale(scale, scale));
+    composite_affine_layer(dst, dw, dh, src, sw, sh, None, affine, 1.0, BlendMode::SrcOver);
 }
 
 fn rasterize_shape(buf: &mut [u8], w: u32, h: u32, shape: &VectorShape) {
@@ -2692,6 +3133,18 @@ fn apply_post_process_in_place(
                     b *= dark;
                 }
             }
+            if pp.tint_rgba[3] > 0 {
+                let ta = (f32::from(pp.tint_rgba[3]) / 255.0).clamp(0.0, 1.0);
+                r = r * (1.0 - ta) + (f32::from(pp.tint_rgba[0]) / 255.0) * ta;
+                g = g * (1.0 - ta) + (f32::from(pp.tint_rgba[1]) / 255.0) * ta;
+                b = b * (1.0 - ta) + (f32::from(pp.tint_rgba[2]) / 255.0) * ta;
+            }
+            if pp.exposure_flash > 0.002 {
+                let fl = pp.exposure_flash.clamp(0.0, 1.0);
+                r = r + (1.0 - r) * fl;
+                g = g + (1.0 - g) * fl;
+                b = b + (1.0 - b) * fl;
+            }
             buf[off] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
             buf[off + 1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
             buf[off + 2] = (b.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -2753,6 +3206,16 @@ fn bitmap_5x7(ch: u8) -> [u8; 7] {
 
 
 /// 渲染多镜头转场（FadeColor / InkWashWipe / IrisCircle / WipeLeft / WipeRight）。
+pub(crate) fn apply_transitions_slice_in_place(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    transitions: &[TransitionClip],
+    frame_f: f32,
+) {
+    apply_transitions_in_place(buf, w, h, transitions, frame_f);
+}
+
 fn apply_transitions_in_place(
     buf: &mut [u8],
     w: u32,
@@ -3236,7 +3699,13 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
             }
             TrackKind::CelSequence { .. }
             | TrackKind::VectorMorph { .. }
-            | TrackKind::Rigged { .. } => {
+            | TrackKind::Rigged { .. }
+            | TrackKind::BitmapSequence { .. }
+            | TrackKind::VideoClip { .. }
+            | TrackKind::SlotSwitch { .. }
+            | TrackKind::Precomp { .. }
+            | TrackKind::VolumetricRays { .. }
+            | TrackKind::Subtitle { .. } => {
                 dynamic_tracks += 1;
             }
         }

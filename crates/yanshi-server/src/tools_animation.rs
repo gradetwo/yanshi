@@ -15,6 +15,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
 use yanshi_animation::{
+    export_shot_sequence, MeshWarp, PerspectiveQuad, ShotSequence, SlotAsset,
+    SlotCue,
     audit_project_diagnostics, encode_base64, export_animation, presets, shot_recipes, AnimTrack,
     AnimationEngine, AnimationProject,
     BlendMode, Camera2D, DropShadow, Easing, ExportFormat, ExportOptions, ExposureMode,
@@ -56,7 +58,31 @@ fn animation_doc_key(ctx: &ToolContext<'_>, args: &Map<String, Value>) -> String
         })
 }
 
+fn animation_persist_path(key: &str) -> std::path::PathBuf {
+    let base = std::env::var("YANSHI_ANIM_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("yanshi_animations"));
+    let safe: String = key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    base.join(format!("{safe}.anim.json"))
+}
+
+fn persist_project_to_disk(key: &str, project: &AnimationProject) {
+    let path = animation_persist_path(key);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = project.to_json_pretty() {
+        let _ = std::fs::write(path, json);
+    }
+}
+
 fn store_put_project(key: String, project: AnimationProject) {
+    persist_project_to_disk(&key, &project);
     let mut guard = animation_store().lock().unwrap_or_else(|e| e.into_inner());
     guard.order.retain(|k| k != &key);
     while guard.projects.len() >= MAX_ANIMATION_PROJECTS {
@@ -73,9 +99,17 @@ fn store_put_project(key: String, project: AnimationProject) {
 
 fn store_get_project(key: &str) -> Option<AnimationProject> {
     let mut guard = animation_store().lock().unwrap_or_else(|e| e.into_inner());
-    let proj = guard.projects.get(key).cloned()?;
+    if let Some(proj) = guard.projects.get(key).cloned() {
+        guard.order.retain(|k| k != key);
+        guard.order.push_back(key.to_owned());
+        return Some(proj);
+    }
+    let path = animation_persist_path(key);
+    let txt = std::fs::read_to_string(path).ok()?;
+    let proj = AnimationProject::from_json_str(&txt).ok()?;
     guard.order.retain(|k| k != key);
     guard.order.push_back(key.to_owned());
+    guard.projects.insert(key.to_owned(), proj.clone());
     Some(proj)
 }
 
@@ -84,6 +118,14 @@ fn store_with_project_mut<R>(
     f: impl FnOnce(&mut AnimationProject) -> Result<R>,
 ) -> Result<R> {
     let mut guard = animation_store().lock().unwrap_or_else(|e| e.into_inner());
+    if !guard.projects.contains_key(key) {
+        let path = animation_persist_path(key);
+        if let Ok(txt) = std::fs::read_to_string(path) {
+            if let Ok(proj) = AnimationProject::from_json_str(&txt) {
+                guard.projects.insert(key.to_owned(), proj);
+            }
+        }
+    }
     let Some(proj) = guard.projects.get_mut(key) else {
         return Err(err_detail!(
             ReferenceNotFound,
@@ -91,6 +133,7 @@ fn store_with_project_mut<R>(
         ));
     };
     let out = f(proj)?;
+    persist_project_to_disk(key, proj);
     guard.order.retain(|k| k != key);
     guard.order.push_back(key.to_owned());
     Ok(out)
@@ -622,6 +665,33 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
         .get("perceptual_scale")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let perspective: Option<PerspectiveQuad> = obj
+        .get("perspective")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let mesh_warp: Option<MeshWarp> = obj
+        .get("mesh_warp")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let afterimage_count = obj
+        .get("afterimage_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(8) as u32;
+    let afterimage_step_frames = obj
+        .get("afterimage_step_frames")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.65)
+        .clamp(0.15, 6.0) as f32;
+    let afterimage_tint = obj
+        .get("afterimage_tint")
+        .filter(|v| !v.is_null())
+        .map(|v| parse_rgba4(Some(v), [0, 220, 255, 160]));
+    let afterimage_decay = obj
+        .get("afterimage_decay")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.55)
+        .clamp(0.2, 0.88) as f32;
     Ok(LayerEffects {
         drop_shadow,
         glow,
@@ -634,6 +704,12 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
         trim_end_frame,
         motion_blur_shutter,
         perceptual_scale,
+        perspective,
+        mesh_warp,
+        afterimage_count,
+        afterimage_step_frames,
+        afterimage_tint,
+        afterimage_decay,
     })
 }
 
@@ -780,6 +856,11 @@ fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
             .and_then(Value::as_u64)
             .unwrap_or(0)
             .min(16) as u32,
+        exposure_flash: f("exposure_flash", 0.0).clamp(0.0, 1.0),
+        tint_rgba: obj
+            .get("tint_rgba")
+            .map(|v| parse_rgba4(Some(v), [0, 0, 0, 0]))
+            .unwrap_or([0, 0, 0, 0]),
     })
 }
 
@@ -1098,6 +1179,12 @@ fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bo
                 TrackKind::Text { .. } => "text",
                 TrackKind::Particles { .. } => "particles",
                 TrackKind::Gradient { .. } => "gradient",
+                TrackKind::BitmapSequence { .. } => "bitmap_sequence",
+                TrackKind::VideoClip { .. } => "video_clip",
+                TrackKind::SlotSwitch { .. } => "slot_switch",
+                TrackKind::Precomp { .. } => "precomp",
+                TrackKind::VolumetricRays { .. } => "volumetric_rays",
+                TrackKind::Subtitle { .. } => "subtitle",
             };
             json!({
                 "id": t.id,
@@ -1231,6 +1318,7 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
             tracks: Vec::new(),
             markers: Vec::new(),
             post_process: PostProcess::default(),
+            post_process_keyframes: Vec::new(),
             transitions: Vec::new(),
             variables: Default::default(),
         }
@@ -1326,6 +1414,8 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                         width: rw,
                         height: rh,
                         rgba_b64: encode_bitmap_png_b64(rw, rh, &rgba),
+                    file_path: None,
+                    source_layer_id: None,
                     },
                 });
             }
@@ -1469,6 +1559,8 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             width: rw,
             height: rh,
             rgba_b64: encode_bitmap_png_b64(rw, rh, &rgba),
+                    file_path: None,
+                    source_layer_id: None,
         }
     } else if from_layer_id.is_some() || from_canvas {
         let target_doc_id = if ctx.doc_id.is_empty() {
@@ -1488,10 +1580,140 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             width: rw,
             height: rh,
             rgba_b64: encode_bitmap_png_b64(rw, rh, &rgba),
+                    file_path: None,
+                    source_layer_id: None,
         }
     } else {
         let kind = args.get("kind").and_then(Value::as_str).unwrap_or("group");
         match kind {
+            "bitmap_sequence" | "image_sequence" => {
+                let frames_dir = args.get("frames_dir").and_then(Value::as_str).map(str::to_owned);
+                let frame_paths: Vec<String> = args
+                    .get("frame_paths")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default();
+                let hold = args.get("hold").and_then(Value::as_u64).unwrap_or(1).max(1) as u32;
+                let start_frame_offset = args.get("start_frame_offset").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let loop_mode = match args.get("loop_mode").and_then(Value::as_str).unwrap_or("loop") {
+                    "hold" | "hold_last" => LoopMode::HoldLast,
+                    "ping_pong" | "pingpong" => LoopMode::PingPong,
+                    _ => LoopMode::Loop,
+                };
+                TrackKind::BitmapSequence {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    frames_dir,
+                    frame_paths,
+                    hold,
+                    loop_mode,
+                    start_frame_offset,
+                }
+            }
+            "video_clip" | "video" => {
+                let path = args
+                    .get("video_path")
+                    .or_else(|| args.get("path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let trim_in_sec = args.get("trim_in_sec").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let speed = args.get("speed").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.05, 8.0) as f32;
+                let source_fps = args.get("source_fps").and_then(Value::as_u64).map(|v| v as u32);
+                let loop_mode = match args.get("loop_mode").and_then(Value::as_str).unwrap_or("loop") {
+                    "hold" | "hold_last" => LoopMode::HoldLast,
+                    "ping_pong" | "pingpong" => LoopMode::PingPong,
+                    _ => LoopMode::Loop,
+                };
+                TrackKind::VideoClip {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    path,
+                    trim_in_sec,
+                    speed,
+                    loop_mode,
+                    source_fps,
+                }
+            }
+            "slot_switch" | "switch" => {
+                let slots: std::collections::BTreeMap<String, SlotAsset> = args
+                    .get("slots")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let cues: Vec<SlotCue> = args
+                    .get("cues")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let default_slot = args.get("default_slot").and_then(Value::as_str).map(str::to_owned);
+                TrackKind::SlotSwitch {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    slots,
+                    cues,
+                    default_slot,
+                }
+            }
+            "precomp" => {
+                let sub_val = args
+                    .get("project")
+                    .ok_or_else(|| err_detail!(InvalidArgument, "precomp 轨道缺少 project 对象"))?;
+                let sub_proj: AnimationProject = serde_json::from_value(sub_val.clone())
+                    .map_err(|e| err_detail!(InvalidArgument, format!("解析 precomp.project 失败: {e}")))?;
+                let time_offset = args.get("time_offset").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let time_scale = args.get("time_scale").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                let clip_rect = args.get("clip_rect").and_then(Value::as_array).and_then(|a| {
+                    if a.len() == 4 {
+                        Some([
+                            a[0].as_f64()? as f32,
+                            a[1].as_f64()? as f32,
+                            a[2].as_f64()? as f32,
+                            a[3].as_f64()? as f32,
+                        ])
+                    } else {
+                        None
+                    }
+                });
+                TrackKind::Precomp {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    project: Box::new(sub_proj),
+                    time_offset,
+                    time_scale,
+                    clip_rect,
+                }
+            }
+            "volumetric_rays" | "god_rays" => TrackKind::VolumetricRays {
+                canvas_w: proj_w,
+                canvas_h: proj_h,
+                origin_x: args.get("origin_x").and_then(Value::as_f64).unwrap_or(proj_w as f64 * 0.5) as f32,
+                origin_y: args.get("origin_y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                angle_deg: args.get("angle_deg").and_then(Value::as_f64).unwrap_or(80.0) as f32,
+                spread_deg: args.get("spread_deg").and_then(Value::as_f64).unwrap_or(52.0) as f32,
+                ray_count: args.get("ray_count").and_then(Value::as_u64).unwrap_or(9).clamp(2, 48) as u32,
+                length: args.get("length").and_then(Value::as_f64).unwrap_or(proj_h as f64 * 1.15) as f32,
+                color: parse_rgba4(args.get("color"), [255, 242, 205, 220]),
+                intensity: args.get("intensity").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                shimmer_hz: args.get("shimmer_hz").and_then(Value::as_f64).unwrap_or(0.45) as f32,
+                dust_strength: args.get("dust_strength").and_then(Value::as_f64).unwrap_or(0.6) as f32,
+                seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
+            },
+            "subtitle" | "srt" => TrackKind::Subtitle {
+                canvas_w: proj_w,
+                canvas_h: proj_h,
+                srt_path: args.get("srt_path").and_then(Value::as_str).map(str::to_owned),
+                srt_content: args.get("srt_content").and_then(Value::as_str).map(str::to_owned),
+                font_size: args.get("font_size").and_then(Value::as_f64).unwrap_or(34.0) as f32,
+                secondary_font_size: args.get("secondary_font_size").and_then(Value::as_f64).unwrap_or(24.0) as f32,
+                font_family: args.get("font_family").and_then(Value::as_str).map(str::to_owned),
+                font_path: args.get("font_path").and_then(Value::as_str).map(str::to_owned),
+                color: parse_rgba4(args.get("color"), [255, 255, 255, 255]),
+                secondary_color: parse_rgba4(args.get("secondary_color"), [235, 238, 245, 255]),
+                stroke_color: Some(parse_rgba4(args.get("stroke_color"), [10, 12, 16, 255])),
+                stroke_width: args.get("stroke_width").and_then(Value::as_f64).unwrap_or(3.5) as f32,
+                bg_box_color: args.get("bg_box_color").filter(|v| !v.is_null()).map(|v| parse_rgba4(Some(v), [0, 0, 0, 140])),
+                bottom_margin_px: args.get("bottom_margin_px").and_then(Value::as_f64).unwrap_or(26.0) as f32,
+                line_spacing: args.get("line_spacing").and_then(Value::as_f64).unwrap_or(6.0) as f32,
+            },
             "group" => TrackKind::Group,
             "ink_physics" => {
                 let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(2026);
@@ -1669,7 +1891,28 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     stagger_mode,
                     stagger_start_frame,
                     stagger_delay_frames,
-                    path_points: None,
+                    path_points: args
+                        .get("path_points")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok()),
+                    fill_gradient: args
+                        .get("fill_gradient")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok()),
+                    gradient_angle_deg: args
+                        .get("gradient_angle_deg")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(90.0) as f32,
+                    outer_stroke_color: args
+                        .get("outer_stroke_color")
+                        .filter(|v| !v.is_null())
+                        .map(|v| parse_rgba4(Some(v), [0, 0, 0, 255])),
+                    outer_stroke_width: args
+                        .get("outer_stroke_width")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32,
+                    skew_x_deg: args
+                        .get("skew_x_deg")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32,
                 }
             }
             "particles" => {
@@ -1687,6 +1930,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     "bokeh" => ParticleKind::Bokeh,
                     "bubble" => ParticleKind::Bubble,
                     "speed_lines" | "speedlines" | "comic_lines" => ParticleKind::SpeedLines,
+                    "custom_sprite" | "sprite" => ParticleKind::CustomSprite,
                     other => {
                         return Err(err_detail!(
                             InvalidArgument,
@@ -1729,6 +1973,18 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     drift_x,
                     drift_y,
                     region,
+                    sprite_path: args
+                        .get("sprite_path")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    sprite_b64: args
+                        .get("sprite_b64")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    spin_deg_per_sec: args
+                        .get("spin_deg_per_sec")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(140.0) as f32,
                 }
             }
             "gradient" => {
@@ -2385,6 +2641,42 @@ pub(super) fn write_export_animation_video(
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 path（或 output_path）"))?;
     let guarded = guarded_output_path(ctx, raw_path)?;
+
+    if let Some(seq_val) = args.get("shot_sequence").filter(|v| !v.is_null()) {
+        let seq: ShotSequence = serde_json::from_value(seq_val.clone())
+            .map_err(|e| err_detail!(InvalidArgument, format!("解析 shot_sequence 失败: {e}")))?;
+        let format = match args.get("format").and_then(Value::as_str) {
+            Some("mp4" | "h264") => ExportFormat::Mp4H264,
+            Some("webm" | "vp9_alpha") => ExportFormat::WebmVp9Alpha,
+            Some("prores" | "mov") => ExportFormat::ProRes4444Alpha,
+            Some("png_sequence" | "png") => ExportFormat::PngSequence,
+            _ => ExportFormat::from_path(&guarded),
+        };
+        let scale = args.get("scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.1, 2.0) as f32;
+        let crf = args.get("crf").and_then(Value::as_u64).unwrap_or(18).clamp(0, 63) as u32;
+        let cache_dir = args
+            .get("cache_dir")
+            .and_then(Value::as_str)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("yanshi_shot_cache"));
+        let rep = export_shot_sequence(
+            &seq,
+            &guarded,
+            ExportOptions {
+                format,
+                scale,
+                crf,
+                ..Default::default()
+            },
+            Some(&cache_dir),
+        )
+        .map_err(|e| err_detail!(PreconditionFailed, format!("多镜头串片导出失败: {e}")))?;
+        return Ok(json!({
+            "ok": true,
+            "mode": "shot_sequence",
+            "report": rep,
+        }));
+    }
 
     let Some(proj) = store_get_project(&doc_key) else {
         return Err(err_detail!(
