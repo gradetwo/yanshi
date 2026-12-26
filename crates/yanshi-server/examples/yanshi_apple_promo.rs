@@ -11,7 +11,7 @@
 //! - Shot 3 (102f): 「偃师是…… 自动暗房」全出血 16:9 电影人像 ProRAW 实时分屏擦除 + 极简 HUD 参数
 //! - Shot 4 (102f): 「偃师是…… 高精 SVG」真像素锯齿 vs 无限矢量微距推镜 + 贝塞尔切线与锚点
 //! - Shot 5 (102f): 「偃师是…… 物理水墨」生宣全屏极简留白 + Catmull-Rom 真流体 `ink_physics` 渐进落笔晕染 + 朱砂闲章
-//! - Shot 6 (108f): 「偃师是…… 古典油画」全出血明暗厚涂油画微距推拉 + 博物馆暖光扫射
+//! - Shot 6 (108f): 「偃师物理画笔」三幅真实延时成画视频同框联映（bitmap_sequence）+ 极简美术馆明朝字幕
 //! - Shot 7 (108f): 「ONE MORE THING」反转高潮——「甚至，你正在看的这部宣传片 / 也是由偃师逐帧渲染的。」+ 深色玻璃态专业多轨时间轴
 //! - Shot 8 (90f):  品牌终幕——官方深色圆角图标 + 金属扫光 + 「偃师  Yanshi」+ 标语与官网
 
@@ -26,7 +26,6 @@ use yanshi_server::tools::{ToolContext, ToolRegistry};
 const W: u32 = 1280;
 const H: u32 = 720;
 const FPS: u32 = 24;
-const FONT_INTER_BOLD: &str = "/usr/share/fonts/opentype/inter/InterDisplay-Bold.otf";
 const FONT_INTER_SEMI: &str = "/usr/share/fonts/opentype/inter/InterDisplay-SemiBold.otf";
 const FONT_INTER_MED: &str = "/usr/share/fonts/opentype/inter/InterDisplay-Medium.otf";
 
@@ -62,16 +61,37 @@ fn prepare_hd_assets(repo_root: &Path, dst_dir: &Path) -> (String, String, Strin
     let portrait_16x9 = dst_dir.join("portrait_leica_16x9.jpg");
     std::fs::copy(&portrait_src, &portrait_16x9).expect("copy leica portrait");
 
-    // 2. 从 1080x1920 经典明暗古典油画延时视频末尾提取原生高分成画，裁剪为 1280x720 全出血油画微距构图
-    let white_dress_mp4 = repo_root.join("web/showcase/painting-white-dress.mp4");
-    let oil_fullbleed = dst_dir.join("oil_whitedress_16x9.png");
-    run_ffmpeg(&[
-        "-sseof", "-0.5",
-        "-i", white_dress_mp4.to_str().unwrap(),
-        "-frames:v", "1",
-        "-vf", "scale=1280:-2,crop=1280:720:0:260",
-        oil_fullbleed.to_str().unwrap(),
-    ]);
+    // 2. 将仓库内三部真实绘画延时视频（夏夜少女、白裙古典油画、青绿肖像）变速合成为 108 帧三联画美术馆序列
+    let triptych_dir = PathBuf::from("/tmp/yanshi_triptych_seq");
+    let existing_frames = std::fs::read_dir(&triptych_dir)
+        .map(|it| it.filter_map(|e| e.ok()).filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("jpg")).count())
+        .unwrap_or(0);
+    if existing_frames < 108 {
+        let _ = std::fs::create_dir_all(&triptych_dir);
+        let summer_mp4 = repo_root.join("web/showcase/painting-summer-girl.mp4");
+        let white_dress_mp4 = repo_root.join("web/showcase/painting-white-dress.mp4");
+        let teal_mp4 = repo_root.join("web/showcase/painting-teal-portrait.mp4");
+        let filter_complex = concat!(
+            "color=c=#08080A:s=1280x720:d=4.5:r=24[bg];",
+            "[0:v]setpts=PTS*(4.5/29.5),fps=24,scale=346:490:force_original_aspect_ratio=increase,crop=346:490,trim=duration=4.5,setpts=PTS-STARTPTS[v0];",
+            "[1:v]setpts=PTS*(4.5/27.833333),fps=24,scale=346:490:force_original_aspect_ratio=increase,crop=346:490,trim=duration=4.5,setpts=PTS-STARTPTS[v1];",
+            "[2:v]setpts=PTS*(4.5/30.2),fps=24,scale=346:490:force_original_aspect_ratio=increase,crop=346:490,trim=duration=4.5,setpts=PTS-STARTPTS[v2];",
+            "[bg][v0]overlay=92:68:shortest=1[t1];",
+            "[t1][v1]overlay=467:68:shortest=1[t2];",
+            "[t2][v2]overlay=842:68:shortest=1[out]"
+        );
+        let out_pat = triptych_dir.join("frame_%04d.jpg");
+        run_ffmpeg(&[
+            "-i", summer_mp4.to_str().unwrap(),
+            "-i", white_dress_mp4.to_str().unwrap(),
+            "-i", teal_mp4.to_str().unwrap(),
+            "-filter_complex", filter_complex,
+            "-map", "[out]",
+            "-frames:v", "108",
+            "-q:v", "3",
+            out_pat.to_str().unwrap(),
+        ]);
+    }
 
     // 3. 官方深色模式圆角图标（256 -> 512 lanczos 平滑放大）+ 22x22 最近邻锯齿像素对照版
     let icon_dark_src = repo_root.join("assets/brand/png/yanshi-icon-dark-256.png");
@@ -102,7 +122,7 @@ fn prepare_hd_assets(repo_root: &Path, dst_dir: &Path) -> (String, String, Strin
 
     (
         portrait_16x9.to_string_lossy().into_owned(),
-        oil_fullbleed.to_string_lossy().into_owned(),
+        triptych_dir.to_string_lossy().into_owned(),
         icon_raster_px.to_string_lossy().into_owned(),
         icon_vector_hd.to_string_lossy().into_owned(),
         icon_dark_hd.to_string_lossy().into_owned(),
@@ -127,7 +147,7 @@ fn main() {
     let assets_dir = PathBuf::from("/tmp/yanshi_promo_assets_hd");
     std::fs::create_dir_all(&qa_dir).expect("mkdir promo_qa");
 
-    let (img_portrait_hd, img_oil_hd, img_mark_pixel, img_mark_vector, img_icon_dark, img_automaton_hd, img_song_ink_arch) =
+    let (img_portrait_hd, triptych_seq_dir, img_mark_pixel, img_mark_vector, img_icon_dark, img_automaton_hd, img_song_ink_arch) =
         prepare_hd_assets(&repo_root, &assets_dir);
 
     let mut ws = Workspace::in_memory(DocumentSettings::default());
@@ -138,353 +158,143 @@ fn main() {
     let mut ctx = ToolContext::new(&mut ws, doc_id, "director:1", "apple_dc");
 
     // =========================================================================
-    // SHOT 1 (126f / 5.25s): 「什么是偃师？」— 瑞士平面色块动能蒙太奇
+    // SHOT 1 (126f / 5.25s): 「什么是偃师？」— 借鉴 designnokoto 生成り留白与明朝 + Cinetic 单锚点快切
     // =========================================================================
     mcp(&registry, &mut ctx, "create_animation", json!({
         "doc_id": "shot_1_question",
         "title": "Shot 1 - What is Yanshi",
         "width": W, "height": H, "fps": FPS, "total_frames": 126,
-        "background_rgba": [8, 9, 13, 255],
-        "paper_lock": "world", "paper_grain_strength": 0.045,
+        "background_rgba": [244, 241, 234, 255],
+        "paper_lock": "world", "paper_grain_strength": 0.032,
         "post_process": {
-            "contrast": 1.05,
-            "bloom_strength": 0.14,
-            "bloom_threshold": 0.78,
-            "bloom_radius": 12,
-            "vignette_strength": 0.24,
-            "vignette_softness": 0.74
+            "contrast": 1.02,
+            "vignette_strength": 0.0,
+            "vignette_softness": 0.88
         },
         "tracks": [
-            // ── Beat 0 (0..28f): 深邃曜黑影棚 + 铂金渐变巨型宋体发问 ──
-            {
-                "track_id": "s1_b0_light",
-                "kind": "point_light", "z_index": 4, "blend_mode": "screen",
-                "in_frame": 0, "out_frame": 28,
-                "x": "50%", "y": "36%", "radius": 560,
-                "color": [182, 196, 224, 90], "intensity": 0.56
-            },
-            {
-                "track_id": "s1_b0_eyebrow",
-                "kind": "text", "z_index": 18, "in_frame": 0, "out_frame": 28,
-                "text": "PROLOGUE   ·   YANSHI 2026",
-                "x": "50%", "y": 226, "font_size": 16, "font_path": FONT_INTER_MED,
-                "color": [196, 202, 218, 225], "align": "center", "letter_spacing": 4.5,
-                "keyframes": [
-                    { "frame": 0, "opacity": 0.5 },
-                    { "frame": 10, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 25, "opacity": 1.0 },
-                    { "frame": 27, "opacity": 0.0 }
-                ]
-            },
+            // ── Beat 0 (0..28f): 温润宣纸留白 + 居中明朝 Regular 静默发问 ──
             {
                 "track_id": "s1_q_title",
                 "kind": "text", "z_index": 20, "in_frame": 0, "out_frame": 28,
                 "text": "什么是偃师？",
-                "x": "50%", "y": 272, "font_size": 134, "font_family": "serif-bold",
-                "color": [250, 250, 252, 255],
-                "fill_gradient": [
-                    { "pos": 0.0, "color": [255, 255, 255, 255] },
-                    { "pos": 1.0, "color": [186, 192, 206, 255] }
-                ],
-                "gradient_angle_deg": 90.0,
-                "align": "center", "letter_spacing": 6.0,
+                "x": "50%", "y": 312, "font_size": 84, "font_family": "serif-regular",
+                "color": [22, 22, 20, 255], "align": "center", "letter_spacing": 5.0,
                 "keyframes": [
-                    { "frame": 0, "sx": 0.95, "sy": 0.95, "pivot_x": 640, "pivot_y": 344, "opacity": 0.88 },
-                    { "frame": 10, "sx": 1.0, "sy": 1.0, "pivot_x": 640, "pivot_y": 344, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 24, "sx": 1.03, "sy": 1.03, "pivot_x": 640, "pivot_y": 344, "opacity": 1.0 },
-                    { "frame": 27, "sx": 1.07, "sy": 1.07, "pivot_x": 640, "pivot_y": 344, "opacity": 0.0, "easing": "ease_in_cubic" }
-                ]
-            },
-            {
-                "track_id": "s1_b0_rule",
-                "kind": "static_shapes", "z_index": 20, "in_frame": 2, "out_frame": 28,
-                "shapes": [
-                    { "type": "polyline", "points": [[560, 444], [720, 444]], "width_start": 1.6, "width_end": 1.6, "color": [224, 190, 126, 215] }
-                ],
-                "effects": { "trim_start_frame": 2, "trim_end_frame": 14 }
-            },
-
-            // ── 贯穿 Beat 0..3 的极简瑞士出版物四角定位线（1px 建筑精度）──
-            {
-                "track_id": "s1_swiss_frame",
-                "kind": "static_shapes", "z_index": 16, "in_frame": 0, "out_frame": 100,
-                "shapes": [
-                    // 左上角标尺
-                    { "type": "polyline", "points": [[46, 62], [46, 40], [68, 40]], "width_start": 1.2, "width_end": 1.2, "color": [255, 255, 255, 72] },
-                    // 右上角标尺
-                    { "type": "polyline", "points": [[1212, 40], [1234, 40], [1234, 62]], "width_start": 1.2, "width_end": 1.2, "color": [255, 255, 255, 72] },
-                    // 左下角标尺
-                    { "type": "polyline", "points": [[46, 658], [46, 680], [68, 680]], "width_start": 1.2, "width_end": 1.2, "color": [255, 255, 255, 72] },
-                    // 右下角标尺
-                    { "type": "polyline", "points": [[1212, 680], [1234, 680], [1234, 658]], "width_start": 1.2, "width_end": 1.2, "color": [255, 255, 255, 72] }
+                    { "frame": 0, "ty": 10.0, "opacity": 0.35 },
+                    { "frame": 10, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 24, "ty": 0.0, "opacity": 1.0 },
+                    { "frame": 27, "ty": -6.0, "opacity": 0.0, "easing": "ease_in_cubic" }
                 ]
             },
 
-            // ── Beat 1 (28..52f): 深建筑钴蓝 (#07142B) 色块快切 + 巨型暗纹 01 + 胶囊否定章 ──
+            // ── 贯穿 Beat 1..3 的极简锚点前缀（「偃师是」始终锁死在同一基线与位置）──
             {
-                "track_id": "s1_c1_bg",
-                "kind": "static_shapes", "z_index": 6, "in_frame": 28, "out_frame": 52,
-                "shapes": [
-                    { "type": "rect", "x": 0.0, "y": 0.0, "w": 1280.0, "h": 720.0, "fill": [10, 18, 34, 255] }
+                "track_id": "s1_anchor_prefix",
+                "kind": "text", "z_index": 22, "in_frame": 28, "out_frame": 94,
+                "text": "偃师是",
+                "x": 549, "y": 324, "font_size": 52, "font_family": "serif-regular",
+                "color": [148, 142, 132, 255], "align": "right", "letter_spacing": 2.0,
+                "keyframes": [
+                    { "frame": 28, "opacity": 0.0 },
+                    { "frame": 33, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 93, "opacity": 1.0 }
                 ]
             },
-            {
-                "track_id": "s1_c1_light",
-                "kind": "point_light", "z_index": 8, "blend_mode": "screen",
-                "in_frame": 28, "out_frame": 52,
-                "x": "78%", "y": "28%", "radius": 520,
-                "color": [48, 122, 235, 92], "intensity": 0.58
-            },
-            {
-                "track_id": "s1_c1_num",
-                "kind": "text", "z_index": 10, "in_frame": 28, "out_frame": 52,
-                "text": "01",
-                "x": 56, "y": 176, "font_size": 284, "font_path": FONT_INTER_BOLD,
-                "color": [255, 255, 255, 16], "align": "left"
-            },
-            {
-                "track_id": "s1_c1_idx",
-                "kind": "text", "z_index": 18, "in_frame": 28, "out_frame": 52,
-                "text": "GUESS  01 / 03",
-                "x": 86, "y": 50, "font_size": 14, "font_path": FONT_INTER_SEMI,
-                "color": [152, 188, 245, 205], "align": "left", "letter_spacing": 4.0
-            },
+
+            // ── Beat 1 (28..50f): 同锚点快切误解 1 + 纤细朱砂划除 ──
             {
                 "track_id": "s1_w1",
-                "kind": "text", "z_index": 20, "in_frame": 28, "out_frame": 52,
-                "text": "修电器的老师傅？",
-                "x": "50%", "y": 300, "font_size": 78, "font_family": "sans-bold",
-                "color": [248, 250, 255, 255], "align": "center", "letter_spacing": 2.0,
+                "kind": "text", "z_index": 22, "in_frame": 28, "out_frame": 50,
+                "text": "修电器的师傅？",
+                "x": 571, "y": 324, "font_size": 52, "font_family": "serif-regular",
+                "color": [22, 22, 20, 255], "align": "left", "letter_spacing": 2.0,
                 "keyframes": [
-                    { "frame": 28, "ty": 18.0, "opacity": 0.0 },
-                    { "frame": 33, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 38, "opacity": 0.28 },
-                    { "frame": 51, "opacity": 0.28 }
+                    { "frame": 28, "ty": 10.0, "opacity": 0.0 },
+                    { "frame": 32, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 39, "opacity": 0.24 },
+                    { "frame": 49, "opacity": 0.0 }
                 ]
             },
             {
                 "track_id": "s1_slash1",
-                "kind": "static_shapes", "z_index": 24, "in_frame": 35, "out_frame": 52,
+                "kind": "static_shapes", "z_index": 24, "in_frame": 35, "out_frame": 50,
                 "shapes": [
-                    { "type": "polyline", "points": [[338, 344], [942, 344]], "width_start": 2.4, "width_end": 2.4, "color": [224, 108, 96, 235] }
+                    { "type": "polyline", "points": [[567, 355], [818, 355]], "width_start": 1.8, "width_end": 1.8, "color": [184, 59, 42, 235] }
                 ],
                 "effects": { "trim_start_frame": 35, "trim_end_frame": 40 }
             },
-            {
-                "track_id": "s1_no1_pill",
-                "kind": "static_shapes", "z_index": 25, "in_frame": 37, "out_frame": 52,
-                "shapes": [
-                    { "type": "polyline", "points": [[576, 424], [704, 424]], "width_start": 1.2, "width_end": 1.2, "color": [224, 108, 96, 145] }
-                ],
-                "keyframes": [
-                    { "frame": 37, "ty": 12.0, "opacity": 0.0 },
-                    { "frame": 42, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
-                ]
-            },
-            {
-                "track_id": "s1_no1",
-                "kind": "text", "z_index": 26, "in_frame": 37, "out_frame": 52,
-                "text": "不是。",
-                "x": "50%", "y": 442, "font_size": 32, "font_family": "serif-bold",
-                "color": [238, 148, 138, 255], "align": "center", "letter_spacing": 6.0,
-                "keyframes": [
-                    { "frame": 37, "ty": 12.0, "opacity": 0.0 },
-                    { "frame": 42, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
-                ]
-            },
 
-            // ── Beat 2 (52..76f): 深焙陶棕 (#24110B) 色块快切 + 巨型暗纹 02 ──
-            {
-                "track_id": "s1_c2_bg",
-                "kind": "static_shapes", "z_index": 6, "in_frame": 52, "out_frame": 76,
-                "shapes": [
-                    { "type": "rect", "x": 0.0, "y": 0.0, "w": 1280.0, "h": 720.0, "fill": [30, 17, 12, 255] }
-                ]
-            },
-            {
-                "track_id": "s1_c2_light",
-                "kind": "point_light", "z_index": 8, "blend_mode": "screen",
-                "in_frame": 52, "out_frame": 76,
-                "x": "24%", "y": "72%", "radius": 520,
-                "color": [218, 128, 62, 86], "intensity": 0.55
-            },
-            {
-                "track_id": "s1_c2_num",
-                "kind": "text", "z_index": 10, "in_frame": 52, "out_frame": 76,
-                "text": "02",
-                "x": 56, "y": 176, "font_size": 284, "font_path": FONT_INTER_BOLD,
-                "color": [255, 242, 228, 16], "align": "left"
-            },
-            {
-                "track_id": "s1_c2_idx",
-                "kind": "text", "z_index": 18, "in_frame": 52, "out_frame": 76,
-                "text": "GUESS  02 / 03",
-                "x": 86, "y": 50, "font_size": 14, "font_path": FONT_INTER_SEMI,
-                "color": [235, 186, 148, 205], "align": "left", "letter_spacing": 4.0
-            },
+            // ── Beat 2 (50..72f): 同锚点快切误解 2 + 纤细朱砂划除 ──
             {
                 "track_id": "s1_w2",
-                "kind": "text", "z_index": 20, "in_frame": 52, "out_frame": 76,
-                "text": "新出的国风联名奶茶？",
-                "x": "50%", "y": 300, "font_size": 76, "font_family": "sans-bold",
-                "color": [252, 246, 238, 255], "align": "center", "letter_spacing": 2.0,
+                "kind": "text", "z_index": 22, "in_frame": 50, "out_frame": 72,
+                "text": "新出的国风奶茶？",
+                "x": 571, "y": 324, "font_size": 52, "font_family": "serif-regular",
+                "color": [22, 22, 20, 255], "align": "left", "letter_spacing": 2.0,
                 "keyframes": [
-                    { "frame": 52, "ty": 18.0, "opacity": 0.0 },
-                    { "frame": 57, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 62, "opacity": 0.28 },
-                    { "frame": 75, "opacity": 0.28 }
+                    { "frame": 50, "ty": 10.0, "opacity": 0.0 },
+                    { "frame": 54, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 61, "opacity": 0.24 },
+                    { "frame": 71, "opacity": 0.0 }
                 ]
             },
             {
                 "track_id": "s1_slash2",
-                "kind": "static_shapes", "z_index": 24, "in_frame": 59, "out_frame": 76,
+                "kind": "static_shapes", "z_index": 24, "in_frame": 57, "out_frame": 72,
                 "shapes": [
-                    { "type": "polyline", "points": [[292, 344], [988, 344]], "width_start": 2.4, "width_end": 2.4, "color": [228, 142, 98, 235] }
+                    { "type": "polyline", "points": [[567, 355], [858, 355]], "width_start": 1.8, "width_end": 1.8, "color": [184, 59, 42, 235] }
                 ],
-                "effects": { "trim_start_frame": 59, "trim_end_frame": 64 }
-            },
-            {
-                "track_id": "s1_no2_pill",
-                "kind": "static_shapes", "z_index": 25, "in_frame": 61, "out_frame": 76,
-                "shapes": [
-                    { "type": "polyline", "points": [[566, 424], [714, 424]], "width_start": 1.2, "width_end": 1.2, "color": [228, 142, 98, 145] }
-                ],
-                "keyframes": [
-                    { "frame": 61, "ty": 12.0, "opacity": 0.0 },
-                    { "frame": 66, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
-                ]
-            },
-            {
-                "track_id": "s1_no2",
-                "kind": "text", "z_index": 26, "in_frame": 61, "out_frame": 76,
-                "text": "也不是。",
-                "x": "50%", "y": 442, "font_size": 32, "font_family": "serif-bold",
-                "color": [240, 174, 134, 255], "align": "center", "letter_spacing": 6.0,
-                "keyframes": [
-                    { "frame": 61, "ty": 12.0, "opacity": 0.0 },
-                    { "frame": 66, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
-                ]
+                "effects": { "trim_start_frame": 57, "trim_end_frame": 62 }
             },
 
-            // ── Beat 3 (76..100f): 暗绯曜石 (#1F070E) 色块快切 + 巨型暗纹 03 ──
-            {
-                "track_id": "s1_c3_bg",
-                "kind": "static_shapes", "z_index": 6, "in_frame": 76, "out_frame": 100,
-                "shapes": [
-                    { "type": "rect", "x": 0.0, "y": 0.0, "w": 1280.0, "h": 720.0, "fill": [28, 10, 16, 255] }
-                ]
-            },
-            {
-                "track_id": "s1_c3_light",
-                "kind": "point_light", "z_index": 8, "blend_mode": "screen",
-                "in_frame": 76, "out_frame": 100,
-                "x": "76%", "y": "68%", "radius": 520,
-                "color": [214, 52, 88, 86], "intensity": 0.54
-            },
-            {
-                "track_id": "s1_c3_num",
-                "kind": "text", "z_index": 10, "in_frame": 76, "out_frame": 100,
-                "text": "03",
-                "x": 56, "y": 176, "font_size": 284, "font_path": FONT_INTER_BOLD,
-                "color": [255, 232, 238, 16], "align": "left"
-            },
-            {
-                "track_id": "s1_c3_idx",
-                "kind": "text", "z_index": 18, "in_frame": 76, "out_frame": 100,
-                "text": "GUESS  03 / 03",
-                "x": 86, "y": 50, "font_size": 14, "font_path": FONT_INTER_SEMI,
-                "color": [238, 152, 174, 205], "align": "left", "letter_spacing": 4.0
-            },
+            // ── Beat 3 (72..94f): 同锚点快切误解 3 + 纤细朱砂划除 ──
             {
                 "track_id": "s1_w3",
-                "kind": "text", "z_index": 20, "in_frame": 76, "out_frame": 100,
-                "text": "某种失传的古代暗器？",
-                "x": "50%", "y": 300, "font_size": 76, "font_family": "sans-bold",
-                "color": [252, 244, 246, 255], "align": "center", "letter_spacing": 2.0,
+                "kind": "text", "z_index": 22, "in_frame": 72, "out_frame": 94,
+                "text": "失传的古代暗器？",
+                "x": 571, "y": 324, "font_size": 52, "font_family": "serif-regular",
+                "color": [22, 22, 20, 255], "align": "left", "letter_spacing": 2.0,
                 "keyframes": [
-                    { "frame": 76, "ty": 18.0, "opacity": 0.0 },
-                    { "frame": 81, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 86, "opacity": 0.28 },
-                    { "frame": 99, "opacity": 0.28 }
+                    { "frame": 72, "ty": 10.0, "opacity": 0.0 },
+                    { "frame": 76, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 83, "opacity": 0.24 },
+                    { "frame": 93, "opacity": 0.0 }
                 ]
             },
             {
                 "track_id": "s1_slash3",
-                "kind": "static_shapes", "z_index": 24, "in_frame": 83, "out_frame": 100,
+                "kind": "static_shapes", "z_index": 24, "in_frame": 79, "out_frame": 94,
                 "shapes": [
-                    { "type": "polyline", "points": [[292, 344], [988, 344]], "width_start": 2.4, "width_end": 2.4, "color": [226, 106, 124, 235] }
+                    { "type": "polyline", "points": [[567, 355], [858, 355]], "width_start": 1.8, "width_end": 1.8, "color": [184, 59, 42, 235] }
                 ],
-                "effects": { "trim_start_frame": 83, "trim_end_frame": 88 }
-            },
-            {
-                "track_id": "s1_no3_pill",
-                "kind": "static_shapes", "z_index": 25, "in_frame": 85, "out_frame": 100,
-                "shapes": [
-                    { "type": "polyline", "points": [[566, 424], [714, 424]], "width_start": 1.2, "width_end": 1.2, "color": [226, 106, 124, 145] }
-                ],
-                "keyframes": [
-                    { "frame": 85, "ty": 12.0, "opacity": 0.0 },
-                    { "frame": 90, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
-                ]
-            },
-            {
-                "track_id": "s1_no3",
-                "kind": "text", "z_index": 26, "in_frame": 85, "out_frame": 100,
-                "text": "差远了。",
-                "x": "50%", "y": 442, "font_size": 32, "font_family": "serif-bold",
-                "color": [240, 146, 162, 255], "align": "center", "letter_spacing": 6.0,
-                "keyframes": [
-                    { "frame": 85, "ty": 12.0, "opacity": 0.0 },
-                    { "frame": 90, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
-                ]
+                "effects": { "trim_start_frame": 79, "trim_end_frame": 84 }
             },
 
-            // ── Beat 4 (100..126f): 归零纯黑影棚 + 暗金微光预兆 + 悬念落版 ──
+            // ── Beat 4 (94..126f): 极简明暗瞬切——由宣纸白骤然切入电影黑，一语破题 ──
             {
                 "track_id": "s1_black_flip",
-                "kind": "static_shapes", "z_index": 28, "in_frame": 100, "out_frame": 126,
+                "kind": "static_shapes", "z_index": 28, "in_frame": 94, "out_frame": 126,
                 "shapes": [
-                    { "type": "rect", "x": 0.0, "y": 0.0, "w": 1280.0, "h": 720.0, "fill": [2, 2, 4, 255] }
+                    { "type": "rect", "x": 0.0, "y": 0.0, "w": 1280.0, "h": 720.0, "fill": [6, 6, 8, 255] }
                 ]
-            },
-            {
-                "track_id": "s1_pivot_glow",
-                "kind": "point_light", "z_index": 30, "blend_mode": "screen",
-                "in_frame": 100, "out_frame": 126,
-                "x": "78%", "y": "24%", "radius": 480,
-                "color": [224, 176, 98, 72], "intensity": 0.42
-            },
-            {
-                "track_id": "s1_pivot_rule",
-                "kind": "static_shapes", "z_index": 31, "in_frame": 102, "out_frame": 126,
-                "shapes": [
-                    { "type": "polyline", "points": [[584, 304], [696, 304]], "width_start": 1.5, "width_end": 1.5, "color": [228, 192, 126, 220] }
-                ],
-                "effects": { "trim_start_frame": 102, "trim_end_frame": 112 }
             },
             {
                 "track_id": "s1_pivot",
-                "kind": "text", "z_index": 32, "in_frame": 100, "out_frame": 126,
-                "text": "答案，藏在三千年前。",
-                "x": "50%", "y": 326, "font_size": 66, "font_family": "serif-bold",
-                "color": [248, 242, 230, 255],
-                "fill_gradient": [
-                    { "pos": 0.0, "color": [255, 250, 240, 255] },
-                    { "pos": 1.0, "color": [224, 194, 140, 255] }
-                ],
-                "gradient_angle_deg": 90.0,
-                "align": "center", "letter_spacing": 5.5,
+                "kind": "text", "z_index": 32, "in_frame": 96, "out_frame": 126,
+                "text": "三千年前，他是第一个造出「人」的工匠。",
+                "x": "50%", "y": 328, "font_size": 46, "font_family": "serif-regular",
+                "color": [238, 233, 224, 255], "align": "center", "letter_spacing": 2.6,
                 "keyframes": [
-                    { "frame": 100, "sx": 0.96, "sy": 0.96, "pivot_x": 640, "pivot_y": 362, "opacity": 0.28 },
-                    { "frame": 112, "sx": 1.0, "sy": 1.0, "pivot_x": 640, "pivot_y": 362, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 125, "sx": 1.03, "sy": 1.03, "pivot_x": 640, "pivot_y": 362, "opacity": 1.0 }
+                    { "frame": 96, "ty": 10.0, "opacity": 0.0 },
+                    { "frame": 106, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 125, "ty": 0.0, "opacity": 1.0 }
                 ]
             }
         ]
     }));
 
     // =========================================================================
-    // SHOT 2 (114f / 4.75s): 「偃师造人」— 博物馆级紫檀黄铜机关手雕塑 + 伦勃朗暖光
+    // SHOT 2 (114f / 4.75s): 「偃师造人」— 紫檀黄铜机关手雕塑 + 极简画廊单层明朝排版
     // =========================================================================
     mcp(&registry, &mut ctx, "create_animation", json!({
         "doc_id": "shot_2_legend",
@@ -493,90 +303,71 @@ fn main() {
         "background_rgba": [0, 0, 0, 255],
         "paper_lock": "none", "paper_grain_strength": 0.0,
         "post_process": {
-            "contrast": 1.06,
-            "warmth": 0.04,
-            "bloom_strength": 0.18,
-            "bloom_threshold": 0.76,
-            "bloom_radius": 14,
-            "vignette_strength": 0.28,
-            "vignette_softness": 0.74,
+            "contrast": 1.05,
+            "warmth": 0.03,
+            "vignette_strength": 0.24,
+            "vignette_softness": 0.78,
             "letterbox_ratio": 2.25
         },
         "tracks": [
-            // 全出血博物馆雕塑级机关木手（向右微偏留出左侧纯黑负空间，缓慢微距推进）
+            // 全出血博物馆雕塑级机关木手（缓慢克制微距推近）
             {
                 "track_id": "s2_automaton",
                 "z_index": 10,
                 "image_path": img_automaton_hd,
                 "dst_rect": [0.0, 0.0, 1280.0, 720.0],
                 "keyframes": [
-                    { "frame": 0, "tx": 44.0, "sx": 1.04, "sy": 1.04, "pivot_x": 960, "pivot_y": 360, "opacity": 0.14 },
-                    { "frame": 14, "tx": 38.0, "sx": 1.05, "sy": 1.05, "pivot_x": 960, "pivot_y": 360, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 113, "tx": 14.0, "sx": 1.13, "sy": 1.13, "pivot_x": 960, "pivot_y": 360, "opacity": 1.0, "easing": "ease_in_out_cubic" }
+                    { "frame": 0, "tx": 40.0, "sx": 1.03, "sy": 1.03, "pivot_x": 960, "pivot_y": 360, "opacity": 0.22 },
+                    { "frame": 14, "tx": 34.0, "sx": 1.04, "sy": 1.04, "pivot_x": 960, "pivot_y": 360, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 113, "tx": 12.0, "sx": 1.11, "sy": 1.11, "pivot_x": 960, "pivot_y": 360, "opacity": 1.0, "easing": "ease_in_out_cubic" }
                 ]
             },
-            // 右上方伦勃朗暖金轮廓补光，呼应雕花紫檀与露出的黄铜齿轮
-            {
-                "track_id": "s2_rim_light",
-                "kind": "point_light", "z_index": 14, "blend_mode": "screen",
-                "x": "78%", "y": "22%", "radius": 440,
-                "color": [244, 198, 120, 96], "intensity": 0.48,
-                "flicker_hz": 0.6, "flicker_amp": 0.025
-            },
-            // 左侧纯黑负空间画廊排版（安全避开 2.25:1 宽银幕上下黑边与右侧木手指尖）
+            // 极简画廊排版（单层克制留白，摒弃堆叠多行说明与廉价金属渐变）
             {
                 "track_id": "s2_eyebrow",
                 "kind": "text", "z_index": 24,
-                "text": "《列子 · 汤问》 · 公元前 10 世纪",
-                "x": 82, "y": 166, "font_size": 19, "font_family": "sans-bold",
-                "color": [234, 198, 134, 245], "align": "left", "letter_spacing": 3.0,
+                "text": "LIEZI   ·   10TH CENTURY BC",
+                "x": 86, "y": 246, "font_size": 13, "font_path": FONT_INTER_MED,
+                "color": [152, 146, 136, 225], "align": "left", "letter_spacing": 3.2,
                 "keyframes": [
-                    { "frame": 4, "ty": 8.0, "opacity": 0.0 },
-                    { "frame": 18, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
+                    { "frame": 4, "opacity": 0.0 },
+                    { "frame": 18, "opacity": 1.0, "easing": "apple_ease" }
                 ]
-            },
-            {
-                "track_id": "s2_divider",
-                "kind": "static_shapes", "z_index": 24, "in_frame": 8, "out_frame": 114,
-                "shapes": [
-                    { "type": "polyline", "points": [[82, 210], [154, 210]], "width_start": 1.6, "width_end": 1.6, "color": [224, 188, 122, 220] }
-                ],
-                "effects": { "trim_start_frame": 8, "trim_end_frame": 20 }
             },
             {
                 "track_id": "s2_hero",
                 "kind": "text", "z_index": 26,
                 "text": "偃师造人",
-                "x": 78, "y": 224, "font_size": 96, "font_family": "serif-bold",
-                "color": [252, 248, 240, 255],
-                "fill_gradient": [
-                    { "pos": 0.0, "color": [255, 253, 247, 255] },
-                    { "pos": 1.0, "color": [224, 202, 162, 255] }
-                ],
-                "gradient_angle_deg": 90.0,
-                "align": "left", "letter_spacing": 6.0,
-                "stagger_mode": "fade_up", "stagger_start_frame": 6, "stagger_delay_frames": 2.8
-            },
-            {
-                "track_id": "s2_poem",
-                "kind": "text", "z_index": 26,
-                "text": "木革胶漆，巧夺天工。\n人类对「造物智能」最早的想象。",
-                "x": 82, "y": 358, "font_size": 23, "font_family": "sans-regular",
-                "color": [212, 216, 226, 242], "align": "left", "line_height": 1.68,
+                "x": 82, "y": 282, "font_size": 80, "font_family": "serif-regular",
+                "color": [244, 241, 234, 255], "align": "left", "letter_spacing": 6.0,
                 "keyframes": [
-                    { "frame": 18, "ty": 12.0, "opacity": 0.0 },
-                    { "frame": 34, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
+                    { "frame": 2, "ty": 10.0, "opacity": 0.0 },
+                    { "frame": 16, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
+                ]
+            },
+            // 同一位置优雅置换：先点出典故，再收束至当下（绝不堆叠两段文字）
+            {
+                "track_id": "s2_line_a",
+                "kind": "text", "z_index": 26, "in_frame": 14, "out_frame": 62,
+                "text": "以木革胶漆，启造物智能之始。",
+                "x": 86, "y": 404, "font_size": 24, "font_family": "serif-regular",
+                "color": [174, 168, 158, 240], "align": "left", "letter_spacing": 1.6,
+                "keyframes": [
+                    { "frame": 14, "ty": 6.0, "opacity": 0.0 },
+                    { "frame": 26, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 54, "opacity": 1.0 },
+                    { "frame": 61, "opacity": 0.0 }
                 ]
             },
             {
-                "track_id": "s2_turn",
-                "kind": "text", "z_index": 28, "in_frame": 58, "out_frame": 114,
-                "text": "三千年后，偃师醒了。",
-                "x": 82, "y": 486, "font_size": 34, "font_family": "sans-bold",
-                "color": [250, 218, 152, 255], "align": "left", "letter_spacing": 3.0,
+                "track_id": "s2_line_b",
+                "kind": "text", "z_index": 26, "in_frame": 62, "out_frame": 114,
+                "text": "今天，偃师以代码醒来。",
+                "x": 86, "y": 404, "font_size": 24, "font_family": "serif-regular",
+                "color": [218, 200, 166, 255], "align": "left", "letter_spacing": 2.0,
                 "keyframes": [
-                    { "frame": 58, "ty": 12.0, "opacity": 0.0 },
-                    { "frame": 72, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
+                    { "frame": 62, "ty": 6.0, "opacity": 0.0 },
+                    { "frame": 74, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
                 ]
             }
         ]
@@ -932,82 +723,72 @@ fn main() {
     }));
 
     // =========================================================================
-    // SHOT 6 (108f / 4.5s): 「偃师是…… 古典油画」— 全出血明暗厚涂微距推拉
+    // SHOT 6 (108f / 4.5s): 「三幅成画」— 仓库三部真实延时绘画视频同框三联画联映
     // =========================================================================
     mcp(&registry, &mut ctx, "create_animation", json!({
         "doc_id": "shot_6_oil",
-        "title": "Shot 6 - Full-Bleed Classical Oil Studio",
+        "title": "Shot 6 - Live Three-Video Painting Triptych",
         "width": W, "height": H, "fps": FPS, "total_frames": 108,
         "background_rgba": [8, 8, 10, 255],
         "paper_lock": "none", "paper_grain_strength": 0.0,
         "post_process": {
-            "contrast": 1.06,
-            "warmth": 0.06,
-            "bloom_strength": 0.16,
-            "bloom_threshold": 0.78,
-            "vignette_strength": 0.34,
-            "vignette_softness": 0.70
+            "contrast": 1.04,
+            "warmth": 0.03,
+            "vignette_strength": 0.16,
+            "vignette_softness": 0.82
         },
         "tracks": [
-            // 全出血 1280x720 原生高清古典油画 + 自身轨道慢速微距推镜（保证前景画廊文字绝对稳定不裁切）
+            // 真实三联画动态视频序列（从白纸炭稿到油彩成画同步演进）
             {
-                "track_id": "s6_oil_full",
+                "track_id": "s6_triptych_seq",
+                "kind": "bitmap_sequence",
                 "z_index": 10,
-                "image_path": img_oil_hd,
-                "dst_rect": [0.0, 0.0, 1280.0, 720.0],
-
+                "frames_dir": triptych_seq_dir,
+                "hold": 1,
+                "loop_mode": "hold_last",
                 "keyframes": [
-                    { "frame": 0, "sx": 1.02, "sy": 1.02, "tx": 0.0, "ty": 0.0, "pivot_x": 640, "pivot_y": 300 },
-                    { "frame": 107, "sx": 1.13, "sy": 1.13, "tx": -24.0, "ty": 10.0, "pivot_x": 640, "pivot_y": 300, "easing": "ease_in_out_cubic" }
+                    { "frame": 0, "opacity": 0.0 },
+                    { "frame": 8, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 107, "opacity": 1.0 }
                 ]
             },
-            // 缓慢掠过的博物馆暖聚光
+            // 三幅画框极细 1px 博物馆哑光金白边线
             {
-                "track_id": "s6_spot",
-                "kind": "point_light", "z_index": 16, "blend_mode": "screen",
-                "x": 580, "y": 240, "radius": 520,
-                "color": [255, 224, 174, 110], "intensity": 0.50,
-                "flicker_hz": 0.0, "flicker_amp": 0.0,
+                "track_id": "s6_panel_frames",
+                "kind": "static_shapes", "z_index": 16,
+                "shapes": [
+                    { "type": "rect", "x": 92.0,  "y": 68.0, "w": 346.0, "h": 490.0, "stroke": [244, 241, 234, 34], "stroke_width": 1.0 },
+                    { "type": "rect", "x": 467.0, "y": 68.0, "w": 346.0, "h": 490.0, "stroke": [244, 241, 234, 34], "stroke_width": 1.0 },
+                    { "type": "rect", "x": 842.0, "y": 68.0, "w": 346.0, "h": 490.0, "stroke": [244, 241, 234, 34], "stroke_width": 1.0 }
+                ],
                 "keyframes": [
-                    { "frame": 0, "tx": -80.0 },
-                    { "frame": 107, "tx": 140.0, "easing": "ease_in_out_cubic" }
+                    { "frame": 0, "opacity": 0.0 },
+                    { "frame": 10, "opacity": 1.0, "easing": "apple_ease" }
                 ]
             },
-            // 底部电影暗角渐变
+            // 底部克制居中美术馆签牌（InterDisplay-Medium 英文小标 + NotoSerifCJK-Regular 文学明朝）
             {
-                "track_id": "s6_scrim",
-                "kind": "gradient", "z_index": 20,
-                "gradient_kind": "linear", "angle_deg": 90.0,
-                "stops": [
-                    { "pos": 0.0, "color": [0, 0, 0, 0] },
-                    { "pos": 0.54, "color": [0, 0, 0, 0] },
-                    { "pos": 0.80, "color": [6, 6, 8, 195] },
-                    { "pos": 1.0, "color": [6, 6, 8, 242] }
+                "track_id": "s6_eyebrow",
+                "kind": "text", "z_index": 26,
+                "text": "OIL & WATERCOLOR  ·  LIVE TIMELAPSE",
+                "x": "50%", "y": 586, "font_size": 13, "font_path": FONT_INTER_MED,
+                "color": [143, 138, 128, 235], "align": "center", "letter_spacing": 3.4,
+                "keyframes": [
+                    { "frame": 4, "opacity": 0.0 },
+                    { "frame": 16, "opacity": 1.0, "easing": "apple_ease" }
                 ]
-            },
-            {
-                "track_id": "s6_kicker",
-                "kind": "text", "z_index": 28,
-                "text": "偃师是……",
-                "x": 72, "y": 520, "font_size": 24, "font_family": "sans-bold",
-                "color": [236, 200, 136, 255], "align": "left", "letter_spacing": 2.5
             },
             {
                 "track_id": "s6_head",
                 "kind": "text", "z_index": 28,
-                "text": "有厚涂与罩染的古典油画工坊。",
-                "x": 72, "y": 556, "font_size": 56, "font_family": "serif-bold",
-                "color": [252, 248, 240, 255],
-                "fill_gradient": [{ "pos": 0.0, "color": [255, 253, 247, 255] }, { "pos": 1.0, "color": [232, 208, 168, 255] }], "gradient_angle_deg": 90.0,
-                "align": "left", "letter_spacing": 2.2,
-                "stagger_mode": "fade_up", "stagger_start_frame": 2, "stagger_delay_frames": 1.1
-            },
-            {
-                "track_id": "s6_sub",
-                "kind": "text", "z_index": 28,
-                "text": "画中每一笔油彩，皆由 AI 驱动偃师物理画笔逐笔绘制。",
-                "x": 72, "y": 640, "font_size": 22, "font_family": "sans-regular",
-                "color": [214, 216, 226, 242], "align": "left"
+                "text": "三幅作品，皆由偃师物理画笔逐笔绘就。",
+                "x": "50%", "y": 616, "font_size": 38, "font_family": "serif-regular",
+                "color": [244, 241, 234, 255],
+                "align": "center", "letter_spacing": 2.2,
+                "keyframes": [
+                    { "frame": 8, "ty": 8.0, "opacity": 0.0 },
+                    { "frame": 22, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
+                ]
             }
         ]
     }));
