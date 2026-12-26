@@ -389,16 +389,16 @@ pub fn rasterize_point_light(
     let ca = p.color[3] as f32 / 255.0;
 
     const LUT_N: usize = 512;
-    let mut lut = [[0u8; 4]; LUT_N];
+    let mut lut = [[0.0f32; 4]; LUT_N];
     for (i, slot) in lut.iter_mut().enumerate() {
         let norm = i as f32 / (LUT_N - 1) as f32;
         let atten = (1.0 - norm).powf(falloff) * intensity * ca;
-        let sa = (atten * 255.0).clamp(0.0, 255.0) as u8;
-        if sa > 0 {
+        let sa = (atten * 255.0).clamp(0.0, 255.0);
+        if sa > 0.01 {
             let hot = (1.0 - (norm * 3.5).clamp(0.0, 1.0)).powf(2.0) * 0.55;
-            slot[0] = (cr + (255.0 - cr) * hot).clamp(0.0, 255.0) as u8;
-            slot[1] = (cg + (255.0 - cg) * hot).clamp(0.0, 255.0) as u8;
-            slot[2] = (cb + (255.0 - cb) * hot).clamp(0.0, 255.0) as u8;
+            slot[0] = (cr + (255.0 - cr) * hot).clamp(0.0, 255.0);
+            slot[1] = (cg + (255.0 - cg) * hot).clamp(0.0, 255.0);
+            slot[2] = (cb + (255.0 - cb) * hot).clamp(0.0, 255.0);
             slot[3] = sa;
         }
     }
@@ -410,6 +410,7 @@ pub fn rasterize_point_light(
         let dy = y as f32 + 0.5 - p.y;
         let dy2 = dy * dy;
         let row_off = (y as usize) * wu * 4;
+        let yf = y as f32;
         for x in x0..=x1 {
             let dx = x as f32 + 0.5 - p.x;
             let d2 = dx * dx + dy2;
@@ -418,17 +419,26 @@ pub fn rasterize_point_light(
             }
             let li = ((d2.sqrt() * inv_r_lut) as usize).min(LUT_N - 1);
             let c = lut[li];
-            if c[3] == 0 {
+            if c[3] <= 0.01 {
                 continue;
             }
+            // Interleaved Gradient Noise (1-LSB dithering) to eliminate 8-bit dark-mode radial banding
+            let ign = (52.9829189 * (0.06711056 * (x as f32) + 0.00583715 * yf).fract()).fract() - 0.5;
+            let sa = (c[3] + ign).round().clamp(0.0, 255.0) as u8;
+            if sa == 0 {
+                continue;
+            }
+            let sr = (c[0] + ign).round().clamp(0.0, 255.0) as u8;
+            let sg = (c[1] + ign).round().clamp(0.0, 255.0) as u8;
+            let sb = (c[2] + ign).round().clamp(0.0, 255.0) as u8;
             let idx = row_off + (x as usize) * 4;
             if dst[idx + 3] == 0 {
-                dst[idx] = c[0];
-                dst[idx + 1] = c[1];
-                dst[idx + 2] = c[2];
-                dst[idx + 3] = c[3];
+                dst[idx] = sr;
+                dst[idx + 1] = sg;
+                dst[idx + 2] = sb;
+                dst[idx + 3] = sa;
             } else {
-                blend_pixel_over(dst, idx, c[0], c[1], c[2], c[3]);
+                blend_pixel_over(dst, idx, sr, sg, sb, sa);
             }
         }
     }
