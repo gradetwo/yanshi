@@ -162,6 +162,8 @@ fn main() -> ExitCode {
         fast_png: true,
         motion_blur_samples: 1,
         shutter_angle_deg: 180.0,
+        start_frame: None,
+        end_frame: None,
     };
 
     let mut engine = AnimationEngine::new(project);

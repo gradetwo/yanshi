@@ -62,6 +62,10 @@ pub struct ExportOptions {
     pub motion_blur_samples: u32,
     /// 虚拟快门角度（度，电影标准 `180.0`）。
     pub shutter_angle_deg: f32,
+    /// 可选导出起始帧（含，缺省 0）。
+    pub start_frame: Option<u32>,
+    /// 可选导出结束帧（含，缺省 total_frames - 1）。
+    pub end_frame: Option<u32>,
 }
 
 impl Default for ExportOptions {
@@ -74,6 +78,8 @@ impl Default for ExportOptions {
             fast_png: true,
             motion_blur_samples: 1,
             shutter_angle_deg: 180.0,
+            start_frame: None,
+            end_frame: None,
         }
     }
 }
@@ -128,21 +134,56 @@ pub fn export_animation(
         out_h = (out_h & !1).max(2);
     }
 
+    let range_start = opts.start_frame.unwrap_or(0).min(total_frames.saturating_sub(1));
+    let range_end_incl = opts
+        .end_frame
+        .unwrap_or(total_frames.saturating_sub(1))
+        .min(total_frames.saturating_sub(1))
+        .max(range_start);
+    let range_end_excl = range_end_incl + 1;
+    let frames_to_render = range_end_excl - range_start;
+
     if opts.format == ExportFormat::PngSequence {
         std::fs::create_dir_all(output_path)?;
-        for frame in 0..total_frames {
-            let rgba = render_frame_maybe_scaled(engine, frame, out_w, out_h, opts);
-            let bytes = if opts.fast_png {
-                yanshi_render::png::encode_png_fast(out_w, out_h, &rgba)
-            } else {
-                yanshi_render::png::encode_png(out_w, out_h, &rgba)
+        let can_parallel = !engine.has_ink_physics() && !opts.onion_skin.enabled && frames_to_render > 1;
+        if can_parallel {
+            let threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(2, 16);
+            let batch_size = (threads * 2).max(8);
+            let mut cursor = range_start;
+            while cursor < range_end_excl {
+                let end = (cursor + batch_size as u32).min(range_end_excl);
+                let frames = render_batch_parallel(engine, cursor, end, out_w, out_h, opts, threads);
+                for (i, rgba) in frames.into_iter().enumerate() {
+                    let frame = cursor + i as u32;
+                    let bytes = if opts.fast_png {
+                        yanshi_render::png::encode_png_fast(out_w, out_h, &rgba)
+                    } else {
+                        yanshi_render::png::encode_png(out_w, out_h, &rgba)
+                    }
+                    .ok_or_else(|| ExportError::Png("编码尺寸或像素缓冲无效".to_owned()))?;
+                    let file_path = output_path.join(format!("frame_{:06}.png", frame + 1));
+                    std::fs::write(file_path, bytes)?;
+                }
+                cursor = end;
             }
-            .ok_or_else(|| ExportError::Png("编码尺寸或像素缓冲无效".to_owned()))?;
-            let file_path = output_path.join(format!("frame_{:06}.png", frame + 1));
-            std::fs::write(file_path, bytes)?;
+        } else {
+            for frame in range_start..range_end_excl {
+                let rgba = render_frame_maybe_scaled(engine, frame, out_w, out_h, opts);
+                let bytes = if opts.fast_png {
+                    yanshi_render::png::encode_png_fast(out_w, out_h, &rgba)
+                } else {
+                    yanshi_render::png::encode_png(out_w, out_h, &rgba)
+                }
+                .ok_or_else(|| ExportError::Png("编码尺寸或像素缓冲无效".to_owned()))?;
+                let file_path = output_path.join(format!("frame_{:06}.png", frame + 1));
+                std::fs::write(file_path, bytes)?;
+            }
         }
         return Ok(ExportReport {
-            frames_rendered: total_frames,
+            frames_rendered: frames_to_render,
             output_width: out_w,
             output_height: out_h,
             fps,
@@ -185,6 +226,14 @@ pub fn export_animation(
                 &opts.crf.clamp(0, 51).to_string(),
                 "-pix_fmt",
                 "yuv420p",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_range",
+                "tv",
                 "-movflags",
                 "+faststart",
             ]);
@@ -241,7 +290,7 @@ pub fn export_animation(
             .stdin
             .take()
             .ok_or_else(|| ExportError::FfmpegSpawn("无法获取 ffmpeg stdin".to_owned()))?;
-        let can_parallel = !engine.has_ink_physics() && !opts.onion_skin.enabled && total_frames > 1;
+        let can_parallel = !engine.has_ink_physics() && !opts.onion_skin.enabled && frames_to_render > 1;
         if can_parallel {
             let threads = std::thread::available_parallelism()
                 .map(|n| n.get())
@@ -258,7 +307,7 @@ pub fn export_animation(
                 start = end;
             }
         } else {
-            for frame in 0..total_frames {
+            for frame in range_start..range_end_excl {
                 let rgba = render_frame_maybe_scaled(engine, frame, out_w, out_h, opts);
                 stdin.write_all(&rgba)?;
             }
@@ -273,7 +322,7 @@ pub fn export_animation(
     }
 
     Ok(ExportReport {
-        frames_rendered: total_frames,
+        frames_rendered: frames_to_render,
         output_width: out_w,
         output_height: out_h,
         fps,

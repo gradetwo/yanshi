@@ -2,8 +2,9 @@
 //! 水墨物理合成、宣纸锁屏纹理、多平面景深模糊与洋葱皮预览。
 
 use crate::text_and_fx::{
-    apply_layer_effects_in_place, apply_light_sweep_in_place, rasterize_particles_rgba, rasterize_text_rgba,
-    ParticleRenderParams, TextRenderParams,
+    apply_layer_effects_in_place, apply_light_sweep_in_place, apply_line_boil_in_place,
+    rasterize_particles_rgba, rasterize_text_rgba, running_sum_blur_f32,
+    ParticleRenderParams, TextRenderParams, TextStaggerMode,
 };
 
 use std::borrow::Cow;
@@ -15,6 +16,7 @@ use crate::rig::{BoneAttachmentShape, Rig2D};
 use crate::timeline::{
     AnimationProject, BlendMode, CelFrame, GradientKind, GradientStop, LoopMode, MorphKeyframe,
     OnionSkinConfig, PaperLockMode, PostProcess, RevealKind, RevealMask, Track, TrackKind,
+    TransitionClip, TransitionKind,
     VectorShape,
 };
 
@@ -52,7 +54,14 @@ impl AnimationEngine {
                     let expected = (*width as usize)
                         .saturating_mul(*height as usize)
                         .saturating_mul(4);
-                    let mut buf = crate::timeline::decode_base64(rgba_b64).unwrap_or_default();
+                    let raw = crate::timeline::decode_base64(rgba_b64).unwrap_or_default();
+                    let mut buf = if raw.starts_with(&[0x89, b'P', b'N', b'G']) {
+                        yanshi_render::png::decode_png(&raw)
+                            .map(|(_, _, px)| px)
+                            .unwrap_or_default()
+                    } else {
+                        raw
+                    };
                     if buf.len() != expected {
                         buf.resize(expected, 0);
                     }
@@ -102,6 +111,10 @@ impl AnimationEngine {
                     typewriter: false,
                     typewriter_start_frame,
                     typewriter_chars_per_sec,
+                    max_width,
+                    stagger_mode: TextStaggerMode::None,
+                    stagger_start_frame,
+                    stagger_delay_frames,
                 } => {
                     // 非打字机静态文字：启动时一次性预烘焙字形 + 图层特效，避免每帧重复光栅化与高斯模糊
                     let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
@@ -126,6 +139,10 @@ impl AnimationEngine {
                             typewriter: false,
                             typewriter_start_frame: *typewriter_start_frame,
                             typewriter_chars_per_sec: *typewriter_chars_per_sec,
+                            max_width: *max_width,
+                            stagger_mode: TextStaggerMode::None,
+                            stagger_start_frame: *stagger_start_frame,
+                            stagger_delay_frames: *stagger_delay_frames,
                             frame: 0.0,
                             fps: project.fps,
                         },
@@ -405,7 +422,9 @@ impl AnimationEngine {
                     (*cw, *ch, Cow::Borrowed(buf.as_slice()), (0.0f32, 0.0f32), bb)
                 }
                 TrackKind::Text {
-                    typewriter: false, ..
+                    typewriter: false,
+                    stagger_mode: TextStaggerMode::None,
+                    ..
                 } => {
                     let Some((cw, ch, buf)) = self.static_cache.get(&track.id) else {
                         continue;
@@ -496,6 +515,10 @@ impl AnimationEngine {
                     typewriter,
                     typewriter_start_frame,
                     typewriter_chars_per_sec,
+                    max_width,
+                    stagger_mode,
+                    stagger_start_frame,
+                    stagger_delay_frames,
                 } => {
                     let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
                     rasterize_text_rgba(
@@ -519,6 +542,10 @@ impl AnimationEngine {
                             typewriter: *typewriter,
                             typewriter_start_frame: *typewriter_start_frame,
                             typewriter_chars_per_sec: *typewriter_chars_per_sec,
+                            max_width: *max_width,
+                            stagger_mode: *stagger_mode,
+                            stagger_start_frame: *stagger_start_frame,
+                            stagger_delay_frames: *stagger_delay_frames,
                             frame: q_frame_f,
                             fps: self.project.fps,
                         },
@@ -574,6 +601,18 @@ impl AnimationEngine {
             if let Some(sweep) = &track.effects.light_sweep {
                 apply_light_sweep_in_place(layer_buf.to_mut(), src_w, src_h, sweep, q_frame_f);
             }
+            if track.effects.boil_px >= 0.1 {
+                apply_line_boil_in_place(
+                    layer_buf.to_mut(),
+                    src_w,
+                    src_h,
+                    track.effects.boil_px,
+                    track.effects.boil_fps,
+                    q_frame_f,
+                    self.project.fps,
+                );
+                active_bbox = None;
+            }
 
             // 羽化揭示遮罩（擦除 / 虹膜 / 手卷展开）
             if let Some(mask) = &track.reveal_mask {
@@ -591,6 +630,43 @@ impl AnimationEngine {
                 .then_after(Affine2D::translation(extra_offset.0, extra_offset.1))
                 .then_after(world_affine);
 
+            // 若配置了轨道 Alpha 蒙版（Track Matte），在屏幕空间按蒙版轨 Alpha 裁剪后再合成
+            if let Some(matte_id) = track.matte_track_id.as_deref() {
+                if let Some(matte_alpha) = self.eval_matte_screen_alpha(matte_id, frame_f, &cam, w, h) {
+                    let mut tmp_screen = vec![0u8; (w as usize) * (h as usize) * 4];
+                    composite_affine_layer(
+                        &mut tmp_screen,
+                        w,
+                        h,
+                        &layer_buf,
+                        src_w,
+                        src_h,
+                        active_bbox,
+                        final_affine,
+                        eff_opacity,
+                        BlendMode::SrcOver,
+                    );
+                    let inv_matte = track.matte_inverted;
+                    for (px, &ma) in tmp_screen.chunks_exact_mut(4).zip(matte_alpha.iter()) {
+                        let keep = if inv_matte { 1.0 - ma } else { ma };
+                        px[3] = (px[3] as f32 * keep).clamp(0.0, 255.0).round() as u8;
+                    }
+                    composite_affine_layer(
+                        &mut out,
+                        w,
+                        h,
+                        &tmp_screen,
+                        w,
+                        h,
+                        None,
+                        Affine2D::identity(),
+                        1.0,
+                        track.blend_mode,
+                    );
+                    continue;
+                }
+            }
+
             composite_affine_layer(
                 &mut out,
                 w,
@@ -605,11 +681,125 @@ impl AnimationEngine {
             );
         }
 
+        if !self.project.transitions.is_empty() {
+            apply_transitions_in_place(&mut out, w, h, &self.project.transitions, frame_f);
+        }
+
         if self.project.post_process.has_color_or_vignette() {
             apply_post_process_in_place(&mut out, w, h, &self.project.post_process, frame_f.floor().max(0.0) as u32);
         }
 
         out
+    }
+
+    /// 计算指定蒙版轨道在屏幕空间的 Alpha 遮罩（0..1），支持隐藏蒙版轨（`visible: false`）。
+    fn eval_matte_screen_alpha(
+        &self,
+        matte_id: &str,
+        frame_f: f32,
+        cam: &crate::camera::CameraSample,
+        w: u32,
+        h: u32,
+    ) -> Option<Vec<f32>> {
+        let track = self.project.tracks.iter().find(|t| t.id == matte_id)?;
+        let q_frame_f = match track.exposure {
+            crate::timeline::ExposureMode::OnOnes => frame_f,
+            _ => track.exposure.quantize_frame(frame_f.floor().max(0.0) as u32) as f32,
+        };
+        let track_map: BTreeMap<&str, &Track> = self
+            .project
+            .tracks
+            .iter()
+            .map(|t| (t.id.as_str(), t))
+            .collect();
+        let mut hcache = BTreeMap::new();
+        let (world_affine, eff_opacity, _) = eval_track_hierarchy(
+            matte_id,
+            q_frame_f,
+            self.project.fps.max(1) as f32,
+            &track_map,
+            &mut hcache,
+            0,
+        );
+        let (src_w, src_h, layer_buf, cached_bbox) =
+            if let Some((cw, ch, buf)) = self.static_cache.get(&track.id) {
+                (*cw, *ch, Cow::Borrowed(buf.as_slice()), self.static_bboxes.get(&track.id).copied())
+            } else if let TrackKind::Text {
+                canvas_w,
+                canvas_h,
+                text,
+                x,
+                y,
+                font_size,
+                font_family,
+                font_path,
+                color,
+                stroke_color,
+                stroke_width,
+                align,
+                vertical,
+                letter_spacing,
+                line_height,
+                typewriter,
+                typewriter_start_frame,
+                typewriter_chars_per_sec,
+                max_width,
+                stagger_mode,
+                stagger_start_frame,
+                stagger_delay_frames,
+            } = &track.content
+            {
+                let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                rasterize_text_rgba(
+                    &mut buf,
+                    *canvas_w,
+                    *canvas_h,
+                    &TextRenderParams {
+                        text,
+                        x: *x,
+                        y: *y,
+                        font_size: *font_size,
+                        font_family: font_family.as_deref(),
+                        font_path: font_path.as_deref(),
+                        color: *color,
+                        stroke_color: *stroke_color,
+                        stroke_width: *stroke_width,
+                        align: *align,
+                        vertical: *vertical,
+                        letter_spacing: *letter_spacing,
+                        line_height: *line_height,
+                        typewriter: *typewriter,
+                        typewriter_start_frame: *typewriter_start_frame,
+                        typewriter_chars_per_sec: *typewriter_chars_per_sec,
+                        max_width: *max_width,
+                        stagger_mode: *stagger_mode,
+                        stagger_start_frame: *stagger_start_frame,
+                        stagger_delay_frames: *stagger_delay_frames,
+                        frame: q_frame_f,
+                        fps: self.project.fps,
+                    },
+                );
+                (*canvas_w, *canvas_h, Cow::Owned(buf), None)
+            } else {
+                return None;
+            };
+
+        let cam_affine = cam.world_to_screen(w, h, track.parallax_factor);
+        let final_affine = cam_affine.then_after(world_affine);
+        let mut screen = vec![0u8; (w as usize) * (h as usize) * 4];
+        composite_affine_layer(
+            &mut screen,
+            w,
+            h,
+            &layer_buf,
+            src_w,
+            src_h,
+            cached_bbox,
+            final_affine,
+            eff_opacity.max(1e-4),
+            BlendMode::SrcOver,
+        );
+        Some(screen.chunks_exact(4).map(|p| p[3] as f32 / 255.0).collect())
     }
 
     /// 带洋葱皮叠加渲染（前帧偏青蓝、后帧偏暖红，便于逐帧原画校对）。
@@ -1627,17 +1817,14 @@ fn sample_bilinear_rgba(src: &[u8], w: u32, h: u32, fx: f32, fy: f32) -> [f32; 4
     out
 }
 
-/// 预乘 Alpha 可分离盒式景深模糊（2-pass 逼近高斯，消除透明边缘黑边）。
+/// 预乘 Alpha O(W*H) 滑动窗口可分离景深模糊（2-pass 逼近高斯，消除透明边缘黑边）。
 fn box_blur_rgba_in_place(buf: &mut [u8], w: u32, h: u32, radius: usize) {
     if radius == 0 || w == 0 || h == 0 {
         return;
     }
-    let r = radius.min(24);
+    let r = radius.min(32);
     let wi = w as usize;
     let hi = h as usize;
-    let win = (2 * r + 1) as f32;
-
-    // 转为预乘 Alpha 浮点缓冲
     let mut cur = vec![0.0f32; buf.len()];
     for (dst, src) in cur.chunks_exact_mut(4).zip(buf.chunks_exact(4)) {
         let a = src[3] as f32 / 255.0;
@@ -1646,47 +1833,7 @@ fn box_blur_rgba_in_place(buf: &mut [u8], w: u32, h: u32, radius: usize) {
         dst[2] = src[2] as f32 * a;
         dst[3] = a;
     }
-    let mut tmp = vec![0.0f32; buf.len()];
-
-    for _ in 0..2 {
-        // 水平方向
-        for y in 0..hi {
-            let row = y * wi;
-            for x in 0..wi {
-                let mut acc = [0.0f32; 4];
-                for dx in -(r as isize)..=(r as isize) {
-                    let sx = (x as isize + dx).clamp(0, wi as isize - 1) as usize;
-                    let off = (row + sx) * 4;
-                    for c in 0..4 {
-                        acc[c] += cur[off + c];
-                    }
-                }
-                let dst_off = (row + x) * 4;
-                for c in 0..4 {
-                    tmp[dst_off + c] = acc[c] / win;
-                }
-            }
-        }
-        // 垂直方向
-        for x in 0..wi {
-            for y in 0..hi {
-                let mut acc = [0.0f32; 4];
-                for dy in -(r as isize)..=(r as isize) {
-                    let sy = (y as isize + dy).clamp(0, hi as isize - 1) as usize;
-                    let off = (sy * wi + x) * 4;
-                    for c in 0..4 {
-                        acc[c] += tmp[off + c];
-                    }
-                }
-                let dst_off = (y * wi + x) * 4;
-                for c in 0..4 {
-                    cur[dst_off + c] = acc[c] / win;
-                }
-            }
-        }
-    }
-
-    // 反预乘回写 RGBA8
+    running_sum_blur_f32::<4>(&mut cur, wi, hi, r, 2);
     for (dst, src) in buf.chunks_exact_mut(4).zip(cur.chunks_exact(4)) {
         let a = src[3].clamp(0.0, 1.0);
         if a <= 1e-4 {
@@ -2106,46 +2253,8 @@ fn apply_post_process_in_place(
                 }
             }
         }
-        let rad = (pp.bloom_radius as usize / 2).clamp(1, 16);
-        let win = (2 * rad + 1) as f32;
-        let mut tmp = vec![0.0f32; bw * bh * 3];
-        for _ in 0..2 {
-            // 水平模糊
-            for y in 0..bh {
-                let row = y * bw;
-                for x in 0..bw {
-                    let mut acc = [0.0f32; 3];
-                    for dx in -(rad as isize)..=(rad as isize) {
-                        let sx = (x as isize + dx).clamp(0, bw as isize - 1) as usize;
-                        let o = (row + sx) * 3;
-                        acc[0] += cur[o];
-                        acc[1] += cur[o + 1];
-                        acc[2] += cur[o + 2];
-                    }
-                    let o = (row + x) * 3;
-                    tmp[o] = acc[0] / win;
-                    tmp[o + 1] = acc[1] / win;
-                    tmp[o + 2] = acc[2] / win;
-                }
-            }
-            // 垂直模糊
-            for x in 0..bw {
-                for y in 0..bh {
-                    let mut acc = [0.0f32; 3];
-                    for dy in -(rad as isize)..=(rad as isize) {
-                        let sy = (y as isize + dy).clamp(0, bh as isize - 1) as usize;
-                        let o = (sy * bw + x) * 3;
-                        acc[0] += tmp[o];
-                        acc[1] += tmp[o + 1];
-                        acc[2] += tmp[o + 2];
-                    }
-                    let o = (y * bw + x) * 3;
-                    cur[o] = acc[0] / win;
-                    cur[o + 1] = acc[1] / win;
-                    cur[o + 2] = acc[2] / win;
-                }
-            }
-        }
+        let rad = (pp.bloom_radius as usize / 2).clamp(1, 24);
+        running_sum_blur_f32::<3>(&mut cur, bw, bh, rad, 2);
         Some((bw, bh, cur))
     } else {
         None
@@ -2304,5 +2413,131 @@ fn bitmap_5x7(ch: u8) -> [u8; 7] {
         b'8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
         b'9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
         _ => [0; 7],
+    }
+}
+
+
+/// 渲染多镜头转场（FadeColor / InkWashWipe / IrisCircle / WipeLeft / WipeRight）。
+fn apply_transitions_in_place(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    transitions: &[TransitionClip],
+    frame_f: f32,
+) {
+    let wf = w as f32;
+    let hf = h as f32;
+    let cx = wf * 0.5;
+    let cy = hf * 0.5;
+    let max_rad = (cx * cx + cy * cy).sqrt().max(1.0);
+
+    for tr in transitions {
+        if frame_f < tr.start_frame || frame_f > tr.end_frame {
+            continue;
+        }
+        let dur = (tr.end_frame - tr.start_frame).max(1.0);
+        let u = ((frame_f - tr.start_frame) / dur).clamp(0.0, 1.0);
+        // 钟形包络：在镜头切点 (u=0.5) 处达到 1.0 完全覆盖，两端平滑退散为 0
+        let bell = (std::f32::consts::PI * u).sin().clamp(0.0, 1.0);
+        let col = tr.color;
+        let base_a = col[3] as f32 / 255.0;
+        if base_a <= 0.002 {
+            continue;
+        }
+
+        match tr.kind {
+            TransitionKind::FadeColor => {
+                let a = (bell * bell * (3.0 - 2.0 * bell)) * base_a;
+                if a <= 0.002 {
+                    continue;
+                }
+                for px in buf.chunks_exact_mut(4) {
+                    for c in 0..3 {
+                        px[c] = (px[c] as f32 * (1.0 - a) + col[c] as f32 * a)
+                            .clamp(0.0, 255.0)
+                            .round() as u8;
+                    }
+                }
+            }
+            TransitionKind::InkWashWipe => {
+                // 有机多频水墨晕染遮罩：墨云从四周与中心起伏漫过再退散
+                let thresh = 1.0 - bell * 1.18;
+                let feather = 0.24f32;
+                for y in 0..h {
+                    let ny = y as f32 / hf.max(1.0);
+                    let row = (y * w) as usize * 4;
+                    for x in 0..w {
+                        let nx = x as f32 / wf.max(1.0);
+                        // 3 阶无周期三角波近似有机墨晕场（无需额外噪声表，零分配极速）
+                        let n1 = ((nx * 4.3 + ny * 2.1).sin() * (ny * 3.7 - nx * 1.9).cos()) * 0.5 + 0.5;
+                        let n2 = ((nx * 9.7 - ny * 6.3 + 1.4).sin() * (ny * 8.9 + nx * 5.1).cos()) * 0.5 + 0.5;
+                        let n3 = (nx * 19.1 + ny * 15.7).sin() * 0.5 + 0.5;
+                        let field = n1 * 0.55 + n2 * 0.30 + n3 * 0.15;
+                        let cov = ((field - thresh) / feather).clamp(0.0, 1.0);
+                        let a = cov * cov * (3.0 - 2.0 * cov) * base_a;
+                        if a <= 0.002 {
+                            continue;
+                        }
+                        let off = row + (x as usize) * 4;
+                        for c in 0..3 {
+                            buf[off + c] = (buf[off + c] as f32 * (1.0 - a) + col[c] as f32 * a)
+                                .clamp(0.0, 255.0)
+                                .round() as u8;
+                        }
+                    }
+                }
+            }
+            TransitionKind::IrisCircle => {
+                let open_r = (1.0 - bell) * max_rad * 1.08;
+                let feather = (max_rad * 0.08).max(8.0);
+                for y in 0..h {
+                    let dy = y as f32 + 0.5 - cy;
+                    let row = (y * w) as usize * 4;
+                    for x in 0..w {
+                        let dx = x as f32 + 0.5 - cx;
+                        let d = (dx * dx + dy * dy).sqrt();
+                        let cov = ((d - open_r) / feather).clamp(0.0, 1.0);
+                        let a = cov * base_a;
+                        if a <= 0.002 {
+                            continue;
+                        }
+                        let off = row + (x as usize) * 4;
+                        for c in 0..3 {
+                            buf[off + c] = (buf[off + c] as f32 * (1.0 - a) + col[c] as f32 * a)
+                                .clamp(0.0, 255.0)
+                                .round() as u8;
+                        }
+                    }
+                }
+            }
+            TransitionKind::WipeLeft | TransitionKind::WipeRight => {
+                let is_right = tr.kind == TransitionKind::WipeRight;
+                // 前半段遮罩扫入覆盖，后半段继续同向扫出揭示新镜头
+                let feather = (wf * 0.08).max(12.0);
+                for y in 0..h {
+                    let row = (y * w) as usize * 4;
+                    for x in 0..w {
+                        let px = if is_right { x as f32 } else { wf - x as f32 };
+                        let cov = if u <= 0.5 {
+                            let edge = (u * 2.0) * (wf + feather);
+                            ((edge - px) / feather).clamp(0.0, 1.0)
+                        } else {
+                            let edge = ((u - 0.5) * 2.0) * (wf + feather);
+                            ((px - (edge - feather)) / feather).clamp(0.0, 1.0)
+                        };
+                        let a = cov * base_a;
+                        if a <= 0.002 {
+                            continue;
+                        }
+                        let off = row + (x as usize) * 4;
+                        for c in 0..3 {
+                            buf[off + c] = (buf[off + c] as f32 * (1.0 - a) + col[c] as f32 * a)
+                                .clamp(0.0, 255.0)
+                                .round() as u8;
+                        }
+                    }
+                }
+            }
+        }
     }
 }

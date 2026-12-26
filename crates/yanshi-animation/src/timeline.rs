@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::camera::Camera2D;
 use crate::keyframe::{AnimTrack, Easing, Transform2D};
 use crate::rig::Rig2D;
-use crate::text_and_fx::{LayerEffects, ParticleKind, TextAlign};
+use crate::text_and_fx::{LayerEffects, ParticleKind, TextAlign, TextStaggerMode};
 
 /// 传统动画曝光表拍数（1拍1 / 1拍2 / 1拍3 / 自定义保持帧数）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -368,6 +368,14 @@ pub enum TrackKind {
         typewriter_start_frame: u32,
         #[serde(default = "default_typewriter_cps")]
         typewriter_chars_per_sec: f32,
+        #[serde(default)]
+        max_width: Option<f32>,
+        #[serde(default)]
+        stagger_mode: TextStaggerMode,
+        #[serde(default)]
+        stagger_start_frame: u32,
+        #[serde(default = "default_stagger_delay")]
+        stagger_delay_frames: f32,
     },
     /// 确定性程序化粒子轨（水波涟漪/墨雾/花瓣/星芒/散景光斑/气泡）。
     Particles {
@@ -421,6 +429,9 @@ fn default_line_height() -> f32 {
 }
 fn default_typewriter_cps() -> f32 {
     12.0
+}
+fn default_stagger_delay() -> f32 {
+    2.0
 }
 fn default_particle_seed() -> u64 {
     2026
@@ -662,6 +673,12 @@ pub struct Track {
     /// 可选程序化周期律动（正弦飘浮、摇曳、呼吸脉冲与匀速自转，免去手工打大量重复关键帧）。
     #[serde(default)]
     pub oscillate: Option<Oscillate2D>,
+    /// 可选轨道 Alpha 蒙版（Track Matte）：引用另一轨道 ID 作为本轨道的裁剪遮罩（支持隐藏蒙版轨）。
+    #[serde(default)]
+    pub matte_track_id: Option<String>,
+    /// true ⇒ 反向 Alpha 蒙版（抠除蒙版轨所在区域）。
+    #[serde(default)]
+    pub matte_inverted: bool,
     pub content: TrackKind,
 }
 
@@ -824,6 +841,41 @@ pub struct AnimationProject {
     pub markers: Vec<TimelineMarker>,
     #[serde(default)]
     pub post_process: PostProcess,
+    /// 多镜头转场片段（叠化/水墨晕染转场/圆形虹膜/方向擦除），按帧范围自动合成。
+    #[serde(default)]
+    pub transitions: Vec<TransitionClip>,
+}
+
+/// 镜头转场类型（借鉴 Remotion / DaVinci Resolve 与传统水墨晕染美学）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionKind {
+    /// 过色转场（黑场/白闪/宣纸色渐入渐出）。
+    #[default]
+    FadeColor,
+    /// 水墨云岚晕染转场（程序化有机墨晕漫过画面再退散）。
+    InkWashWipe,
+    /// 圆形虹膜开合转场。
+    IrisCircle,
+    /// 向左羽化擦除过场。
+    WipeLeft,
+    /// 向右羽化擦除过场。
+    WipeRight,
+}
+
+/// 单段转场配置（峰值在 `(start_frame + end_frame)/2` 处，适合覆盖镜头切点）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransitionClip {
+    pub start_frame: f32,
+    pub end_frame: f32,
+    #[serde(default)]
+    pub kind: TransitionKind,
+    #[serde(default = "default_transition_color")]
+    pub color: [u8; 4],
+}
+
+fn default_transition_color() -> [u8; 4] {
+    [8, 10, 14, 255]
 }
 
 fn default_paper_grain() -> f32 {

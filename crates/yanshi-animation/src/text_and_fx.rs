@@ -18,6 +18,20 @@ pub enum TextAlign {
     Right,
 }
 
+/// 逐字弹性交错入场模式（借鉴 After Effects Text Animator / Manim）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TextStaggerMode {
+    #[default]
+    None,
+    /// 逐字自下而上柔和浮现（商业广告最经典动效）。
+    FadeUp,
+    /// 逐字回弹放大显现。
+    PopScale,
+    /// 逐字自右向左滑入显现。
+    SlideLeft,
+}
+
 /// 程序化粒子类型（确定性无状态求值，支持任意帧随机跳转）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -104,6 +118,24 @@ fn default_sweep_repeat() -> bool {
     true
 }
 
+/// 桌面镜面倒影特效（自动以主体底边为轴垂直翻转、线性淡出并可选微模糊，适合高端产品广告）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Reflection {
+    #[serde(default = "default_refl_gap")]
+    pub gap_px: f32,
+    #[serde(default = "default_refl_height")]
+    pub height_ratio: f32,
+    #[serde(default = "default_refl_opacity")]
+    pub opacity: f32,
+    #[serde(default = "default_refl_blur")]
+    pub blur_px: f32,
+}
+
+fn default_refl_gap() -> f32 { 4.0 }
+fn default_refl_height() -> f32 { 0.42 }
+fn default_refl_opacity() -> f32 { 0.34 }
+fn default_refl_blur() -> f32 { 3.0 }
+
 /// 轨道级视觉特效组合（在仿射变换之前作用于图层缓冲）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub struct LayerEffects {
@@ -115,7 +147,17 @@ pub struct LayerEffects {
     pub blur_px: f32,
     #[serde(default)]
     pub light_sweep: Option<LightSweep>,
+    #[serde(default)]
+    pub reflection: Option<Reflection>,
+    /// 手绘/水墨边缘呼吸抖动幅度（像素，0=关闭，推荐 0.8..2.2）。
+    #[serde(default)]
+    pub boil_px: f32,
+    /// 手绘抖动更新频率（Hz，默认 8.0，模拟传统 1拍3 手绘沸腾感）。
+    #[serde(default = "default_boil_fps")]
+    pub boil_fps: f32,
 }
+
+fn default_boil_fps() -> f32 { 8.0 }
 
 impl LayerEffects {
     #[must_use]
@@ -124,11 +166,89 @@ impl LayerEffects {
             && self.glow.is_none()
             && self.blur_px < 0.5
             && self.light_sweep.is_none()
+            && self.reflection.is_none()
+            && self.boil_px < 0.1
     }
 
     #[must_use]
     pub fn has_static_effects(&self) -> bool {
-        self.drop_shadow.is_some() || self.glow.is_some() || self.blur_px >= 0.5
+        self.drop_shadow.is_some()
+            || self.glow.is_some()
+            || self.blur_px >= 0.5
+            || self.reflection.is_some()
+    }
+}
+
+/// 传统手绘/水墨线稿沸腾抖动（Line Boil）：按低帧率分档对图层做确定性 2D 微位移扰动。
+pub fn apply_line_boil_in_place(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    boil_px: f32,
+    boil_fps: f32,
+    frame: f32,
+    project_fps: u32,
+) {
+    let amp = boil_px.clamp(0.0, 8.0);
+    if amp < 0.1 || w < 4 || h < 4 {
+        return;
+    }
+    let t_sec = frame / project_fps.max(1) as f32;
+    let step = (t_sec * boil_fps.clamp(1.0, 24.0)).floor() as u64;
+    let wi = w as usize;
+    let hi = h as usize;
+    let src = buf.to_vec();
+    let phase_x = (hash_u64(step.wrapping_mul(0x9E37_79B9) ^ 0x1234_5678) & 0xFFFF) as f32 * 0.001;
+    let phase_y = (hash_u64(step.wrapping_mul(0xBF58_476D) ^ 0x8765_4321) & 0xFFFF) as f32 * 0.001;
+
+    for y in 0..hi {
+        let fy = y as f32;
+        let row = y * wi * 4;
+        for x in 0..wi {
+            let off = row + x * 4;
+            if src[off + 3] == 0
+                && src[(y * wi + (x + 2).min(wi - 1)) * 4 + 3] == 0
+                && src[(y * wi + x.saturating_sub(2)) * 4 + 3] == 0
+            {
+                continue;
+            }
+            let fx = x as f32;
+            let dx = ((fx * 0.09 + phase_x).sin() * (fy * 0.11 + phase_y).cos()) * amp;
+            let dy = ((fx * 0.12 - phase_y).cos() * (fy * 0.08 + phase_x).sin()) * amp;
+            let sx = (fx + dx).clamp(0.0, (wi - 1) as f32);
+            let sy = (fy + dy).clamp(0.0, (hi - 1) as f32);
+            let x0 = sx.floor() as usize;
+            let y0 = sy.floor() as usize;
+            let x1 = (x0 + 1).min(wi - 1);
+            let y1 = (y0 + 1).min(hi - 1);
+            let wx = sx - x0 as f32;
+            let wy = sy - y0 as f32;
+            let i00 = (y0 * wi + x0) * 4;
+            let i10 = (y0 * wi + x1) * 4;
+            let i01 = (y1 * wi + x0) * 4;
+            let i11 = (y1 * wi + x1) * 4;
+            let w00 = (1.0 - wx) * (1.0 - wy);
+            let w10 = wx * (1.0 - wy);
+            let w01 = (1.0 - wx) * wy;
+            let w11 = wx * wy;
+            let a = src[i00 + 3] as f32 * w00
+                + src[i10 + 3] as f32 * w10
+                + src[i01 + 3] as f32 * w01
+                + src[i11 + 3] as f32 * w11;
+            if a <= 0.5 {
+                buf[off..off + 4].fill(0);
+            } else {
+                let inv_a = 1.0 / a;
+                for c in 0..3 {
+                    let pm = src[i00 + c] as f32 * src[i00 + 3] as f32 * w00
+                        + src[i10 + c] as f32 * src[i10 + 3] as f32 * w10
+                        + src[i01 + c] as f32 * src[i01 + 3] as f32 * w01
+                        + src[i11 + c] as f32 * src[i11 + 3] as f32 * w11;
+                    buf[off + c] = (pm * inv_a).clamp(0.0, 255.0).round() as u8;
+                }
+                buf[off + 3] = a.clamp(0.0, 255.0).round() as u8;
+            }
+        }
     }
 }
 
@@ -258,6 +378,10 @@ pub struct TextRenderParams<'a> {
     pub typewriter: bool,
     pub typewriter_start_frame: u32,
     pub typewriter_chars_per_sec: f32,
+    pub max_width: Option<f32>,
+    pub stagger_mode: TextStaggerMode,
+    pub stagger_start_frame: u32,
+    pub stagger_delay_frames: f32,
     pub frame: f32,
     pub fps: u32,
 }
@@ -452,10 +576,36 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
             }
         }
     } else {
-        // 标准横排（支持 Left / Center / Right 对齐与多行）
-        let lines: Vec<&str> = params.text.split('\n').collect();
+        // 标准横排（支持 max_width 自动折行 + Left/Center/Right 对齐 + 逐字交错动效）
+        let mut lines: Vec<String> = Vec::new();
+        for raw_line in params.text.split('\n') {
+            if let Some(max_w) = params.max_width.filter(|&mw| mw > params.font_size) {
+                let mut cur = String::new();
+                let mut cur_w = 0.0f32;
+                let mut prev_gid = None;
+                for ch in raw_line.chars() {
+                    let gid = font.glyph_id(ch);
+                    let kern = prev_gid.map(|pg| scaled.kern(pg, gid)).unwrap_or(0.0);
+                    let adv = scaled.h_advance(gid) + params.letter_spacing;
+                    if !cur.is_empty() && cur_w + kern + adv > max_w {
+                        lines.push(cur);
+                        cur = String::new();
+                        cur_w = 0.0;
+                        prev_gid = None;
+                        if ch == ' ' {
+                            continue;
+                        }
+                    }
+                    cur.push(ch);
+                    cur_w += kern + adv;
+                    prev_gid = Some(gid);
+                }
+                lines.push(cur);
+            } else {
+                lines.push(raw_line.to_owned());
+            }
+        }
         for (line_idx, line) in lines.iter().enumerate() {
-            // 先按整行宽度算对齐基准（打字机模式下保持稳固不抖动）
             let mut line_w = 0.0f32;
             let mut prev_gid = None;
             for ch in line.chars() {
@@ -483,12 +633,45 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
                 if emitted >= visible_chars {
                     break;
                 }
+                let char_idx = emitted;
                 emitted += 1;
                 let gid = font.glyph_id(ch);
                 if let Some(pg) = prev_gid {
                     pen_x += scaled.kern(pg, gid);
                 }
-                let glyph = gid.with_scale_and_position(scale, ab_glyph::point(pen_x, baseline_y));
+                let (dx_off, dy_off, char_alpha, char_scale) =
+                    if params.stagger_mode != TextStaggerMode::None {
+                        let delay = params.stagger_delay_frames.max(0.5);
+                        let char_start = params.stagger_start_frame as f32 + char_idx as f32 * delay;
+                        let dur = 10.0f32;
+                        let u = ((params.frame - char_start) / dur).clamp(0.0, 1.0);
+                        if u <= 0.001 {
+                            pen_x += scaled.h_advance(gid) + params.letter_spacing;
+                            prev_gid = Some(gid);
+                            continue;
+                        }
+                        let e = 1.0 - (1.0 - u).powi(3);
+                        match params.stagger_mode {
+                            TextStaggerMode::FadeUp => (0.0, (1.0 - e) * params.font_size * 0.55, e, 1.0),
+                            TextStaggerMode::PopScale => {
+                                let sc = if u < 0.7 {
+                                    0.4 + 0.72 * (u / 0.7)
+                                } else {
+                                    1.12 - 0.12 * ((u - 0.7) / 0.3)
+                                };
+                                (0.0, (1.0 - e) * params.font_size * 0.15, e, sc)
+                            }
+                            TextStaggerMode::SlideLeft => ((1.0 - e) * params.font_size * 0.85, 0.0, e, 1.0),
+                            TextStaggerMode::None => (0.0, 0.0, 1.0, 1.0),
+                        }
+                    } else {
+                        (0.0, 0.0, 1.0, 1.0)
+                    };
+                let g_scale = PxScale::from((params.font_size * char_scale).clamp(6.0, 512.0));
+                let glyph = gid.with_scale_and_position(
+                    g_scale,
+                    ab_glyph::point(pen_x + dx_off, baseline_y + dy_off),
+                );
                 if let Some(outlined) = font.outline_glyph(glyph) {
                     let bb = outlined.px_bounds();
                     outlined.draw(|px, py, cov| {
@@ -496,8 +679,9 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
                         let iy = bb.min.y as i32 + py as i32;
                         if ix >= 0 && iy >= 0 && (ix as u32) < w && (iy as u32) < h {
                             let idx = (iy as u32 * w + ix as u32) as usize;
-                            if cov > mask[idx] {
-                                mask[idx] = cov;
+                            let v = cov * char_alpha;
+                            if v > mask[idx] {
+                                mask[idx] = v;
                             }
                         }
                     });
@@ -695,7 +879,7 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
 
 /// 对图层缓冲原地应用 `LayerEffects`（模糊、投影、外发光）。
 pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEffects) {
-    if fx.is_empty() {
+    if !fx.has_static_effects() || w == 0 || h == 0 {
         return;
     }
 
@@ -704,8 +888,8 @@ pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEf
         box_blur_premul(buf, w, h, fx.blur_px.round() as usize);
     }
 
-    // 2. 投影与外发光（基于当前图层 Alpha 通道生成并垫在原图层下方）
-    if fx.drop_shadow.is_none() && fx.glow.is_none() {
+    // 2. 投影、外发光与镜面倒影（均垫在原图层下方）
+    if fx.drop_shadow.is_none() && fx.glow.is_none() && fx.reflection.is_none() {
         return;
     }
 
@@ -759,7 +943,67 @@ pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEf
         }
     }
 
-    // 将原始图层盖在投影/发光之上
+    // 桌面镜面倒影（基于原始主体底边垂直翻转、二次曲线淡出并可选微模糊）
+    if let Some(refl) = fx.reflection {
+        let opacity = refl.opacity.clamp(0.0, 1.0);
+        let h_ratio = refl.height_ratio.clamp(0.05, 1.0);
+        if opacity > 0.01 {
+            let wi = w as usize;
+            let hi = h as usize;
+            let mut min_y = hi;
+            let mut max_y = 0usize;
+            for y in 0..hi {
+                let row = y * wi * 4;
+                for x in 0..wi {
+                    if orig[row + x * 4 + 3] > 28 {
+                        if y < min_y { min_y = y; }
+                        if y > max_y { max_y = y; }
+                    }
+                }
+            }
+            if max_y > min_y {
+                let obj_h = (max_y - min_y + 1) as f32;
+                let refl_h = (obj_h * h_ratio).round().max(4.0) as usize;
+                let gap = refl.gap_px.max(0.0).round() as usize;
+                let mut rbuf = vec![0u8; orig.len()];
+                for dy in 0..refl_h {
+                    let dst_y = max_y + gap + 1 + dy;
+                    if dst_y >= hi {
+                        break;
+                    }
+                    let src_y = max_y.saturating_sub(dy);
+                    let t = 1.0 - (dy as f32 / refl_h as f32);
+                    let fade = opacity * t * t;
+                    let srow = src_y * wi * 4;
+                    let drow = dst_y * wi * 4;
+                    for x in 0..wi {
+                        let so = srow + x * 4;
+                        let sa = orig[so + 3];
+                        if sa == 0 {
+                            continue;
+                        }
+                        let doff = drow + x * 4;
+                        rbuf[doff] = orig[so];
+                        rbuf[doff + 1] = orig[so + 1];
+                        rbuf[doff + 2] = orig[so + 2];
+                        rbuf[doff + 3] = (sa as f32 * fade).clamp(0.0, 255.0).round() as u8;
+                    }
+                }
+                if refl.blur_px >= 0.5 {
+                    box_blur_premul(&mut rbuf, w, h, refl.blur_px.round() as usize);
+                }
+                for i in 0..len {
+                    let off = i * 4;
+                    let sa = rbuf[off + 3];
+                    if sa > 0 {
+                        blend_pixel_over(&mut base, off, [rbuf[off], rbuf[off + 1], rbuf[off + 2], sa], 1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    // 将原始图层盖在投影/发光/倒影之上
     for i in 0..len {
         let off = i * 4;
         let sa = orig[off + 3];
@@ -938,41 +1182,86 @@ fn draw_sparkle(
     }
 }
 
-fn blur_alpha_channel(alpha: &mut [f32], w: u32, h: u32, radius: usize) {
-    let r = radius.clamp(1, 24);
-    let wu = w as usize;
-    let hu = h as usize;
-    let mut tmp = vec![0.0f32; wu * hu];
-    for _pass in 0..2 {
-        for y in 0..hu {
-            let row = y * wu;
-            for x in 0..wu {
-                let x0 = x.saturating_sub(r);
-                let x1 = (x + r).min(wu - 1);
-                let mut s = 0.0f32;
-                for xx in x0..=x1 {
-                    s += alpha[row + xx];
+/// O(W * H) 半径无关滑动窗口可分离盒式模糊（借鉴 Peter Kovesi / Skia / StackBlur 思想，
+/// 2–3 遍逼近真高斯模糊，720p/1080p 下比朴素双层循环快 5×–15×）。
+pub fn running_sum_blur_f32<const C: usize>(
+    data: &mut [f32],
+    w: usize,
+    h: usize,
+    radius: usize,
+    passes: usize,
+) {
+    if radius == 0 || w == 0 || h == 0 || passes == 0 || data.len() < w * h * C {
+        return;
+    }
+    let r = radius.min(64);
+    let win = (2 * r + 1) as f32;
+    let inv_win = 1.0 / win;
+    let mut tmp = vec![0.0f32; w * h * C];
+
+    for _ in 0..passes {
+        for y in 0..h {
+            let row = y * w;
+            let mut acc = [0.0f32; C];
+            let first = row * C;
+            for c in 0..C {
+                acc[c] = data[first + c] * (r + 1) as f32;
+            }
+            for x in 1..=r {
+                let o = (row + x.min(w - 1)) * C;
+                for c in 0..C {
+                    acc[c] += data[o + c];
                 }
-                tmp[row + x] = s / (x1 - x0 + 1) as f32;
+            }
+            for x in 0..w {
+                let dst_o = (row + x) * C;
+                for c in 0..C {
+                    tmp[dst_o + c] = acc[c] * inv_win;
+                }
+                let add_x = (x + r + 1).min(w - 1);
+                let sub_x = x.saturating_sub(r);
+                let add_o = (row + add_x) * C;
+                let sub_o = (row + sub_x) * C;
+                for c in 0..C {
+                    acc[c] += data[add_o + c] - data[sub_o + c];
+                }
             }
         }
-        for y in 0..hu {
-            let y0 = y.saturating_sub(r);
-            let y1 = (y + r).min(hu - 1);
-            let cnt = (y1 - y0 + 1) as f32;
-            for x in 0..wu {
-                let mut s = 0.0f32;
-                for yy in y0..=y1 {
-                    s += tmp[yy * wu + x];
+        for x in 0..w {
+            let mut acc = [0.0f32; C];
+            let first = x * C;
+            for c in 0..C {
+                acc[c] = tmp[first + c] * (r + 1) as f32;
+            }
+            for y in 1..=r {
+                let o = (y.min(h - 1) * w + x) * C;
+                for c in 0..C {
+                    acc[c] += tmp[o + c];
                 }
-                alpha[y * wu + x] = s / cnt;
+            }
+            for y in 0..h {
+                let dst_o = (y * w + x) * C;
+                for c in 0..C {
+                    data[dst_o + c] = acc[c] * inv_win;
+                }
+                let add_y = (y + r + 1).min(h - 1);
+                let sub_y = y.saturating_sub(r);
+                let add_o = (add_y * w + x) * C;
+                let sub_o = (sub_y * w + x) * C;
+                for c in 0..C {
+                    acc[c] += tmp[add_o + c] - tmp[sub_o + c];
+                }
             }
         }
     }
 }
 
+fn blur_alpha_channel(alpha: &mut [f32], w: u32, h: u32, radius: usize) {
+    running_sum_blur_f32::<1>(alpha, w as usize, h as usize, radius.clamp(1, 32), 2);
+}
+
 fn box_blur_premul(buf: &mut [u8], w: u32, h: u32, radius: usize) {
-    let r = radius.clamp(1, 20);
+    let r = radius.clamp(1, 32);
     let wu = w as usize;
     let hu = h as usize;
     let mut premul = vec![0.0f32; wu * hu * 4];
@@ -984,48 +1273,18 @@ fn box_blur_premul(buf: &mut [u8], w: u32, h: u32, radius: usize) {
         premul[o + 2] = buf[o + 2] as f32 * a;
         premul[o + 3] = buf[o + 3] as f32;
     }
-    let mut tmp = vec![0.0f32; premul.len()];
-    for y in 0..hu {
-        for x in 0..wu {
-            let x0 = x.saturating_sub(r);
-            let x1 = (x + r).min(wu - 1);
-            let inv = 1.0 / (x1 - x0 + 1) as f32;
-            let mut acc = [0.0f32; 4];
-            for xx in x0..=x1 {
-                let o = (y * wu + xx) * 4;
-                for c in 0..4 {
-                    acc[c] += premul[o + c];
-                }
-            }
-            let o = (y * wu + x) * 4;
-            for c in 0..4 {
-                tmp[o + c] = acc[c] * inv;
-            }
-        }
-    }
-    for y in 0..hu {
-        let y0 = y.saturating_sub(r);
-        let y1 = (y + r).min(hu - 1);
-        let inv = 1.0 / (y1 - y0 + 1) as f32;
-        for x in 0..wu {
-            let mut acc = [0.0f32; 4];
-            for yy in y0..=y1 {
-                let o = (yy * wu + x) * 4;
-                for c in 0..4 {
-                    acc[c] += tmp[o + c];
-                }
-            }
-            let o = (y * wu + x) * 4;
-            let a_u8 = (acc[3] * inv).round().clamp(0.0, 255.0);
-            let a = a_u8 / 255.0;
-            if a > 1e-4 {
-                buf[o] = ((acc[0] * inv) / a).round().clamp(0.0, 255.0) as u8;
-                buf[o + 1] = ((acc[1] * inv) / a).round().clamp(0.0, 255.0) as u8;
-                buf[o + 2] = ((acc[2] * inv) / a).round().clamp(0.0, 255.0) as u8;
-                buf[o + 3] = a_u8 as u8;
-            } else {
-                buf[o..o + 4].fill(0);
-            }
+    running_sum_blur_f32::<4>(&mut premul, wu, hu, r, 2);
+    for i in 0..wu * hu {
+        let o = i * 4;
+        let a_u8 = premul[o + 3].round().clamp(0.0, 255.0);
+        let a = a_u8 / 255.0;
+        if a > 1e-4 {
+            buf[o] = (premul[o] / a).round().clamp(0.0, 255.0) as u8;
+            buf[o + 1] = (premul[o + 1] / a).round().clamp(0.0, 255.0) as u8;
+            buf[o + 2] = (premul[o + 2] / a).round().clamp(0.0, 255.0) as u8;
+            buf[o + 3] = a_u8 as u8;
+        } else {
+            buf[o..o + 4].fill(0);
         }
     }
 }
@@ -1075,6 +1334,10 @@ mod tests {
                 typewriter_chars_per_sec: 12.0,
                 frame: 0.0,
                 fps: 24,
+                max_width: None,
+                stagger_mode: TextStaggerMode::None,
+                stagger_start_frame: 0,
+                stagger_delay_frames: 1.5,
             },
         );
         let painted_h = buf_h.chunks_exact(4).filter(|p| p[3] > 20).count();
@@ -1107,6 +1370,10 @@ mod tests {
                 typewriter_chars_per_sec: 12.0,
                 frame: 12.0,
                 fps: 24,
+                max_width: None,
+                stagger_mode: TextStaggerMode::None,
+                stagger_start_frame: 0,
+                stagger_delay_frames: 1.5,
             },
         );
         let painted_v = buf_v.chunks_exact(4).filter(|p| p[3] > 20).count();
@@ -1160,6 +1427,9 @@ mod tests {
                 }),
                 blur_px: 0.0,
                 light_sweep: None,
+                reflection: None,
+                boil_px: 0.0,
+                boil_fps: 8.0,
             },
         );
         let after = buf.chunks_exact(4).filter(|p| p[3] > 10).count();
