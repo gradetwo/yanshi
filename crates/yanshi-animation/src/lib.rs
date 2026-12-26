@@ -19,7 +19,7 @@ pub mod presets;
 pub mod rig;
 pub mod text_and_fx;
 
-pub use text_and_fx::{DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleKind, TextAlign};
+pub use text_and_fx::{DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleKind, Reflection, TextAlign, TextStaggerMode};
 pub mod timeline;
 
 pub use camera::{Camera2D, CameraSample};
@@ -32,7 +32,7 @@ pub use rig::{
 pub use timeline::{
     decode_base64, encode_base64, AnimationProject, BlendMode, CelFrame, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, Oscillate2D, PostProcess, LoopMode, MorphKeyframe, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind,
-    RevealMask, TimelineMarker, Track, TrackKind, VectorShape,
+    RevealMask, TimelineMarker, Track, TrackKind, TransitionClip, TransitionKind, VectorShape,
 };
 
 #[cfg(test)]
@@ -122,6 +122,8 @@ mod integration_tests {
                     reveal_mask: None,
                     effects: LayerEffects::default(),
                     oscillate: None,
+                    matte_track_id: None,
+                    matte_inverted: false,
                     content: TrackKind::Group,
                 },
                 Track {
@@ -141,6 +143,8 @@ mod integration_tests {
                     reveal_mask: None,
                     effects: LayerEffects::default(),
                     oscillate: None,
+                    matte_track_id: None,
+                    matte_inverted: false,
                     content: TrackKind::StaticShapes {
                         canvas_w: 128,
                         canvas_h: 128,
@@ -157,6 +161,7 @@ mod integration_tests {
             ],
             post_process: PostProcess::default(),
             markers: Vec::new(),
+            transitions: Vec::new(),
         };
 
         let mut engine = AnimationEngine::new(proj);
@@ -211,6 +216,8 @@ mod integration_tests {
                 }),
                 effects: LayerEffects::default(),
                 oscillate: None,
+                    matte_track_id: None,
+                    matte_inverted: false,
                 content: TrackKind::StaticShapes {
                     canvas_w: 160,
                     canvas_h: 90,
@@ -224,6 +231,7 @@ mod integration_tests {
             }],
             post_process: PostProcess::default(),
             markers: Vec::new(),
+            transitions: Vec::new(),
         };
 
         let mut engine = AnimationEngine::new(project);
@@ -287,6 +295,8 @@ mod integration_tests {
                     reveal_mask: None,
                     effects: LayerEffects::default(),
                     oscillate: None,
+                    matte_track_id: None,
+                    matte_inverted: false,
                     content: TrackKind::Gradient {
                         canvas_w: 160,
                         canvas_h: 90,
@@ -321,6 +331,8 @@ mod integration_tests {
                     motion_path: None,
                     reveal_mask: None,
                     effects: LayerEffects::default(),
+                    matte_track_id: None,
+                    matte_inverted: false,
                     oscillate: Some(Oscillate2D {
                         ty_amp: 3.0,
                         ty_hz: 1.0,
@@ -352,6 +364,7 @@ mod integration_tests {
                 },
             ],
             markers: Vec::new(),
+            transitions: Vec::new(),
         };
 
         // Round-trip JSON serialization
@@ -425,6 +438,8 @@ mod integration_tests {
                         ..Default::default()
                     },
                     oscillate: None,
+                    matte_track_id: None,
+                    matte_inverted: false,
                     content: TrackKind::StaticShapes {
                         canvas_w: 160,
                         canvas_h: 90,
@@ -457,6 +472,8 @@ mod integration_tests {
                     reveal_mask: None,
                     effects: LayerEffects::default(),
                     oscillate: None,
+                    matte_track_id: None,
+                    matte_inverted: false,
                     content: TrackKind::StaticShapes {
                         canvas_w: 160,
                         canvas_h: 90,
@@ -472,6 +489,7 @@ mod integration_tests {
                 },
             ],
             markers: Vec::new(),
+            transitions: Vec::new(),
         };
 
         let mut engine = AnimationEngine::new(project);
@@ -479,5 +497,310 @@ mod integration_tests {
         let f10 = engine.render_frame(10);
         assert_ne!(f2, f10, "动态扫光与胶片颗粒必须产生帧间变化");
         assert_eq!(f10, engine.render_frame_at_readonly(10.0), "并行只读路径必须逐字节一致");
+    }
+
+    #[test]
+    fn running_sum_blur_conserves_constant_and_spreads_impulse() {
+        let w = 32usize;
+        let h = 24usize;
+        let mut uniform = vec![0.75f32; w * h];
+        crate::text_and_fx::running_sum_blur_f32::<1>(&mut uniform, w, h, 5, 3);
+        for &v in &uniform {
+            assert!((v - 0.75).abs() < 1e-4, "uniform field drifted: {v}");
+        }
+
+        let mut impulse = vec![0.0f32; w * h];
+        impulse[(h / 2) * w + (w / 2)] = 1.0;
+        crate::text_and_fx::running_sum_blur_f32::<1>(&mut impulse, w, h, 3, 2);
+        let center = impulse[(h / 2) * w + (w / 2)];
+        let neighbor = impulse[(h / 2) * w + (w / 2) + 2];
+        assert!(center > neighbor && neighbor > 0.0, "impulse must spread smoothly");
+    }
+
+    #[test]
+    fn track_matte_reflection_boil_stagger_transition_png_bitmap_and_range_export() {
+        // 1. PNG-compressed BitmapRgba parity with raw RGBA
+        let bw = 8u32;
+        let bh = 8u32;
+        let mut raw_rgba = vec![0u8; (bw * bh * 4) as usize];
+        for px in raw_rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[210, 140, 40, 255]);
+        }
+        let png_bytes = yanshi_render::png::encode_png_fast(bw, bh, &raw_rgba).expect("png");
+        let make_bmp_proj = |b64: String| AnimationProject {
+            title: "bmp".into(),
+            width: 32,
+            height: 32,
+            fps: 24,
+            total_frames: 4,
+            background_rgba: [0, 0, 0, 255],
+            paper_lock: PaperLockMode::None,
+            paper_grain_strength: 0.0,
+            camera: Camera2D::centered(32, 32),
+            post_process: PostProcess::default(),
+            tracks: vec![Track {
+                id: "b".into(),
+                name: "b".into(),
+                parent_id: None,
+                z_index: 1,
+                depth: 0.0,
+                parallax_factor: 1.0,
+                blend_mode: BlendMode::SrcOver,
+                exposure: ExposureMode::OnOnes,
+                transform: AnimTrack::constant(Transform2D::default()),
+                visible: true,
+                in_frame: None,
+                out_frame: None,
+                motion_path: None,
+                reveal_mask: None,
+                effects: LayerEffects::default(),
+                oscillate: None,
+                matte_track_id: None,
+                matte_inverted: false,
+                content: TrackKind::BitmapRgba {
+                    width: bw,
+                    height: bh,
+                    rgba_b64: b64,
+                },
+            }],
+            markers: Vec::new(),
+            transitions: Vec::new(),
+        };
+        let mut e_raw = AnimationEngine::new(make_bmp_proj(encode_base64(&raw_rgba)));
+        let mut e_png = AnimationEngine::new(make_bmp_proj(encode_base64(&png_bytes)));
+        assert_eq!(e_raw.render_frame(0), e_png.render_frame(0), "PNG-compressed BitmapRgba must match raw RGBA");
+
+        // 2. Track Matte + Reflection + Line Boil + Text Stagger + InkWashWipe + Range Export
+        let proj = AnimationProject {
+            title: "phase8".into(),
+            width: 160,
+            height: 96,
+            fps: 24,
+            total_frames: 24,
+            background_rgba: [10, 12, 16, 255],
+            paper_lock: PaperLockMode::None,
+            paper_grain_strength: 0.0,
+            camera: Camera2D::centered(160, 96),
+            post_process: PostProcess::default(),
+            tracks: vec![
+                // Hidden matte circle on left half
+                Track {
+                    id: "matte_shape".into(),
+                    name: "matte".into(),
+                    parent_id: None,
+                    z_index: 1,
+                    depth: 0.0,
+                    parallax_factor: 1.0,
+                    blend_mode: BlendMode::SrcOver,
+                    exposure: ExposureMode::OnOnes,
+                    transform: AnimTrack::constant(Transform2D::default()),
+                    visible: false,
+                    in_frame: None,
+                    out_frame: None,
+                    motion_path: None,
+                    reveal_mask: None,
+                    effects: LayerEffects::default(),
+                    oscillate: None,
+                    matte_track_id: None,
+                    matte_inverted: false,
+                    content: TrackKind::StaticShapes {
+                        canvas_w: 160,
+                        canvas_h: 96,
+                        shapes: vec![VectorShape::Circle {
+                            cx: 40.0,
+                            cy: 30.0,
+                            radius: 18.0,
+                            fill: [255, 255, 255, 255],
+                            stroke: None,
+                            stroke_width: 0.0,
+                        }],
+                    },
+                },
+                // Full-canvas bright red gradient clipped by matte_shape
+                Track {
+                    id: "matted_fill".into(),
+                    name: "matted".into(),
+                    parent_id: None,
+                    z_index: 2,
+                    depth: 0.0,
+                    parallax_factor: 1.0,
+                    blend_mode: BlendMode::SrcOver,
+                    exposure: ExposureMode::OnOnes,
+                    transform: AnimTrack::constant(Transform2D::default()),
+                    visible: true,
+                    in_frame: None,
+                    out_frame: None,
+                    motion_path: None,
+                    reveal_mask: None,
+                    effects: LayerEffects::default(),
+                    oscillate: None,
+                    matte_track_id: Some("matte_shape".into()),
+                    matte_inverted: false,
+                    content: TrackKind::Gradient {
+                        canvas_w: 160,
+                        canvas_h: 96,
+                        gradient_kind: GradientKind::Linear,
+                        angle_deg: 0.0,
+                        center_x: 0.5,
+                        center_y: 0.5,
+                        radius: 0.8,
+                        stops: vec![
+                            GradientStop { pos: 0.0, color: [240, 40, 40, 255] },
+                            GradientStop { pos: 1.0, color: [255, 190, 60, 255] },
+                        ],
+                    },
+                },
+                // Hero box with Reflection + Line Boil on right half
+                Track {
+                    id: "box_refl".into(),
+                    name: "box_refl".into(),
+                    parent_id: None,
+                    z_index: 4,
+                    depth: 0.0,
+                    parallax_factor: 1.0,
+                    blend_mode: BlendMode::SrcOver,
+                    exposure: ExposureMode::OnOnes,
+                    transform: AnimTrack::constant(Transform2D::default()),
+                    visible: true,
+                    in_frame: None,
+                    out_frame: None,
+                    motion_path: None,
+                    reveal_mask: None,
+                    effects: LayerEffects {
+                        reflection: Some(Reflection {
+                            gap_px: 2.0,
+                            height_ratio: 0.6,
+                            opacity: 0.5,
+                            blur_px: 1.0,
+                        }),
+                        boil_px: 1.5,
+                        boil_fps: 8.0,
+                        ..Default::default()
+                    },
+                    oscillate: None,
+                    matte_track_id: None,
+                    matte_inverted: false,
+                    content: TrackKind::StaticShapes {
+                        canvas_w: 160,
+                        canvas_h: 96,
+                        shapes: vec![VectorShape::RoundedRect {
+                            x: 100.0,
+                            y: 16.0,
+                            w: 36.0,
+                            h: 28.0,
+                            rx: 4.0,
+                            fill: [80, 180, 240, 255],
+                            stroke: None,
+                            stroke_width: 0.0,
+                        }],
+                    },
+                },
+                // Staggered text with auto-wrap
+                Track {
+                    id: "stagger_txt".into(),
+                    name: "stagger_txt".into(),
+                    parent_id: None,
+                    z_index: 6,
+                    depth: 0.0,
+                    parallax_factor: 1.0,
+                    blend_mode: BlendMode::SrcOver,
+                    exposure: ExposureMode::OnOnes,
+                    transform: AnimTrack::constant(Transform2D::default()),
+                    visible: true,
+                    in_frame: None,
+                    out_frame: None,
+                    motion_path: None,
+                    reveal_mask: None,
+                    effects: LayerEffects::default(),
+                    oscillate: None,
+                    matte_track_id: None,
+                    matte_inverted: false,
+                    content: TrackKind::Text {
+                        canvas_w: 160,
+                        canvas_h: 96,
+                        text: "LEICA 光学传奇".into(),
+                        x: 12.0,
+                        y: 66.0,
+                        font_size: 14.0,
+                        font_family: Some("sans".into()),
+                        font_path: None,
+                        color: [245, 245, 248, 255],
+                        stroke_color: None,
+                        stroke_width: 0.0,
+                        align: TextAlign::Left,
+                        vertical: false,
+                        letter_spacing: 0.0,
+                        line_height: 1.2,
+                        typewriter: false,
+                        typewriter_start_frame: 0,
+                        typewriter_chars_per_sec: 12.0,
+                        max_width: Some(80.0),
+                        stagger_mode: TextStaggerMode::FadeUp,
+                        stagger_start_frame: 2,
+                        stagger_delay_frames: 1.5,
+                    },
+                },
+            ],
+            markers: Vec::new(),
+            transitions: vec![TransitionClip {
+                start_frame: 14.0,
+                end_frame: 22.0,
+                kind: TransitionKind::InkWashWipe,
+                color: [4, 5, 8, 255],
+            }],
+        };
+
+        let mut engine = AnimationEngine::new(proj);
+        let f0 = engine.render_frame(0);
+        let f6 = engine.render_frame(6);
+        let f18 = engine.render_frame(18); // midpoint of InkWashWipe transition
+
+        // Inside matte circle (40, 30) should be bright red/orange; outside (5, 5) should stay dark bg
+        let in_off = (30 * 160 + 40) * 4;
+        let out_off = (5 * 160 + 5) * 4;
+        assert!(f0[in_off] > 180, "inside matte must show matted fill, got {:?}", &f0[in_off..in_off + 4]);
+        assert!(f0[out_off] < 30, "outside matte must stay dark bg, got {:?}", &f0[out_off..out_off + 4]);
+
+        // Below box_refl (x=118, y=50) should have blue reflection pixels (> bg blue 16)
+        let refl_off = (50 * 160 + 118) * 4;
+        assert!(f0[refl_off + 2] > 35, "mirror reflection must appear below box, got {:?}", &f0[refl_off..refl_off + 4]);
+
+        // Boil + text stagger should differ between frame 0 and frame 6
+        assert_ne!(f0, f6, "line boil + text stagger must evolve across frames");
+        // Verify staggered text actually paints bright pixels in bottom-left region (y=66..92, x=10..95) at f6
+        let mut stagger_bright = 0usize;
+        for y in 64..94usize {
+            for x in 10..95usize {
+                let o = (y * 160 + x) * 4;
+                if f6[o] > 120 && f6[o + 1] > 120 && f6[o + 2] > 120 {
+                    stagger_bright += 1;
+                }
+            }
+        }
+        assert!(stagger_bright > 15, "staggered text must paint visible pixels, got {stagger_bright}");
+        // InkWashWipe midpoint (f18) must darken the matted red circle
+        assert!(f18[in_off] < f0[in_off], "InkWashWipe transition must cover scene at midpoint");
+        assert_eq!(f6, engine.render_frame_at_readonly(6.0), "readonly parallel path parity");
+
+        // Range export: frames 4..=7 -> exactly 4 PNGs
+        let tmp_dir = std::env::temp_dir().join("yanshi_p8_range_export_test");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let rep = export_animation(
+            &mut engine,
+            &tmp_dir,
+            ExportOptions {
+                format: ExportFormat::PngSequence,
+                start_frame: Some(4),
+                end_frame: Some(7),
+                ..Default::default()
+            },
+        )
+        .expect("range export");
+        assert_eq!(rep.frames_rendered, 4);
+        assert!(!tmp_dir.join("frame_000004.png").exists());
+        assert!(tmp_dir.join("frame_000005.png").exists());
+        assert!(tmp_dir.join("frame_000008.png").exists());
+        assert!(!tmp_dir.join("frame_000009.png").exists());
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

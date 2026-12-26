@@ -17,9 +17,10 @@ use std::sync::{Mutex, OnceLock};
 use yanshi_animation::{
     encode_base64, export_animation, presets, AnimTrack, AnimationEngine, AnimationProject,
     BlendMode, Camera2D, DropShadow, Easing, ExportFormat, ExportOptions, ExposureMode,
-    GradientKind, GradientStop, InkStrokeClip, LayerEffects, LightSweep, LoopMode, MotionPath, OnionSkinConfig,
-    Oscillate2D, OuterGlow, PaperLockMode, ParticleKind, PostProcess, RevealKind, RevealMask,
-    TextAlign, Track, TrackKind, Transform2D,
+    GradientKind, GradientStop, InkStrokeClip, LayerEffects, LightSweep, LoopMode, MotionPath,
+    OnionSkinConfig, Oscillate2D, OuterGlow, PaperLockMode, ParticleKind, PostProcess, Reflection,
+    RevealKind, RevealMask, TextAlign, TextStaggerMode, Track, TrackKind, Transform2D,
+    TransitionClip, TransitionKind,
 };
 
 const MAX_ANIMATION_PROJECTS: usize = 16;
@@ -540,12 +541,105 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
             end_frame: lo.get("end_frame").and_then(Value::as_f64).unwrap_or(48.0) as f32,
             repeat: lo.get("repeat").and_then(Value::as_bool).unwrap_or(true),
         });
+    let reflection = obj
+        .get("reflection")
+        .and_then(|rv| {
+            if rv.as_bool() == Some(true) {
+                Some(Reflection {
+                    gap_px: 4.0,
+                    height_ratio: 0.42,
+                    opacity: 0.34,
+                    blur_px: 3.0,
+                })
+            } else {
+                rv.as_object().map(|ro| Reflection {
+                    gap_px: ro.get("gap_px").and_then(Value::as_f64).unwrap_or(4.0).clamp(-40.0, 120.0) as f32,
+                    height_ratio: ro.get("height_ratio").and_then(Value::as_f64).unwrap_or(0.42).clamp(0.05, 1.0) as f32,
+                    opacity: ro.get("opacity").and_then(Value::as_f64).unwrap_or(0.34).clamp(0.0, 1.0) as f32,
+                    blur_px: ro.get("blur_px").and_then(Value::as_f64).unwrap_or(3.0).clamp(0.0, 20.0) as f32,
+                })
+            }
+        });
+    let boil_px = obj
+        .get("boil_px")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 8.0) as f32;
+    let boil_fps = obj
+        .get("boil_fps")
+        .and_then(Value::as_f64)
+        .unwrap_or(8.0)
+        .clamp(1.0, 30.0) as f32;
     Ok(LayerEffects {
         drop_shadow,
         glow,
         blur_px,
         light_sweep,
+        reflection,
+        boil_px,
+        boil_fps,
     })
+}
+
+fn parse_transitions(val: Option<&Value>) -> Result<Vec<TransitionClip>> {
+    let Some(v) = val else {
+        return Ok(Vec::new());
+    };
+    if v.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = v.as_array() else {
+        return Err(err_detail!(InvalidArgument, "transitions 必须是 JSON 数组"));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(obj) = item.as_object() else {
+            return Err(err_detail!(InvalidArgument, "transitions 每项必须是 JSON 对象"));
+        };
+        let start_frame = obj
+            .get("start_frame")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| err_detail!(InvalidArgument, "transition 缺少 start_frame"))? as f32;
+        let end_frame = obj
+            .get("end_frame")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| err_detail!(InvalidArgument, "transition 缺少 end_frame"))? as f32;
+        let kind_str = obj
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("fade_color")
+            .to_ascii_lowercase();
+        let (kind, default_col) = match kind_str.as_str() {
+            "fade_color" | "fade_black" | "dip_black" => (TransitionKind::FadeColor, [8, 10, 14, 255]),
+            "fade_white" | "dip_white" => (TransitionKind::FadeColor, [246, 244, 238, 255]),
+            "ink_wash_wipe" | "ink_wash" | "ink" => (TransitionKind::InkWashWipe, [14, 15, 18, 255]),
+            "iris_circle" | "iris" => (TransitionKind::IrisCircle, [8, 10, 14, 255]),
+            "wipe_left" => (TransitionKind::WipeLeft, [8, 10, 14, 255]),
+            "wipe_right" => (TransitionKind::WipeRight, [8, 10, 14, 255]),
+            other => {
+                return Err(err_detail!(
+                    InvalidArgument,
+                    format!("未知转场类型 kind={other}（支持: fade_color | fade_black | fade_white | ink_wash_wipe | iris_circle | wipe_left | wipe_right）")
+                ));
+            }
+        };
+        let color = parse_rgba4(obj.get("color"), default_col);
+        out.push(TransitionClip {
+            start_frame,
+            end_frame,
+            kind,
+            color,
+        });
+    }
+    Ok(out)
+}
+
+fn encode_bitmap_png_b64(w: u32, h: u32, rgba: &[u8]) -> String {
+    if let Some(png_bytes) = yanshi_render::png::encode_png_fast(w, h, rgba) {
+        encode_base64(&png_bytes)
+    } else {
+        encode_base64(rgba)
+    }
 }
 
 fn parse_oscillate(val: Option<&Value>) -> Result<Option<Oscillate2D>> {
@@ -621,9 +715,16 @@ fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
     })
 }
 
-/// 边界漫水影棚去底（仅清除与四边连通的背景色，完整保留产品内部高光与白色标志），
-/// 并在半透明边缘做羽化与去白边色溢净化。
-fn remove_studio_background_in_place(rgba: &mut [u8], w: u32, h: u32, threshold: f32, feather: f32) {
+/// 边界漫水影棚去底 v2（仅清除与四边连通的背景色与浅灰地面投影，完整保留产品内部高光与白色标志），
+/// 并在半透明边缘做羽化、去白边色溢净化与可选 Alpha 轻度收缩（`erode_px`）。
+fn remove_studio_background_in_place(
+    rgba: &mut [u8],
+    w: u32,
+    h: u32,
+    threshold: f32,
+    feather: f32,
+    erode_px: u32,
+) {
     let wi = w as usize;
     let hi = h as usize;
     if wi < 2 || hi < 2 || rgba.len() < wi * hi * 4 {
@@ -644,11 +745,27 @@ fn remove_studio_background_in_place(rgba: &mut [u8], w: u32, h: u32, threshold:
         (corners[0][1] + corners[1][1] + corners[2][1] + corners[3][1]) * 0.25,
         (corners[0][2] + corners[1][2] + corners[2][2] + corners[3][2]) * 0.25,
     ];
+    let bg_luma = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2];
+    let bg_chroma = bg[0].max(bg[1]).max(bg[2]) - bg[0].min(bg[1]).min(bg[2]);
+    let is_light_neutral_studio = bg_luma > 215.0 && bg_chroma < 22.0;
+
     let color_dist = |buf: &[u8], o: usize| -> f32 {
-        let dr = buf[o] as f32 - bg[0];
-        let dg = buf[o + 1] as f32 - bg[1];
-        let db = buf[o + 2] as f32 - bg[2];
-        (0.299 * dr * dr + 0.587 * dg * dg + 0.114 * db * db).sqrt()
+        let r = buf[o] as f32;
+        let g = buf[o + 1] as f32;
+        let b = buf[o + 2] as f32;
+        let dr = r - bg[0];
+        let dg = g - bg[1];
+        let db = b - bg[2];
+        let base_d = (0.299 * dr * dr + 0.587 * dg * dg + 0.114 * db * db).sqrt();
+        // 对白底影棚中与边缘连通的低饱和度浅灰投影给予更柔和的距离缩放
+        if is_light_neutral_studio {
+            let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            let chroma = r.max(g).max(b) - r.min(g).min(b);
+            if luma > 188.0 && chroma < 14.0 {
+                return base_d * 0.68;
+            }
+        }
+        base_d
     };
 
     let thresh = threshold.clamp(2.0, 140.0);
@@ -690,7 +807,6 @@ fn remove_studio_background_in_place(rgba: &mut [u8], w: u32, h: u32, threshold:
             let a = ((d - thresh) / feath).clamp(0.0, 1.0);
             let orig_a = rgba[o + 3] as f32 / 255.0;
             let new_a = orig_a * a;
-            // 去背景色溢（防止白底抠图在暗背景上出现白边）
             let denom = a.max(0.32);
             for c in 0..3 {
                 let raw = rgba[o + c] as f32;
@@ -699,8 +815,7 @@ fn remove_studio_background_in_place(rgba: &mut [u8], w: u32, h: u32, threshold:
             }
             rgba[o + 3] = (new_a * 255.0).clamp(0.0, 255.0).round() as u8;
         }
-        // 仅从深度背景像素继续向外扩散，避免穿透细窄浅色物体边缘
-        if d <= thresh + feath * 0.45 {
+        if d <= thresh + feath * 0.48 {
             if x > 0 {
                 try_push(rgba, x - 1, y, &mut visited, &mut queue);
             }
@@ -715,6 +830,73 @@ fn remove_studio_background_in_place(rgba: &mut [u8], w: u32, h: u32, threshold:
             }
         }
     }
+
+    // 可选 1..4px 形态学 Alpha 轻度收缩，消除深色背景上的极细白边残影
+    let erode = erode_px.min(4);
+    if erode > 0 {
+        let mut cur_a: Vec<u8> = rgba.chunks_exact(4).map(|p| p[3]).collect();
+        let mut next_a = cur_a.clone();
+        for _ in 0..erode {
+            for y in 0..hi {
+                let ym = y.saturating_sub(1);
+                let yp = (y + 1).min(hi - 1);
+                for x in 0..wi {
+                    let xm = x.saturating_sub(1);
+                    let xp = (x + 1).min(wi - 1);
+                    let a0 = cur_a[y * wi + x];
+                    let amin = a0
+                        .min(cur_a[y * wi + xm])
+                        .min(cur_a[y * wi + xp])
+                        .min(cur_a[ym * wi + x])
+                        .min(cur_a[yp * wi + x]);
+                    next_a[y * wi + x] = amin;
+                }
+            }
+            std::mem::swap(&mut cur_a, &mut next_a);
+        }
+        for (px, &na) in rgba.chunks_exact_mut(4).zip(cur_a.iter()) {
+            px[3] = na;
+            if na == 0 {
+                px[0] = 0;
+                px[1] = 0;
+                px[2] = 0;
+            }
+        }
+    }
+}
+
+fn decode_image_via_ffmpeg(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>)> {
+    let out = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-i",
+            &path.to_string_lossy(),
+            "-frames:v",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "pipe:1",
+        ])
+        .output()
+        .map_err(|e| {
+            err_detail!(
+                InvalidArgument,
+                format!("调用 ffmpeg 解码扩展图片格式失败: {e}")
+            )
+        })?;
+    if !out.status.success() || out.stdout.is_empty() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(err_detail!(
+            InvalidArgument,
+            format!("ffmpeg 无法解码图片（支持 PNG/JPEG/WebP/AVIF/BMP/TIFF）: {stderr}")
+        ));
+    }
+    yanshi_render::png::decode_png(&out.stdout).ok_or_else(|| {
+        err_detail!(InvalidArgument, "ffmpeg 转码后的 PNG 数据解码失败")
+    })
 }
 
 fn load_image_track_rgba(
@@ -722,8 +904,9 @@ fn load_image_track_rgba(
     raw_path: &str,
     canvas_w: u32,
     canvas_h: u32,
+    crop_rect: Option<[f32; 4]>,
     dst_rect: Option<[f32; 4]>,
-    remove_bg: Option<(f32, f32)>,
+    remove_bg: Option<(f32, f32, u32)>,
 ) -> Result<(u32, u32, Vec<u8>)> {
     let safe_path = guarded_output_path(ctx, raw_path)?;
     let bytes = std::fs::read(&safe_path).map_err(|e| {
@@ -733,30 +916,46 @@ fn load_image_track_rgba(
         )
     })?;
 
-    // 优先尝试 PNG（零开销），否则按 JPEG 解码
-    let (src_w, src_h, mut src_rgba) = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+    // 优先尝试原生 PNG / JPEG（零进程开销），其余格式（WebP/AVIF/BMP/TIFF 等）自动走 ffmpeg 解码
+    let (mut src_w, mut src_h, mut src_rgba) = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         yanshi_render::png::decode_png(&bytes).ok_or_else(|| {
             err_detail!(InvalidArgument, "PNG 图像解码失败，请确认文件完整有效")
         })?
-    } else {
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         let dyn_img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
-            .map_err(|e| {
-                err_detail!(
-                    InvalidArgument,
-                    format!("图像解码失败（目前支持 PNG / JPEG）: {e}")
-                )
-            })?;
+            .map_err(|e| err_detail!(InvalidArgument, format!("JPEG 图像解码失败: {e}")))?;
         let rgba_img = dyn_img.to_rgba8();
         let (iw, ih) = rgba_img.dimensions();
         (iw, ih, rgba_img.into_raw())
+    } else {
+        decode_image_via_ffmpeg(&safe_path)?
     };
 
     if src_w == 0 || src_h == 0 {
         return Err(err_detail!(InvalidArgument, "导入图片尺寸无效"));
     }
 
-    if let Some((thresh, feather)) = remove_bg {
-        remove_studio_background_in_place(&mut src_rgba, src_w, src_h, thresh, feather);
+    if let Some((thresh, feather, erode_px)) = remove_bg {
+        remove_studio_background_in_place(&mut src_rgba, src_w, src_h, thresh, feather, erode_px);
+    }
+
+    // 可选源图裁切（支持 0..1 归一化或源像素坐标 [x, y, w, h]，适合微距特写）
+    if let Some([cx, cy, cw, ch]) = crop_rect {
+        let norm = cx >= 0.0 && cy >= 0.0 && cw > 0.0 && ch > 0.0 && cx <= 1.0 && cy <= 1.0 && cw <= 1.0 && ch <= 1.0;
+        let sx0 = if norm { (cx * src_w as f32).round() as u32 } else { cx.max(0.0).round() as u32 }.min(src_w.saturating_sub(1));
+        let sy0 = if norm { (cy * src_h as f32).round() as u32 } else { cy.max(0.0).round() as u32 }.min(src_h.saturating_sub(1));
+        let sw = if norm { (cw * src_w as f32).round() as u32 } else { cw.max(1.0).round() as u32 }.max(1).min(src_w - sx0);
+        let sh = if norm { (ch * src_h as f32).round() as u32 } else { ch.max(1.0).round() as u32 }.max(1).min(src_h - sy0);
+        let mut cropped = vec![0u8; (sw as usize) * (sh as usize) * 4];
+        for row in 0..sh as usize {
+            let src_off = ((sy0 as usize + row) * (src_w as usize) + sx0 as usize) * 4;
+            let dst_off = row * (sw as usize) * 4;
+            cropped[dst_off..dst_off + (sw as usize) * 4]
+                .copy_from_slice(&src_rgba[src_off..src_off + (sw as usize) * 4]);
+        }
+        src_w = sw;
+        src_h = sh;
+        src_rgba = cropped;
     }
 
     let [rx, ry, rw, rh] = dst_rect.unwrap_or_else(|| {
@@ -956,12 +1155,16 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
             tracks: Vec::new(),
             markers: Vec::new(),
             post_process: PostProcess::default(),
+            transitions: Vec::new(),
         }
     };
 
     let mut project = project;
     if args.get("post_process").is_some() {
         project.post_process = parse_post_process(args.get("post_process"))?;
+    }
+    if args.get("transitions").is_some() {
+        project.transitions = parse_transitions(args.get("transitions"))?;
     }
     if args
         .get("import_doc_layers")
@@ -1040,10 +1243,12 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                     reveal_mask: None,
                     effects: LayerEffects::default(),
                     oscillate: None,
+                    matte_track_id: None,
+                    matte_inverted: false,
                     content: TrackKind::BitmapRgba {
                         width: rw,
                         height: rh,
-                        rgba_b64: encode_base64(&rgba),
+                        rgba_b64: encode_bitmap_png_b64(rw, rh, &rgba),
                     },
                 });
             }
@@ -1145,21 +1350,25 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         .filter(|s| !s.trim().is_empty());
 
     let content = if let Some(img_path) = image_path {
-        let dst_rect = args.get("dst_rect").and_then(Value::as_array).and_then(|arr| {
-            if arr.len() >= 4 {
-                Some([
-                    arr[0].as_f64()? as f32,
-                    arr[1].as_f64()? as f32,
-                    arr[2].as_f64()? as f32,
-                    arr[3].as_f64()? as f32,
-                ])
-            } else {
-                None
-            }
-        });
+        let parse_rect4 = |key: &str| -> Option<[f32; 4]> {
+            args.get(key).and_then(Value::as_array).and_then(|arr| {
+                if arr.len() >= 4 {
+                    Some([
+                        arr[0].as_f64()? as f32,
+                        arr[1].as_f64()? as f32,
+                        arr[2].as_f64()? as f32,
+                        arr[3].as_f64()? as f32,
+                    ])
+                } else {
+                    None
+                }
+            })
+        };
+        let crop_rect = parse_rect4("crop_rect");
+        let dst_rect = parse_rect4("dst_rect");
         let remove_bg = args.get("remove_bg").and_then(|v| {
             if v.as_bool() == Some(true) {
-                Some((30.0f32, 26.0f32))
+                Some((30.0f32, 26.0f32, 1u32))
             } else if let Some(obj) = v.as_object() {
                 if obj.get("enabled").and_then(Value::as_bool) == Some(false) {
                     None
@@ -1167,6 +1376,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     Some((
                         obj.get("threshold").and_then(Value::as_f64).unwrap_or(30.0) as f32,
                         obj.get("feather").and_then(Value::as_f64).unwrap_or(26.0) as f32,
+                        obj.get("erode_px").and_then(Value::as_u64).unwrap_or(1).min(4) as u32,
                     ))
                 }
             } else {
@@ -1176,11 +1386,12 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         let (cw, ch) = store_get_project(&doc_key)
             .map(|p| (p.width, p.height))
             .unwrap_or((640, 360));
-        let (rw, rh, rgba) = load_image_track_rgba(ctx, img_path, cw, ch, dst_rect, remove_bg)?;
+        let (rw, rh, rgba) =
+            load_image_track_rgba(ctx, img_path, cw, ch, crop_rect, dst_rect, remove_bg)?;
         TrackKind::BitmapRgba {
             width: rw,
             height: rh,
-            rgba_b64: encode_base64(&rgba),
+            rgba_b64: encode_bitmap_png_b64(rw, rh, &rgba),
         }
     } else if from_layer_id.is_some() || from_canvas {
         let target_doc_id = if ctx.doc_id.is_empty() {
@@ -1199,7 +1410,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         TrackKind::BitmapRgba {
             width: rw,
             height: rh,
-            rgba_b64: encode_base64(&rgba),
+            rgba_b64: encode_bitmap_png_b64(rw, rh, &rgba),
         }
     } else {
         let kind = args.get("kind").and_then(Value::as_str).unwrap_or("group");
@@ -1332,6 +1543,28 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 let typewriter = args.get("typewriter").and_then(Value::as_bool).unwrap_or(false);
                 let typewriter_start_frame = args.get("typewriter_start_frame").and_then(Value::as_u64).unwrap_or(0) as u32;
                 let typewriter_chars_per_sec = args.get("typewriter_chars_per_sec").and_then(Value::as_f64).unwrap_or(12.0) as f32;
+                let max_width = args.get("max_width").and_then(Value::as_f64).map(|v| v.max(24.0) as f32);
+                let stagger_mode = match args
+                    .get("stagger_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "fade_up" | "fadeup" => TextStaggerMode::FadeUp,
+                    "pop_scale" | "pop" => TextStaggerMode::PopScale,
+                    "slide_left" | "slide" => TextStaggerMode::SlideLeft,
+                    _ => TextStaggerMode::None,
+                };
+                let stagger_start_frame = args
+                    .get("stagger_start_frame")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u32;
+                let stagger_delay_frames = args
+                    .get("stagger_delay_frames")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.5)
+                    .clamp(0.1, 30.0) as f32;
                 TrackKind::Text {
                     canvas_w: proj_w,
                     canvas_h: proj_h,
@@ -1351,6 +1584,10 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     typewriter,
                     typewriter_start_frame,
                     typewriter_chars_per_sec,
+                    max_width,
+                    stagger_mode,
+                    stagger_start_frame,
+                    stagger_delay_frames,
                 }
             }
             "particles" => {
@@ -1481,12 +1718,22 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
     let reveal_mask = parse_reveal_mask(args.get("reveal_mask"))?;
     let effects = parse_layer_effects(args.get("effects"))?;
     let oscillate = parse_oscillate(args.get("oscillate"))?;
+    let matte_track_id = args
+        .get("matte_track_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+    let matte_inverted = args
+        .get("matte_inverted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let preserve_keyframes = args
         .get("preserve_keyframes")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let is_partial_update = args.get("kind").is_none() && from_layer_id.is_none() && !from_canvas;
+    let is_partial_update =
+        args.get("kind").is_none() && from_layer_id.is_none() && !from_canvas && image_path.is_none();
     let inline_keyframes = args.get("keyframes").and_then(Value::as_array).cloned();
 
     store_with_project_mut(&doc_key, |proj| {
@@ -1534,6 +1781,12 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 if args.contains_key("oscillate") {
                     existing.oscillate = oscillate;
                 }
+                if args.contains_key("matte_track_id") {
+                    existing.matte_track_id = matte_track_id;
+                }
+                if args.contains_key("matte_inverted") {
+                    existing.matte_inverted = matte_inverted;
+                }
                 if let Some(tf_val) = args.get("transform") {
                     let base_tf = existing.transform.sample(0.0);
                     existing.transform.set_keyframe(
@@ -1578,6 +1831,8 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             reveal_mask,
             effects,
             oscillate,
+            matte_track_id,
+            matte_inverted,
             content,
         };
         if let Some(kfs) = inline_keyframes {
@@ -2093,6 +2348,8 @@ pub(super) fn write_export_animation_video(
         .and_then(Value::as_f64)
         .unwrap_or(180.0)
         .clamp(0.0, 360.0) as f32;
+    let start_frame = args.get("start_frame").and_then(Value::as_u64).map(|v| v as u32);
+    let end_frame = args.get("end_frame").and_then(Value::as_u64).map(|v| v as u32);
     let mut engine = AnimationEngine::new(proj);
     let report = export_animation(
         &mut engine,
@@ -2108,6 +2365,8 @@ pub(super) fn write_export_animation_video(
             fast_png: true,
             motion_blur_samples,
             shutter_angle_deg,
+            start_frame,
+            end_frame,
         },
     )
     .map_err(|e| err_detail!(PreconditionFailed, format!("导出动画视频失败: {e}")))?;
