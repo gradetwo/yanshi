@@ -1582,7 +1582,7 @@ impl SpectralInkWorld {
                         let dg = new_lin[1] - old_lin[1];
                         let db = new_lin[2] - old_lin[2];
                         let max_abs_diff = dr.abs().max(dg.abs()).max(db.abs());
-                        if max_abs_diff < 1.5e-3 && wet_mass < 1e-6 {
+                        if max_abs_diff < 1.5e-3 {
                             continue;
                         }
 

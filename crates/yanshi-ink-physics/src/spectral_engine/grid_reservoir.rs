@@ -329,7 +329,9 @@ impl GridReservoirState {
                 let long_mul = (1.0 + long_grad.clamp(-1.0, 1.0) * (u - 0.5)).clamp(0.20, 1.85);
                 r.water_mm3[k][j] = r.max_capacity_mm3[k][j] * sat;
                 let conc_cal = (base_conc * side_mul * long_mul).max(0.0);
-                r.pigment_mass[slot][k][j] = r.water_mm3[k][j] * conc_cal;
+                // 干笔焦墨（低含水 sat < 0.50）单位水含墨浓度更高，避免随水量线性塌陷成淡铅笔灰
+                let dry_ink_vol = r.max_capacity_mm3[k][j] * sat.max(0.50);
+                r.pigment_mass[slot][k][j] = dry_ink_vol * conc_cal;
             }
         }
         r

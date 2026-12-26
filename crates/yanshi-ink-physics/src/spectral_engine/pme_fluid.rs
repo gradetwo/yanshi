@@ -1325,7 +1325,7 @@ fn step_one_tile_inplace_with_scratch(
         let fy_hi = (ay1 + 2) * TILE_SIZE;
         s.fx_h[fx_lo..fx_hi].fill(0.0);
         s.fy_h[fy_lo..fy_hi].fill(0.0);
-        let max_v = 0.45 * u.dx_mm / dt.max(1e-5);
+        let max_v = 0.22 * u.dx_mm / dt.max(1e-5);
         // 2. 表层自由浅水动量隐式阻尼更新（无条件稳定，绝不因薄水膜刚性爆炸）
         for ly in ay0..=ay1 {
             let gy = ly + HALO_PAD;
@@ -1379,9 +1379,9 @@ fn step_one_tile_inplace_with_scratch(
                 };
                 let mut flux = u_face * h_up * dt * inv_dx;
                 if flux > 0.0 {
-                    flux = flux.min(0.45 * s.h_surf[hi_l]);
+                    flux = flux.min(0.22 * s.h_surf[hi_l]);
                 } else {
-                    flux = -(-flux).min(0.45 * s.h_surf[hi_r]);
+                    flux = -(-flux).min(0.22 * s.h_surf[hi_r]);
                 }
                 if (lx == 0 && n_w.is_none()) || (lx == TILE_SIZE && n_e.is_none()) {
                     flux = 0.0;
@@ -1406,9 +1406,9 @@ fn step_one_tile_inplace_with_scratch(
                 };
                 let mut flux = v_face * h_up * dt * inv_dx;
                 if flux > 0.0 {
-                    flux = flux.min(0.45 * s.h_surf[hi_u]);
+                    flux = flux.min(0.22 * s.h_surf[hi_u]);
                 } else {
-                    flux = -(-flux).min(0.45 * s.h_surf[hi_d]);
+                    flux = -(-flux).min(0.22 * s.h_surf[hi_d]);
                 }
                 if (ly == 0 && n_n.is_none()) || (ly == TILE_SIZE && n_s.is_none()) {
                     flux = 0.0;
@@ -1750,9 +1750,9 @@ fn step_one_tile_inplace_with_scratch(
                 let dth_dy = minmod(dth_dy_l, dth_dy_r);
                 let mut flux = a * ((pot_l - pot_r) - 0.35 * dxy * dth_dy);
                 if flux > 0.0 {
-                    flux = flux.min(0.45 * s.rhs[hi_l]);
+                    flux = flux.min(0.22 * s.rhs[hi_l]);
                 } else {
-                    flux = -(-flux).min(0.45 * s.rhs[hi_r]);
+                    flux = -(-flux).min(0.22 * s.rhs[hi_r]);
                 }
                 s.fx_th[fx_row + lx] = flux;
             }
@@ -1780,9 +1780,9 @@ fn step_one_tile_inplace_with_scratch(
                 let dth_dx = minmod(dth_dx_u, dth_dx_d);
                 let mut flux = a * ((pot_u - pot_d) - 0.35 * dxy * dth_dx);
                 if flux > 0.0 {
-                    flux = flux.min(0.45 * s.rhs[hi_u]);
+                    flux = flux.min(0.22 * s.rhs[hi_u]);
                 } else {
-                    flux = -(-flux).min(0.45 * s.rhs[hi_d]);
+                    flux = -(-flux).min(0.22 * s.rhs[hi_d]);
                 }
                 s.fy_th[fy_row + lx] = flux;
             }
@@ -2018,10 +2018,10 @@ fn step_one_tile_inplace_with_scratch(
                     // 有效传输水通量：表层水乘以 surf_mobility，孔隙毛细水乘以 pore_pass_alpha
                     let eff_flux = spec.surf_mobility * fh + spec.pore_pass_alpha * (hc * fth);
                     let mut fc = if eff_flux > 0.0 && w_l > 1e-6 {
-                        let frac = (eff_flux / w_l).clamp(0.0, 0.45);
+                        let frac = (eff_flux / w_l).clamp(0.0, 0.22);
                         s.c_mob[hi_l] * frac
                     } else if eff_flux < 0.0 && w_r > 1e-6 {
-                        let frac = (-eff_flux / w_r).clamp(0.0, 0.45);
+                        let frac = (-eff_flux / w_r).clamp(0.0, 0.22);
                         -s.c_mob[hi_r] * frac
                     } else {
                         0.0
@@ -2050,9 +2050,9 @@ fn step_one_tile_inplace_with_scratch(
                         fc += d_coef * (c_l - c_r);
                     }
                     if fc > 0.0 {
-                        fc = fc.min(0.45 * s.c_mob[hi_l]);
+                        fc = fc.min(0.22 * s.c_mob[hi_l]);
                     } else {
-                        fc = -(-fc).min(0.45 * s.c_mob[hi_r]);
+                        fc = -(-fc).min(0.22 * s.c_mob[hi_r]);
                     }
                     if lx == 0 && n_w.is_none() {
                         fc = 0.0;
@@ -2087,10 +2087,10 @@ fn step_one_tile_inplace_with_scratch(
                     let w_d = s.h_surf[hi_d] + hc * s.theta[hi_d];
                     let eff_flux = spec.surf_mobility * fh + spec.pore_pass_alpha * (hc * fth);
                     let mut fc = if eff_flux > 0.0 && w_u > 1e-6 {
-                        let frac = (eff_flux / w_u).clamp(0.0, 0.45);
+                        let frac = (eff_flux / w_u).clamp(0.0, 0.22);
                         s.c_mob[hi_u] * frac
                     } else if eff_flux < 0.0 && w_d > 1e-6 {
-                        let frac = (-eff_flux / w_d).clamp(0.0, 0.45);
+                        let frac = (-eff_flux / w_d).clamp(0.0, 0.22);
                         -s.c_mob[hi_d] * frac
                     } else {
                         0.0
@@ -2118,9 +2118,9 @@ fn step_one_tile_inplace_with_scratch(
                         fc += d_coef * (c_u - c_d);
                     }
                     if fc > 0.0 {
-                        fc = fc.min(0.45 * s.c_mob[hi_u]);
+                        fc = fc.min(0.22 * s.c_mob[hi_u]);
                     } else {
-                        fc = -(-fc).min(0.45 * s.c_mob[hi_d]);
+                        fc = -(-fc).min(0.22 * s.c_mob[hi_d]);
                     }
                     if ly == 0 && n_n.is_none() {
                         fc = 0.0;
