@@ -266,6 +266,7 @@ pub enum GradientKind {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GradientStop {
     pub pos: f32,
+    #[serde(deserialize_with = "crate::keyframe::deserialize_rgba4_flexible")]
     pub color: [u8; 4],
 }
 
@@ -1075,7 +1076,7 @@ pub struct PostProcess {
     #[serde(default = "default_bloom_radius")]
     pub bloom_radius: u32,
     /// 胶片微颗粒强度（0..0.25，默认 0 关闭；同时消除 8-bit 渐变色带）。
-    #[serde(default)]
+    #[serde(default, alias = "film_grain")]
     pub grain_strength: f32,
     /// 径向镜头色散强度（像素，0..4.0，默认 0 关闭）。
     #[serde(default)]

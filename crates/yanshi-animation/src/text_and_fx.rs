@@ -67,6 +67,7 @@ pub enum ParticleKind {
     /// 自定义位图贴图粒子（飞舞钞票、碎石、火星、树叶、烟雾团）。
     CustomSprite,
     /// 斜向高速雨丝（适合暴雨山坡、雨夜街景）。
+    #[serde(alias = "rain_streak", alias = "rain_streaks")]
     Rain,
     /// 多景深轻盈飘雪/灰烬微粒。
     Snow,
@@ -166,10 +167,10 @@ pub struct RimLight {
     #[serde(default)]
     pub angle_deg: f32,
     /// 为 true 时自动追踪当前帧最亮的 `TrackKind::PointLight` 实时更新受光角度。
-    #[serde(default)]
+    #[serde(default, alias = "follow_light", alias = "track_point_light")]
     pub follow_point_light: bool,
     /// 轮廓高光颜色（默认暖烛光 `[255, 224, 156, 255]`）。
-    #[serde(default = "default_rim_color")]
+    #[serde(default = "default_rim_color", deserialize_with = "crate::keyframe::deserialize_rgba4_flexible")]
     pub color: [u8; 4],
     /// 轮廓光内侵宽度（像素，默认 6.0）。
     #[serde(default = "default_rim_width")]
@@ -202,7 +203,7 @@ pub struct CastShadow {
     #[serde(default = "default_cs_blur")]
     pub blur_px: f32,
     /// 阴影颜色（默认深青黑 `[10, 14, 22, 255]`）。
-    #[serde(default = "default_cs_color")]
+    #[serde(default = "default_cs_color", deserialize_with = "crate::keyframe::deserialize_rgba4_flexible")]
     pub color: [u8; 4],
 }
 

@@ -715,6 +715,94 @@ impl AnimationEngine {
             let q_frame_f = q_frame as f32;
             let cam_affine = cam.world_to_screen(w, h, track.parallax_factor);
 
+            // 屏幕空间直绘快路径：PointLight 无额外层特效/变形/遮罩/景深时直接按世界变换后屏幕中心光栅化，
+            // 彻底消除局部画布边缘硬裁切，并跳过一次全图双线性仿射采样！
+            if let TrackKind::PointLight {
+                x,
+                y,
+                radius,
+                color,
+                intensity,
+                intensity_keyframes,
+                flicker_hz,
+                flicker_amp,
+                falloff_power,
+                seed,
+                ..
+            } = &track.content
+            {
+                let blur_r = cam.dof_blur_radius(track.depth);
+                let direct_ok = !track.effects.has_static_effects()
+                    && track.effects.light_sweep.is_none()
+                    && track.effects.boil_px < 0.1
+                    && track.effects.mesh_warp.is_none()
+                    && track.effects.turbulence_amp.abs() < 0.05
+                    && track.effects.perspective.is_none()
+                    && track.effects.motion_blur_shutter < 0.01
+                    && track.effects.rim_light.is_none()
+                    && track.reveal_mask.is_none()
+                    && track.matte_track_id.is_none()
+                    && blur_r < 0.75;
+                if direct_ok {
+                    let final_affine = cam_affine.then_after(world_affine);
+                    let (sx, sy) = final_affine.transform_point(*x, *y);
+                    let scale_avg = ((final_affine.a.hypot(final_affine.c)
+                        + final_affine.b.hypot(final_affine.d))
+                        * 0.5)
+                        .max(0.05);
+                    let sr = (*radius * scale_avg).max(2.0);
+                    prepare_scratch_buf(&mut scratch_buf, &mut scratch_dirty, w, h);
+                    let eff_intensity = intensity_keyframes
+                        .as_ref()
+                        .map(|tr| tr.sample(q_frame_f))
+                        .unwrap_or(*intensity);
+                    rasterize_point_light(
+                        &mut scratch_buf,
+                        w,
+                        h,
+                        &PointLightParams {
+                            x: sx,
+                            y: sy,
+                            radius: sr,
+                            color: *color,
+                            intensity: eff_intensity,
+                            flicker_hz: *flicker_hz,
+                            flicker_amp: *flicker_amp,
+                            falloff_power: *falloff_power,
+                            seed: *seed,
+                        },
+                        q_frame_f,
+                        self.project.fps,
+                    );
+                    let max_r = (sr * (1.06 + flicker_amp.abs() * 0.12)).max(4.0) + 2.0;
+                    let bx0 = (sx - max_r).floor().max(0.0).min(w as f32) as u32;
+                    let by0 = (sy - max_r).floor().max(0.0).min(h as f32) as u32;
+                    let bx1 = (sx + max_r).ceil().max(0.0).min(w as f32) as u32;
+                    let by1 = (sy + max_r).ceil().max(0.0).min(h as f32) as u32;
+                    let bbox = if bx0 < bx1 && by0 < by1 {
+                        Some((bx0, by0, bx1, by1))
+                    } else {
+                        None
+                    };
+                    scratch_dirty = bbox;
+                    if bbox.is_some() {
+                        composite_affine_layer(
+                            &mut out,
+                            w,
+                            h,
+                            &scratch_buf,
+                            w,
+                            h,
+                            bbox,
+                            Affine2D::identity(),
+                            eff_opacity,
+                            track.blend_mode,
+                        );
+                    }
+                    continue;
+                }
+            }
+
             let (src_w, src_h, mut layer_buf, extra_offset, cached_bbox) = match &track.content {
                 TrackKind::Group => continue,
                 TrackKind::StaticShapes {
@@ -4720,6 +4808,7 @@ pub struct ProjectDiagnostics {
     pub performance_grade: &'static str,
     pub cached_tracks: usize,
     pub dynamic_tracks: usize,
+    pub flattened_base_candidates: usize,
     pub heavy_tracks: Vec<String>,
     pub layout_warnings: Vec<String>,
 }
@@ -4734,7 +4823,102 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
 
     let w = project.width as f32;
     let h = project.height as f32;
+    let total = project.total_frames.max(1);
     let mut text_boxes: Vec<(&str, f32, f32, f32, f32, u32, u32)> = Vec::new();
+    let track_ids: BTreeSet<&str> = project.tracks.iter().map(|t| t.id.as_str()).collect();
+    let parent_map: BTreeMap<&str, &str> = project
+        .tracks
+        .iter()
+        .filter_map(|t| t.parent_id.as_deref().map(|p| (t.id.as_str(), p)))
+        .collect();
+
+    // 0. 引用完整性、时间窗合法性与父子环路检查
+    for t in &project.tracks {
+        if let Some(pid) = t.parent_id.as_deref() {
+            if !track_ids.contains(pid) {
+                layout_warnings.push(format!("轨道 `{}` 引用了不存在的父级 parent_id `{pid}`", t.id));
+            } else {
+                let mut cur = Some(pid);
+                let mut steps = 0usize;
+                while let Some(node) = cur {
+                    if node == t.id.as_str() {
+                        layout_warnings.push(format!("轨道 `{}` 存在循环 parent_id 依赖链", t.id));
+                        break;
+                    }
+                    steps += 1;
+                    if steps > 32 {
+                        break;
+                    }
+                    cur = parent_map.get(node).copied();
+                }
+            }
+        }
+        if let Some(mid) = t.matte_track_id.as_deref() {
+            if !track_ids.contains(mid) {
+                layout_warnings.push(format!("轨道 `{}` 引用了不存在的遮罩轨道 matte_track_id `{mid}`", t.id));
+            }
+        }
+        if let (Some(inf), Some(outf)) = (t.in_frame, t.out_frame) {
+            if inf > outf {
+                layout_warnings.push(format!("轨道 `{}` 的 in_frame({inf}) 大于 out_frame({outf})，将永远不可见", t.id));
+            }
+        }
+        if let Some(inf) = t.in_frame {
+            if inf >= total {
+                layout_warnings.push(format!("轨道 `{}` 的 in_frame({inf}) 超出工程总帧数({total})", t.id));
+            }
+        }
+    }
+
+    // 估算可命中静态底层预合并缓存的连续底层静态轨道数量
+    let cam_static = project.paper_lock != PaperLockMode::WorldSpace
+        && project.camera.x.keyframes.len() <= 1
+        && project.camera.y.keyframes.len() <= 1
+        && project.camera.zoom.keyframes.len() <= 1
+        && project.camera.rotation_deg.keyframes.len() <= 1
+        && project.camera.focus_depth.keyframes.len() <= 1
+        && project.camera.dof_strength.keyframes.len() <= 1
+        && project.post_process.shake_amplitude <= 0.01
+        && project.post_process_keyframes.iter().all(|k| k.value.shake_amplitude <= 0.01);
+    let mut flattened_base_candidates = 0usize;
+    if cam_static {
+        let mut order: Vec<usize> = (0..project.tracks.len()).collect();
+        order.sort_by_key(|&i| (project.tracks[i].z_index, i));
+        for idx in order {
+            let t = &project.tracks[idx];
+            if matches!(t.content, TrackKind::Group) {
+                continue;
+            }
+            let is_cached_kind = matches!(
+                t.content,
+                TrackKind::BitmapRgba { .. }
+                    | TrackKind::Gradient { .. }
+                    | TrackKind::StaticShapes { .. }
+                    | TrackKind::Text { typewriter: false, stagger_mode: TextStaggerMode::None, .. }
+            ) && !t.effects.has_trim_path();
+            if is_cached_kind
+                && t.visible
+                && t.transform.keyframes.len() <= 1
+                && t.in_frame.unwrap_or(0) == 0
+                && t.out_frame.map_or(true, |o| o + 1 >= total)
+                && t.reveal_mask.is_none()
+                && t.matte_track_id.is_none()
+                && t.motion_path.is_none()
+                && t.oscillate.is_none()
+                && t.effects.light_sweep.is_none()
+                && t.effects.boil_px < 0.1
+                && t.effects.mesh_warp.is_none()
+                && t.effects.turbulence_amp.abs() < 0.05
+                && t.effects.perspective.is_none()
+                && t.effects.motion_blur_shutter < 0.01
+                && t.effects.rim_light.map_or(true, |r| !r.follow_point_light)
+            {
+                flattened_base_candidates += 1;
+            } else {
+                break;
+            }
+        }
+    }
 
     for t in &project.tracks {
         if !t.visible {
@@ -4884,6 +5068,7 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
         performance_grade,
         cached_tracks,
         dynamic_tracks,
+        flattened_base_candidates,
         heavy_tracks,
         layout_warnings,
     }
