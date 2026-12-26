@@ -71,6 +71,40 @@ pub enum BoneAttachmentShape {
         #[serde(default)]
         stroke_width: f32,
     },
+    /// 挂载到骨骼上的位图切图部件（支持 PNG 文件路径或 Base64，带锚点、缩放与旋转偏移）。
+    Sprite {
+        #[serde(default)]
+        file_path: Option<String>,
+        #[serde(default)]
+        rgba_b64: Option<String>,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
+        #[serde(default)]
+        offset_x: f32,
+        #[serde(default)]
+        offset_y: f32,
+        #[serde(default = "default_one_f32")]
+        scale_x: f32,
+        #[serde(default = "default_one_f32")]
+        scale_y: f32,
+        /// 归一化锚点 X（0..1，默认 0.5）
+        #[serde(default = "default_half_f32")]
+        anchor_x: f32,
+        /// 归一化锚点 Y（0..1，默认 0.5）
+        #[serde(default = "default_half_f32")]
+        anchor_y: f32,
+        #[serde(default)]
+        rot_offset_deg: f32,
+    },
+}
+
+fn default_one_f32() -> f32 {
+    1.0
+}
+fn default_half_f32() -> f32 {
+    0.5
 }
 
 /// 骨骼挂载件。

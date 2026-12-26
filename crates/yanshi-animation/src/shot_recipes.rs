@@ -98,6 +98,11 @@ pub fn recipe_text_as_mask(
             stagger_start_frame: in_f + 2,
             stagger_delay_frames: 1.4,
             path_points: None,
+                        fill_gradient: None,
+                        gradient_angle_deg: 90.0,
+                        outer_stroke_color: None,
+                        outer_stroke_width: 0.0,
+                        skew_x_deg: 0.0,
         },
     );
     mask_track.visible = false;
@@ -178,6 +183,11 @@ pub fn recipe_text_as_mask(
             stagger_start_frame: in_f + 10,
             stagger_delay_frames: 2.5,
             path_points: None,
+                        fill_gradient: None,
+                        gradient_angle_deg: 90.0,
+                        outer_stroke_color: None,
+                        outer_stroke_width: 0.0,
+                        skew_x_deg: 0.0,
         },
     );
 
@@ -257,6 +267,11 @@ pub fn recipe_kinetic_word_tunnel(
             stagger_start_frame: in_f + 4,
             stagger_delay_frames: 0.7,
             path_points: Some(arc_pts),
+                        fill_gradient: None,
+                        gradient_angle_deg: 90.0,
+                        outer_stroke_color: None,
+                        outer_stroke_width: 0.0,
+                        skew_x_deg: 0.0,
         },
     );
     path_txt.effects.glow = Some(OuterGlow {
@@ -295,6 +310,11 @@ pub fn recipe_kinetic_word_tunnel(
             stagger_start_frame: in_f + 2,
             stagger_delay_frames: 3.0,
             path_points: None,
+                        fill_gradient: None,
+                        gradient_angle_deg: 90.0,
+                        outer_stroke_color: None,
+                        outer_stroke_width: 0.0,
+                        skew_x_deg: 0.0,
         },
     );
     hero.effects.light_sweep = Some(LightSweep {
@@ -508,6 +528,11 @@ pub fn recipe_axis_rescale_chart(
             stagger_start_frame: in_f + 1,
             stagger_delay_frames: 0.8,
             path_points: None,
+                        fill_gradient: None,
+                        gradient_angle_deg: 90.0,
+                        outer_stroke_color: None,
+                        outer_stroke_width: 0.0,
+                        skew_x_deg: 0.0,
         },
     ));
 
@@ -541,6 +566,11 @@ pub fn recipe_axis_rescale_chart(
             stagger_start_frame: in_f + 16,
             stagger_delay_frames: 1.2,
             path_points: None,
+                        fill_gradient: None,
+                        gradient_angle_deg: 90.0,
+                        outer_stroke_color: None,
+                        outer_stroke_width: 0.0,
+                        skew_x_deg: 0.0,
         },
     ));
 
@@ -678,6 +708,11 @@ pub fn recipe_bento_grid_zoom(
                 stagger_start_frame: in_f + idx as u32 * 3 + 4,
                 stagger_delay_frames: 0.9,
                 path_points: None,
+                        fill_gradient: None,
+                        gradient_angle_deg: 90.0,
+                        outer_stroke_color: None,
+                        outer_stroke_width: 0.0,
+                        skew_x_deg: 0.0,
             },
         ));
     }
@@ -760,6 +795,7 @@ pub fn build_shot_recipes_showcase_project(width: u32, height: u32, fps: u32) ->
             ..Default::default()
         },
         tracks,
+        post_process_keyframes: Vec::new(),
         markers: vec![
             TimelineMarker { kind: "section".into(), frame: 0, label: "Text As Mask".into() },
             TimelineMarker { kind: "section".into(), frame: 45, label: "Kinetic Type & Path".into() },
@@ -1020,6 +1056,11 @@ pub fn build_painterly_procedural_project(width: u32, height: u32, fps: u32) -> 
             stagger_start_frame: 60,
             stagger_delay_frames: 1.0,
             path_points: None,
+                        fill_gradient: None,
+                        gradient_angle_deg: 90.0,
+                        outer_stroke_color: None,
+                        outer_stroke_width: 0.0,
+                        skew_x_deg: 0.0,
         },
     ));
     tracks.push(base_track(
@@ -1052,6 +1093,11 @@ pub fn build_painterly_procedural_project(width: u32, height: u32, fps: u32) -> 
             stagger_start_frame: 72,
             stagger_delay_frames: 1.8,
             path_points: None,
+                        fill_gradient: None,
+                        gradient_angle_deg: 90.0,
+                        outer_stroke_color: None,
+                        outer_stroke_width: 0.0,
+                        skew_x_deg: 0.0,
         },
     ));
 
@@ -1072,6 +1118,7 @@ pub fn build_painterly_procedural_project(width: u32, height: u32, fps: u32) -> 
             ..Default::default()
         },
         tracks,
+        post_process_keyframes: Vec::new(),
         markers: vec![
             TimelineMarker { kind: "section".into(), frame: 0, label: "Watercolor Peaks".into() },
             TimelineMarker { kind: "section".into(), frame: 26, label: "Ink & Pencil Ridge".into() },

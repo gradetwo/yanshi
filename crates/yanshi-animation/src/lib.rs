@@ -15,10 +15,13 @@ pub mod compositor;
 pub mod export;
 pub mod ink_motion;
 pub mod keyframe;
+pub mod media;
 pub mod presets;
-pub mod shot_recipes;
 pub mod rig;
+pub mod sequencer;
+pub mod shot_recipes;
 pub mod text_and_fx;
+pub mod warp_and_vfx;
 
 pub use text_and_fx::{DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleKind, Reflection, TextAlign, TextStaggerMode};
 pub mod timeline;
@@ -30,7 +33,11 @@ pub use keyframe::{oklch_lerp_rgba, Affine2D, AnimTrack, Easing, Interpolate, Ke
 pub use rig::{
     BoneAttachment, BoneAttachmentShape, BoneDef, Rig2D, SolvedBone, TwoBoneIkConstraint,
 };
+pub use media::{extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles, parse_ass, parse_srt, LoadedRgba, SubtitleCue};
+pub use sequencer::{export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSequence, ShotSequenceReport};
+pub use warp_and_vfx::{apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays, render_custom_sprite_particles, MeshWarp, MeshWarpKeyframe, PerspectiveQuad, VolumetricRaysParams};
 pub use timeline::{
+    PostProcessKeyframe, SlotAsset, SlotCue,
     decode_base64, encode_base64, AnimationProject, BlendMode, CelFrame, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, Oscillate2D, PostProcess, LoopMode, MorphKeyframe, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind,
     RevealMask, TimelineMarker, Track, TrackKind, TransitionClip, TransitionKind, VectorShape,
@@ -161,6 +168,7 @@ mod integration_tests {
                 },
             ],
             post_process: PostProcess::default(),
+            post_process_keyframes: Vec::new(),
             markers: Vec::new(),
             transitions: Vec::new(),
             variables: Default::default(),
@@ -232,6 +240,7 @@ mod integration_tests {
                 },
             }],
             post_process: PostProcess::default(),
+            post_process_keyframes: Vec::new(),
             markers: Vec::new(),
             transitions: Vec::new(),
             variables: Default::default(),
@@ -280,6 +289,7 @@ mod integration_tests {
                 shake_seed: 7,
                 ..Default::default()
             },
+            post_process_keyframes: Vec::new(),
             tracks: vec![
                 Track {
                     id: "bg_grad".to_owned(),
@@ -413,6 +423,7 @@ mod integration_tests {
                 filmic_tone_map: true,
                 ..Default::default()
             },
+            post_process_keyframes: Vec::new(),
             tracks: vec![
                 Track {
                     id: "subject".to_owned(),
@@ -543,6 +554,7 @@ mod integration_tests {
             paper_grain_strength: 0.0,
             camera: Camera2D::centered(32, 32),
             post_process: PostProcess::default(),
+            post_process_keyframes: Vec::new(),
             tracks: vec![Track {
                 id: "b".into(),
                 name: "b".into(),
@@ -566,6 +578,8 @@ mod integration_tests {
                     width: bw,
                     height: bh,
                     rgba_b64: b64,
+                    file_path: None,
+                    source_layer_id: None,
                 },
             }],
             markers: Vec::new(),
@@ -588,6 +602,7 @@ mod integration_tests {
             paper_grain_strength: 0.0,
             camera: Camera2D::centered(160, 96),
             post_process: PostProcess::default(),
+            post_process_keyframes: Vec::new(),
             tracks: vec![
                 // Hidden matte circle on left half
                 Track {
@@ -745,6 +760,11 @@ mod integration_tests {
                         stagger_start_frame: 2,
                         stagger_delay_frames: 1.5,
                         path_points: None,
+                        fill_gradient: None,
+                        gradient_angle_deg: 90.0,
+                        outer_stroke_color: None,
+                        outer_stroke_width: 0.0,
+                        skew_x_deg: 0.0,
                     },
                 },
             ],
@@ -956,6 +976,11 @@ mod integration_tests {
                     stagger_start_frame: 0,
                     stagger_delay_frames: 0.0,
                     path_points: None,
+                        fill_gradient: None,
+                        gradient_angle_deg: 90.0,
+                        outer_stroke_color: None,
+                        outer_stroke_width: 0.0,
+                        skew_x_deg: 0.0,
                 },
             )
         };
@@ -973,6 +998,7 @@ mod integration_tests {
             paper_grain_strength: 0.0,
             camera: Camera2D::centered(160, 100),
             post_process: PostProcess::default(),
+            post_process_keyframes: Vec::new(),
             tracks: vec![t_poly, t_ring, t_blur, t_neg, t_txt1, t_txt2],
             markers: Vec::new(),
             transitions: Vec::new(),

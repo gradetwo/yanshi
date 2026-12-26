@@ -313,6 +313,32 @@ fn default_evolve_steps() -> usize {
 }
 
 /// 轨道内容类型。
+/// 角色部件替换槽位资源（支持矢量图形或位图切图，适合口型/眨眼/手势切换）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "asset_kind", rename_all = "snake_case")]
+pub enum SlotAsset {
+    Shapes {
+        shapes: Vec<VectorShape>,
+    },
+    Bitmap {
+        #[serde(default)]
+        file_path: Option<String>,
+        #[serde(default)]
+        rgba_b64: Option<String>,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
+    },
+}
+
+/// 部件替换时间点（在 `frame` 帧切换至指定 `slot` 名称）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlotCue {
+    pub frame: f32,
+    pub slot: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TrackKind {
@@ -320,10 +346,125 @@ pub enum TrackKind {
     Group,
     /// 位图贴图图层（可直接承接偃师画布/图层渲染结果，支持任意平移、旋转、缩放与元素组继承）。
     BitmapRgba {
+        #[serde(default)]
         width: u32,
+        #[serde(default)]
         height: u32,
-        /// 原始 RGBA8 像素数据的标准 Base64 编码（长度 = width * height * 4）。
+        /// 原始 RGBA8 或 PNG 字节的 Base64 编码（当提供 `file_path` 时可留空）。
+        #[serde(default)]
         rgba_b64: String,
+        /// 可选磁盘图像路径（PNG/JPG/WebP，避免长片 JSON Base64 膨胀）。
+        #[serde(default)]
+        file_path: Option<String>,
+        /// 可选画布联动图层 ID（用于 Live-Link 刷新最新画布像素）。
+        #[serde(default)]
+        source_layer_id: Option<String>,
+    },
+    /// 磁盘位图逐帧序列轨（支持 PNG/JPG 目录扫描或显式路径列表，带 hold 与循环模式）。
+    BitmapSequence {
+        canvas_w: u32,
+        canvas_h: u32,
+        #[serde(default)]
+        frames_dir: Option<String>,
+        #[serde(default)]
+        frame_paths: Vec<String>,
+        #[serde(default = "default_one_u32")]
+        hold: u32,
+        #[serde(default)]
+        loop_mode: LoopMode,
+        #[serde(default)]
+        start_frame_offset: u32,
+    },
+    /// 外部视频片段轨（通过 ffmpeg 按帧率缓存抽帧，支持起止裁剪、倍速与循环）。
+    VideoClip {
+        canvas_w: u32,
+        canvas_h: u32,
+        path: String,
+        #[serde(default)]
+        trim_in_sec: f32,
+        #[serde(default = "default_one_f32")]
+        speed: f32,
+        #[serde(default)]
+        loop_mode: LoopMode,
+        #[serde(default)]
+        source_fps: Option<u32>,
+    },
+    /// 部件替换轨（Slot/Switch：口型 A/I/U/E/O、眨眼、表情与手势按帧瞬切）。
+    SlotSwitch {
+        canvas_w: u32,
+        canvas_h: u32,
+        slots: std::collections::BTreeMap<String, SlotAsset>,
+        cues: Vec<SlotCue>,
+        #[serde(default)]
+        default_slot: Option<String>,
+    },
+    /// 嵌套预合成轨（Precomp：在子时间轴独立渲染完整工程，支持漫画分格裁切与时间偏移/变速）。
+    Precomp {
+        canvas_w: u32,
+        canvas_h: u32,
+        project: Box<AnimationProject>,
+        #[serde(default)]
+        time_offset: f32,
+        #[serde(default = "default_one_f32")]
+        time_scale: f32,
+        #[serde(default)]
+        clip_rect: Option<[f32; 4]>,
+    },
+    /// 体积光柱 / 丁达尔光束轨（适合暗室窗光、天降神光与领域展开氛围）。
+    VolumetricRays {
+        canvas_w: u32,
+        canvas_h: u32,
+        origin_x: f32,
+        origin_y: f32,
+        #[serde(default = "default_rays_angle")]
+        angle_deg: f32,
+        #[serde(default = "default_rays_spread")]
+        spread_deg: f32,
+        #[serde(default = "default_rays_count")]
+        ray_count: u32,
+        #[serde(default = "default_rays_len")]
+        length: f32,
+        #[serde(default = "default_rays_color")]
+        color: [u8; 4],
+        #[serde(default = "default_one_f32")]
+        intensity: f32,
+        #[serde(default = "default_rays_shimmer")]
+        shimmer_hz: f32,
+        #[serde(default = "default_rays_dust")]
+        dust_strength: f32,
+        #[serde(default = "default_particle_seed")]
+        seed: u64,
+    },
+    /// 原生 SRT / ASS 双语字幕轨。
+    Subtitle {
+        canvas_w: u32,
+        canvas_h: u32,
+        #[serde(default)]
+        srt_path: Option<String>,
+        #[serde(default)]
+        srt_content: Option<String>,
+        #[serde(default = "default_sub_font_size")]
+        font_size: f32,
+        #[serde(default = "default_sub_sec_size")]
+        secondary_font_size: f32,
+        #[serde(default)]
+        font_family: Option<String>,
+        #[serde(default)]
+        font_path: Option<String>,
+        #[serde(default = "default_white_rgba")]
+        color: [u8; 4],
+        #[serde(default = "default_sub_sec_rgba")]
+        secondary_color: [u8; 4],
+        #[serde(default = "default_black_rgba_opt")]
+        stroke_color: Option<[u8; 4]>,
+        #[serde(default = "default_sub_stroke_w")]
+        stroke_width: f32,
+        #[serde(default)]
+        bg_box_color: Option<[u8; 4]>,
+        #[serde(default = "default_sub_margin_px")]
+        bottom_margin_px: f32,
+        #[serde(default = "default_sub_line_spacing")]
+        line_spacing: f32,
     },
     /// 静态缓存图层（全片仅光栅化一次，适合远景/中景静态绘景）。
     StaticShapes {
@@ -414,6 +555,19 @@ pub enum TrackKind {
         /// 可选路径文字折线点集（Text on a Path，沿弧长排布并按切线自动旋转字形）。
         #[serde(default)]
         path_points: Option<Vec<[f32; 2]>>,
+        /// 可选文字渐变填充色标（如日漫招式字红金/蓝白渐变）。
+        #[serde(default)]
+        fill_gradient: Option<Vec<GradientStop>>,
+        #[serde(default = "default_text_grad_angle")]
+        gradient_angle_deg: f32,
+        /// 可选第二层外描边颜色（日漫经典“白内描边 + 黑厚外描边”）。
+        #[serde(default)]
+        outer_stroke_color: Option<[u8; 4]>,
+        #[serde(default)]
+        outer_stroke_width: f32,
+        /// 动漫动感斜切角（度，如 -12.0）。
+        #[serde(default)]
+        skew_x_deg: f32,
     },
     /// 确定性程序化粒子轨（水波涟漪/墨雾/花瓣/星芒/散景光斑/气泡）。
     Particles {
@@ -440,6 +594,15 @@ pub enum TrackKind {
         drift_y: f32,
         #[serde(default)]
         region: Option<[f32; 4]>,
+        /// 自定义位图粒子文件路径（配合 `ParticleKind::CustomSprite`）。
+        #[serde(default)]
+        sprite_path: Option<String>,
+        /// 自定义位图粒子 Base64（PNG 或 RGBA）。
+        #[serde(default)]
+        sprite_b64: Option<String>,
+        /// 贴图粒子自转角速度（度/秒）。
+        #[serde(default = "default_spin_dps")]
+        spin_deg_per_sec: f32,
     },
     /// 程序化线性/径向渐变背景与聚光灯层（启动时预烘焙至静态缓存，零拷贝合成）。
     Gradient {
@@ -809,6 +972,21 @@ pub struct PostProcess {
     /// 漫画/赛璐璐色阶量化层数（0=关闭，3..16 开启硬边赛璐璐色块感）。
     #[serde(default)]
     pub posterize_levels: u32,
+    /// 打击闪白/过曝冲击强度（0..1，适合招式命中瞬帧）。
+    #[serde(default)]
+    pub exposure_flash: f32,
+    /// 全屏氛围染色叠加 `[r, g, b, a]`（`a=0` 关闭，适合蓝天→幽绿暗室→血红末日分段调色）。
+    #[serde(default)]
+    pub tint_rgba: [u8; 4],
+}
+
+/// 后处理关键帧（允许震屏、闪白、色调、暗角、泛光等随时间或按镜头变化）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PostProcessKeyframe {
+    pub frame: f32,
+    pub value: PostProcess,
+    #[serde(default)]
+    pub easing: Easing,
 }
 
 fn default_halftone_scale() -> f32 {
@@ -852,6 +1030,8 @@ impl Default for PostProcess {
             halftone_strength: 0.0,
             halftone_scale: default_halftone_scale(),
             posterize_levels: 0,
+            exposure_flash: 0.0,
+            tint_rgba: [0, 0, 0, 0],
         }
     }
 }
@@ -869,6 +1049,68 @@ impl PostProcess {
             || self.filmic_tone_map
             || self.halftone_strength > 0.001
             || self.posterize_levels >= 2
+            || self.exposure_flash > 0.002
+            || self.tint_rgba[3] > 0
+    }
+
+    /// 在指定帧 `frame` 采样后处理状态（若 `keyframes` 为空则直接返回静态 `self`）。
+    #[must_use]
+    pub fn sample_at(&self, keyframes: &[PostProcessKeyframe], frame: f32) -> PostProcess {
+        if keyframes.is_empty() {
+            return *self;
+        }
+        let mut sorted: Vec<&PostProcessKeyframe> = keyframes.iter().collect();
+        sorted.sort_by(|a, b| a.frame.total_cmp(&b.frame));
+        if frame <= sorted[0].frame {
+            return sorted[0].value;
+        }
+        let last = sorted[sorted.len() - 1];
+        if frame >= last.frame {
+            return last.value;
+        }
+        for pair in sorted.windows(2) {
+            let a = pair[0];
+            let b = pair[1];
+            if frame >= a.frame && frame <= b.frame {
+                let span = (b.frame - a.frame).max(1e-5);
+                let t = b.easing.eval(((frame - a.frame) / span).clamp(0.0, 1.0));
+                let lerp = |x: f32, y: f32| x + (y - x) * t;
+                let lerp_u8 = |x: u8, y: u8| {
+                    (f32::from(x) + (f32::from(y) - f32::from(x)) * t)
+                        .round()
+                        .clamp(0.0, 255.0) as u8
+                };
+                let va = a.value;
+                let vb = b.value;
+                return PostProcess {
+                    vignette_strength: lerp(va.vignette_strength, vb.vignette_strength),
+                    vignette_softness: lerp(va.vignette_softness, vb.vignette_softness),
+                    contrast: lerp(va.contrast, vb.contrast),
+                    saturation: lerp(va.saturation, vb.saturation),
+                    warmth: lerp(va.warmth, vb.warmth),
+                    shake_amplitude: lerp(va.shake_amplitude, vb.shake_amplitude),
+                    shake_frequency: lerp(va.shake_frequency, vb.shake_frequency),
+                    shake_seed: if t < 0.5 { va.shake_seed } else { vb.shake_seed },
+                    bloom_strength: lerp(va.bloom_strength, vb.bloom_strength),
+                    bloom_threshold: lerp(va.bloom_threshold, vb.bloom_threshold),
+                    bloom_radius: lerp(va.bloom_radius as f32, vb.bloom_radius as f32).round() as u32,
+                    grain_strength: lerp(va.grain_strength, vb.grain_strength),
+                    chromatic_aberration: lerp(va.chromatic_aberration, vb.chromatic_aberration),
+                    filmic_tone_map: if t < 0.5 { va.filmic_tone_map } else { vb.filmic_tone_map },
+                    halftone_strength: lerp(va.halftone_strength, vb.halftone_strength),
+                    halftone_scale: lerp(va.halftone_scale, vb.halftone_scale),
+                    posterize_levels: if t < 0.5 { va.posterize_levels } else { vb.posterize_levels },
+                    exposure_flash: lerp(va.exposure_flash, vb.exposure_flash),
+                    tint_rgba: [
+                        lerp_u8(va.tint_rgba[0], vb.tint_rgba[0]),
+                        lerp_u8(va.tint_rgba[1], vb.tint_rgba[1]),
+                        lerp_u8(va.tint_rgba[2], vb.tint_rgba[2]),
+                        lerp_u8(va.tint_rgba[3], vb.tint_rgba[3]),
+                    ],
+                };
+            }
+        }
+        *self
     }
 }
 
@@ -897,6 +1139,9 @@ pub struct AnimationProject {
     pub markers: Vec<TimelineMarker>,
     #[serde(default)]
     pub post_process: PostProcess,
+    /// 可选后处理关键帧轨道（按时间动态驱动震屏、闪白、色调、泛光与暗角）。
+    #[serde(default)]
+    pub post_process_keyframes: Vec<PostProcessKeyframe>,
     /// 多镜头转场片段（叠化/水墨晕染转场/圆形虹膜/方向擦除），按帧范围自动合成。
     #[serde(default)]
     pub transitions: Vec<TransitionClip>,
@@ -1136,6 +1381,26 @@ impl AnimationProject {
         }
     }
 }
+
+
+fn default_one_u32() -> u32 { 1 }
+fn default_rays_angle() -> f32 { 75.0 }
+fn default_rays_spread() -> f32 { 50.0 }
+fn default_rays_count() -> u32 { 9 }
+fn default_rays_len() -> f32 { 650.0 }
+fn default_rays_color() -> [u8; 4] { [255, 242, 205, 220] }
+fn default_rays_shimmer() -> f32 { 0.45 }
+fn default_rays_dust() -> f32 { 0.6 }
+fn default_sub_font_size() -> f32 { 34.0 }
+fn default_sub_sec_size() -> f32 { 24.0 }
+fn default_white_rgba() -> [u8; 4] { [255, 255, 255, 255] }
+fn default_sub_sec_rgba() -> [u8; 4] { [235, 238, 245, 255] }
+fn default_black_rgba_opt() -> Option<[u8; 4]> { Some([10, 12, 16, 255]) }
+fn default_sub_stroke_w() -> f32 { 3.5 }
+fn default_sub_margin_px() -> f32 { 26.0 }
+fn default_sub_line_spacing() -> f32 { 6.0 }
+fn default_text_grad_angle() -> f32 { 90.0 }
+fn default_spin_dps() -> f32 { 140.0 }
 
 #[cfg(test)]
 mod tests {

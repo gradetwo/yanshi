@@ -8,6 +8,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use serde::{Deserialize, Serialize};
 
+use crate::keyframe::oklch_lerp_rgba;
+use crate::media::SubtitleCue;
+use crate::timeline::GradientStop;
+use crate::warp_and_vfx::{MeshWarp, PerspectiveQuad};
+
 /// 文本对齐方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -59,6 +64,8 @@ pub enum ParticleKind {
     Bubble,
     /// 日漫/蜘蛛侠平行宇宙放射状动感速度线。
     SpeedLines,
+    /// 自定义位图贴图粒子（飞舞钞票、碎石、火星、树叶、烟雾团）。
+    CustomSprite,
 }
 
 /// 图层投影特效。
@@ -147,7 +154,7 @@ fn default_refl_opacity() -> f32 { 0.34 }
 fn default_refl_blur() -> f32 { 3.0 }
 
 /// 轨道级视觉特效组合（在仿射变换之前作用于图层缓冲）。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct LayerEffects {
     #[serde(default)]
     pub drop_shadow: Option<DropShadow>,
@@ -177,7 +184,28 @@ pub struct LayerEffects {
     /// 启用 Remotion 风格感知面积线性缩放（`sx`/`sy` 按视觉面积均匀过渡）。
     #[serde(default)]
     pub perceptual_scale: bool,
+    /// 2.5D 卡片透视投影（支持俯仰/偏航/焦距或显式四角偏移）。
+    #[serde(default)]
+    pub perspective: Option<PerspectiveQuad>,
+    /// 2D 网格自由变形（支持随时间关键帧插值）。
+    #[serde(default)]
+    pub mesh_warp: Option<MeshWarp>,
+    /// 日漫高速动作残影/拖尾层数（0=关闭，推荐 2..5）。
+    #[serde(default)]
+    pub afterimage_count: u32,
+    /// 相邻残影回溯帧间隔（默认 0.65 帧）。
+    #[serde(default = "default_afterimage_step")]
+    pub afterimage_step_frames: f32,
+    /// 残影着色（None=保留原色，Some=如电光青/品红残影）。
+    #[serde(default)]
+    pub afterimage_tint: Option<[u8; 4]>,
+    /// 每层残影不透明度衰减系数（0.2..0.85，默认 0.55）。
+    #[serde(default = "default_afterimage_decay")]
+    pub afterimage_decay: f32,
 }
+
+fn default_afterimage_step() -> f32 { 0.65 }
+fn default_afterimage_decay() -> f32 { 0.55 }
 
 fn default_boil_fps() -> f32 { 8.0 }
 
@@ -192,6 +220,9 @@ impl LayerEffects {
             && self.boil_px < 0.1
             && !self.has_trim_path()
             && self.motion_blur_shutter < 0.01
+            && self.perspective.is_none()
+            && self.mesh_warp.is_none()
+            && self.afterimage_count == 0
     }
 
     #[must_use]
@@ -412,6 +443,11 @@ pub struct TextRenderParams<'a> {
     pub color: [u8; 4],
     pub stroke_color: Option<[u8; 4]>,
     pub stroke_width: f32,
+    pub fill_gradient: Option<&'a [GradientStop]>,
+    pub gradient_angle_deg: f32,
+    pub outer_stroke_color: Option<[u8; 4]>,
+    pub outer_stroke_width: f32,
+    pub skew_x_deg: f32,
     pub align: TextAlign,
     pub vertical: bool,
     pub letter_spacing: f32,
@@ -840,49 +876,263 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
         }
     }
 
-    // 若配置描边，先绘制圆盘膨胀后的外描边，再叠加正文填充
-    if let Some(sc) = params.stroke_color {
-        if sc[3] > 0 && params.stroke_width >= 0.5 {
-            let r = params.stroke_width.ceil().clamp(1.0, 12.0) as i32;
-            let r2 = (params.stroke_width + 0.5) * (params.stroke_width + 0.5);
-            let mut dilated = vec![0.0f32; mask.len()];
-            for y in 0..h as i32 {
-                for x in 0..w as i32 {
-                    let mut m = 0.0f32;
-                    for dy in -r..=r {
-                        let yy = y + dy;
-                        if yy < 0 || yy >= h as i32 {
+    let mut min_x = w;
+    let mut max_x = 0u32;
+    let mut min_y = h;
+    let mut max_y = 0u32;
+    for y in 0..h {
+        let row = (y * w) as usize;
+        for x in 0..w {
+            if mask[row + x as usize] > 0.01 {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if min_x > max_x || min_y > max_y {
+        return;
+    }
+
+    // 动漫动感斜切
+    if params.skew_x_deg.abs() > 0.1 {
+        let tan_s = params.skew_x_deg.clamp(-45.0, 45.0).to_radians().tan();
+        let cy = (min_y + max_y) as f32 * 0.5;
+        let mut sheared = vec![0.0f32; mask.len()];
+        for y in 0..h {
+            let shift = (y as f32 - cy) * tan_s;
+            let row = (y * w) as usize;
+            for x in 0..w {
+                let sx = x as f32 + shift;
+                let x0 = sx.floor() as i32;
+                let fx = sx - x0 as f32;
+                let mut v = 0.0f32;
+                if x0 >= 0 && x0 < w as i32 {
+                    v += mask[row + x0 as usize] * (1.0 - fx);
+                }
+                if x0 + 1 >= 0 && x0 + 1 < w as i32 {
+                    v += mask[row + (x0 + 1) as usize] * fx;
+                }
+                sheared[row + x as usize] = v;
+            }
+        }
+        mask = sheared;
+        // 扩展包围盒容纳斜切偏移
+        let extra = ((max_y - min_y) as f32 * 0.5 * tan_s.abs()).ceil() as u32 + 2;
+        min_x = min_x.saturating_sub(extra);
+        max_x = (max_x + extra).min(w.saturating_sub(1));
+    }
+
+    let dilate_and_paint = |buf: &mut [u8], mask: &[f32], radius_px: f32, sc: [u8; 4]| {
+        if sc[3] == 0 || radius_px < 0.5 {
+            return;
+        }
+        let r = radius_px.ceil().clamp(1.0, 18.0) as i32;
+        let r2 = (radius_px + 0.5) * (radius_px + 0.5);
+        let pad = r as u32 + 1;
+        let y0 = min_y.saturating_sub(pad);
+        let y1 = (max_y + pad).min(h.saturating_sub(1));
+        let x0 = min_x.saturating_sub(pad);
+        let x1 = (max_x + pad).min(w.saturating_sub(1));
+        for y in y0..=y1 {
+            let yi = y as i32;
+            for x in x0..=x1 {
+                let xi = x as i32;
+                let mut m = 0.0f32;
+                for dy in -r..=r {
+                    let yy = yi + dy;
+                    if yy < 0 || yy >= h as i32 {
+                        continue;
+                    }
+                    let row = (yy as u32 * w) as usize;
+                    for dx in -r..=r {
+                        if (dx * dx + dy * dy) as f32 > r2 {
                             continue;
                         }
-                        for dx in -r..=r {
-                            if (dx * dx + dy * dy) as f32 > r2 {
-                                continue;
-                            }
-                            let xx = x + dx;
-                            if xx < 0 || xx >= w as i32 {
-                                continue;
-                            }
-                            let v = mask[(yy as u32 * w + xx as u32) as usize];
-                            if v > m {
-                                m = v;
-                            }
+                        let xx = xi + dx;
+                        if xx < 0 || xx >= w as i32 {
+                            continue;
+                        }
+                        let v = mask[row + xx as usize];
+                        if v > m {
+                            m = v;
                         }
                     }
-                    dilated[(y as u32 * w + x as u32) as usize] = m;
+                }
+                if m > 0.002 {
+                    blend_pixel_over(buf, ((y * w + x) * 4) as usize, sc, m);
                 }
             }
-            for (idx, &cov) in dilated.iter().enumerate() {
-                if cov > 0.002 {
-                    blend_pixel_over(buf, idx * 4, sc, cov);
+        }
+    };
+
+    if let Some(osc) = params.outer_stroke_color {
+        if osc[3] > 0 && params.outer_stroke_width >= 0.5 {
+            let total_r = params.stroke_width.max(0.0) + params.outer_stroke_width;
+            dilate_and_paint(buf, &mask, total_r, osc);
+        }
+    }
+    if let Some(sc) = params.stroke_color {
+        dilate_and_paint(buf, &mask, params.stroke_width, sc);
+    }
+
+    if let Some(stops) = params.fill_gradient.filter(|s| s.len() >= 2) {
+        let mut sorted = stops.to_vec();
+        sorted.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+        let rad = params.gradient_angle_deg.to_radians();
+        let (sin_a, cos_a) = rad.sin_cos();
+        let bw = (max_x - min_x).max(1) as f32;
+        let bh = (max_y - min_y).max(1) as f32;
+        for y in 0..h {
+            let ny = ((y as f32 - min_y as f32) / bh).clamp(0.0, 1.0) - 0.5;
+            let row = (y * w) as usize;
+            for x in 0..w {
+                let cov = mask[row + x as usize];
+                if cov <= 0.002 {
+                    continue;
+                }
+                let nx = ((x as f32 - min_x as f32) / bw).clamp(0.0, 1.0) - 0.5;
+                let t = (nx * cos_a + ny * sin_a + 0.5).clamp(0.0, 1.0);
+                let col = sample_text_gradient(&sorted, t);
+                blend_pixel_over(buf, (row + x as usize) * 4, col, cov);
+            }
+        }
+    } else {
+        for (idx, &cov) in mask.iter().enumerate() {
+            if cov > 0.002 {
+                blend_pixel_over(buf, idx * 4, params.color, cov);
+            }
+        }
+    }
+}
+
+fn sample_text_gradient(sorted: &[GradientStop], t: f32) -> [u8; 4] {
+    if t <= sorted[0].pos {
+        return sorted[0].color;
+    }
+    let last = &sorted[sorted.len() - 1];
+    if t >= last.pos {
+        return last.color;
+    }
+    for pair in sorted.windows(2) {
+        if t >= pair[0].pos && t <= pair[1].pos {
+            let u = ((t - pair[0].pos) / (pair[1].pos - pair[0].pos).max(1e-5)).clamp(0.0, 1.0);
+            return oklch_lerp_rgba(pair[0].color, pair[1].color, u);
+        }
+    }
+    last.color
+}
+
+/// 渲染 SRT/ASS 双语底部字幕（居中排版、主/副行字号与高对比描边 + 可选半透明底条）。
+#[allow(clippy::too_many_arguments)]
+pub fn rasterize_subtitle_rgba(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    cues: &[SubtitleCue],
+    t_sec: f32,
+    font_size: f32,
+    secondary_font_size: f32,
+    font_family: Option<&str>,
+    font_path: Option<&str>,
+    color: [u8; 4],
+    secondary_color: [u8; 4],
+    stroke_color: Option<[u8; 4]>,
+    stroke_width: f32,
+    bg_box_color: Option<[u8; 4]>,
+    bottom_margin_px: f32,
+    line_spacing: f32,
+) {
+    let Some(cue) = cues
+        .iter()
+        .rev()
+        .find(|c| t_sec >= c.start_sec && t_sec <= c.end_sec)
+    else {
+        return;
+    };
+    if cue.lines.is_empty() {
+        return;
+    }
+
+    let primary_sz = font_size.max(12.0);
+    let sec_sz = secondary_font_size.max(10.0);
+    let mut total_h = 0.0f32;
+    for (idx, _) in cue.lines.iter().enumerate() {
+        let sz = if idx == 0 { primary_sz } else { sec_sz };
+        total_h += sz;
+        if idx + 1 < cue.lines.len() {
+            total_h += line_spacing;
+        }
+    }
+
+    let top_y = (h as f32 - bottom_margin_px - total_h).max(8.0);
+
+    if let Some(bg) = bg_box_color {
+        if bg[3] > 0 {
+            let max_chars = cue
+                .lines
+                .iter()
+                .map(|l| l.chars().count())
+                .max()
+                .unwrap_or(1) as f32;
+            let est_w = (max_chars * primary_sz * 0.72 + 48.0).min(w as f32 * 0.92);
+            let bx0 = ((w as f32 - est_w) * 0.5).max(8.0) as u32;
+            let bx1 = ((w as f32 + est_w) * 0.5).min((w - 8) as f32) as u32;
+            let by0 = (top_y - 10.0).max(0.0) as u32;
+            let by1 = (top_y + total_h + 10.0).min(h.saturating_sub(1) as f32) as u32;
+            for yy in by0..=by1 {
+                for xx in bx0..=bx1 {
+                    blend_pixel_over(buf, ((yy * w + xx) * 4) as usize, bg, 1.0);
                 }
             }
         }
     }
 
-    for (idx, &cov) in mask.iter().enumerate() {
-        if cov > 0.002 {
-            blend_pixel_over(buf, idx * 4, params.color, cov);
-        }
+    let mut cur_y = top_y;
+    for (idx, line) in cue.lines.iter().enumerate() {
+        let sz = if idx == 0 { primary_sz } else { sec_sz };
+        let col = if idx == 0 { color } else { secondary_color };
+        rasterize_text_rgba(
+            buf,
+            w,
+            h,
+            &TextRenderParams {
+                text: line,
+                x: w as f32 * 0.5,
+                y: cur_y,
+                font_size: sz,
+                font_family,
+                font_path,
+                color: col,
+                stroke_color,
+                stroke_width: if idx == 0 {
+                    stroke_width
+                } else {
+                    (stroke_width * 0.8).max(1.5)
+                },
+                fill_gradient: None,
+                gradient_angle_deg: 90.0,
+                outer_stroke_color: None,
+                outer_stroke_width: 0.0,
+                skew_x_deg: 0.0,
+                align: TextAlign::Center,
+                vertical: false,
+                letter_spacing: 0.5,
+                line_height: 1.15,
+                typewriter: false,
+                typewriter_start_frame: 0,
+                typewriter_chars_per_sec: 12.0,
+                max_width: Some(w as f32 * 0.9),
+                stagger_mode: TextStaggerMode::None,
+                stagger_start_frame: 0,
+                stagger_delay_frames: 0.0,
+                path_points: None,
+                frame: 0.0,
+                fps: 24,
+            },
+        );
+        cur_y += sz + line_spacing;
     }
 }
 
@@ -1018,6 +1268,7 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
                     false,
                 );
             }
+            ParticleKind::CustomSprite => {}
             ParticleKind::SpeedLines => {
                 let step = (t_sec * 12.0).floor() as u64;
                 let s_idx = (i as u64).wrapping_add(step.wrapping_mul(131));
@@ -1496,6 +1747,11 @@ mod tests {
                 color: [20, 20, 20, 255],
                 stroke_color: Some([255, 255, 255, 220]),
                 stroke_width: 1.5,
+                fill_gradient: None,
+                gradient_angle_deg: 90.0,
+                outer_stroke_color: None,
+                outer_stroke_width: 0.0,
+                skew_x_deg: 0.0,
                 align: TextAlign::Center,
                 vertical: false,
                 letter_spacing: 2.0,
@@ -1533,6 +1789,11 @@ mod tests {
                 color: [18, 18, 22, 255],
                 stroke_color: None,
                 stroke_width: 0.0,
+                fill_gradient: None,
+                gradient_angle_deg: 90.0,
+                outer_stroke_color: None,
+                outer_stroke_width: 0.0,
+                skew_x_deg: 0.0,
                 align: TextAlign::Left,
                 vertical: true,
                 letter_spacing: 4.0,
