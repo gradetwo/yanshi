@@ -319,6 +319,8 @@ const PAGE_TAIL_A: &str = r##"</head>
       <button id="inkWipeBtn" type="button" title="舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）">舔笔刮墨</button>
       <button id="inkDipBtn" type="button" title="重新蘸墨回满 100%">蘸墨</button>
       <button id="inkModeBtn" type="button" aria-pressed="false" title="切换无限墨 / 有限蓄墨模式">无限墨</button>
+      <button id="inkTipDipBtn" type="button" aria-pressed="false" title="笔尖蘸浓、笔腹含淡墨：单笔内自然由浓黑过渡到淡墨">笔尖蘸浓</button>
+      <button id="tiltCalibrateBtn" type="button" title="把当前数位笔自然握姿归零为中锋（双击重置），避免常规握姿误触侧锋">校准握姿</button>
     </span>
     <span id="brushSearchHint" class="hint brush-control"></span>
     <span id="brushFavoriteHint" class="hint brush-control"></span>

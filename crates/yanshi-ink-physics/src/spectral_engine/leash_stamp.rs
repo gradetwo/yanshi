@@ -647,19 +647,40 @@ impl SpectralInkWorld {
             cfg,
             self.physics_tuning.dwell_pinning_and_laid_anisotropy,
         );
+        self.deposit_leash_teardrop_stamps(
+            &stamps,
+            report.effective_cfg.softness,
+            pigment,
+            evolve_steps,
+            fluid_dt_s,
+            evaporation_enabled,
+        );
+        report
+    }
+
+    /// 将已生成（或经双区调墨调制）的 `TeardropStamp` 序列直接沉积到光谱水墨世界。
+    pub fn deposit_leash_teardrop_stamps(
+        &mut self,
+        stamps: &[TeardropStamp],
+        softness: f32,
+        pigment: TileSlotSpec,
+        evolve_steps: usize,
+        fluid_dt_s: f32,
+        evaporation_enabled: bool,
+    ) {
         let curved_slits = self.physics_tuning.curved_feibai_slits;
         if stamps.is_empty() {
-            return report;
+            return;
         }
         let dx = self.canvas.dx_mm();
         let inv_dx = 1.0 / dx;
         // 软毫边缘晕开：softness 越高 SDF 过渡带越宽（花瓣/淡墨/苔点涨墨微晕）
-        let edge_mm = dx * (0.7 + 1.5 * report.effective_cfg.softness);
+        let edge_mm = dx * (0.7 + 1.5 * softness.clamp(0.0, 1.0));
         let fixed_share = self.fixed_deposition_share.clamp(0.0, 0.95);
         let mut max_layer = StrokeMaxLayer::new();
         let mut slot_cache: BTreeMap<TileCoord, usize> = BTreeMap::new();
 
-        for st in &stamps {
+        for st in stamps {
             let pad = st.root_radius_mm.max(st.tip_radius_mm) + 2.0 * dx;
             let min_x = (((st.tip_mm[0].min(st.root_mm[0]) - pad) * inv_dx).floor() as i32)
                 .clamp(0, self.width_px as i32 - 1);
@@ -751,7 +772,6 @@ impl SpectralInkWorld {
         if evolve_steps > 0 {
             self.step_fluid(evolve_steps, fluid_dt_s, evaporation_enabled);
         }
-        report
     }
 
     /// 使用「笔根牵引泪滴足迹」模型沉积单笔，返回足迹印章数。

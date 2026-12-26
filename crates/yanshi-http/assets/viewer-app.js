@@ -2691,7 +2691,8 @@ async function mediumStroke(name, points, options = {}) {
       travelled += Math.hypot(point.x - stamps[i - 1].x, point.y - stamps[i - 1].y);
     }
     const baseInkLoad = inkLoadState.infinite ? 1 : Math.max(0.08, inkLoadState.bellyInk);
-    const load = Math.max(0, baseInkLoad - travelled / (size * 40));
+    const tipDecay = inkLoadState.tipDip ? (0.22 + 0.78 * Math.exp(-travelled / Math.max(24, size * 14))) : 1;
+    const load = Math.max(0, (baseInkLoad - travelled / (size * 40)) * tipDecay);
     if (load <= 0) break;
     const sourceCanvas = mediumBatchSession ? mediumBatchSession.canvas : board;
     const destX = mediumBatchSession
@@ -6859,7 +6860,90 @@ function stepPseudoPressureState(sm, xPx, yPx, tSec) {
 const inkLoadState = {
   bellyInk: 1.0,
   infinite: true,
+  tipDip: false,
 };
+
+// 自然握笔倾角归零校准状态（仅对 pointerType === "pen" 的 tiltX/tiltY 生效）
+const tiltZeroState = {
+  zeroX: 0,
+  zeroY: 0,
+  deadzoneDeg: 6.0,
+  calibrated: false,
+  armed: false,
+  lastRawX: null,
+  lastRawY: null,
+};
+
+function applyCalibratedTilt(rawX, rawY) {
+  tiltZeroState.lastRawX = rawX;
+  tiltZeroState.lastRawY = rawY;
+  if (tiltZeroState.armed) {
+    tiltZeroState.zeroX = rawX;
+    tiltZeroState.zeroY = rawY;
+    tiltZeroState.calibrated = true;
+    tiltZeroState.armed = false;
+    syncInkLoadUi();
+    log("握姿倾角已自动归零（基准 " + Math.round(rawX) + "°, " + Math.round(rawY) + "°）");
+  }
+  if (!tiltZeroState.calibrated) return { tiltX: rawX, tiltY: rawY };
+  const dx = rawX - tiltZeroState.zeroX;
+  const dy = rawY - tiltZeroState.zeroY;
+  const mag = Math.hypot(dx, dy);
+  if (mag <= tiltZeroState.deadzoneDeg) return { tiltX: 0, tiltY: 0 };
+  const scale = (mag - tiltZeroState.deadzoneDeg) / mag;
+  return {
+    tiltX: Math.max(-90, Math.min(90, dx * scale)),
+    tiltY: Math.max(-90, Math.min(90, dy * scale)),
+  };
+}
+
+function calibrateTiltZero() {
+  if (Number.isFinite(tiltZeroState.lastRawX) && Number.isFinite(tiltZeroState.lastRawY)) {
+    tiltZeroState.zeroX = tiltZeroState.lastRawX;
+    tiltZeroState.zeroY = tiltZeroState.lastRawY;
+    tiltZeroState.calibrated = true;
+    tiltZeroState.armed = false;
+    syncInkLoadUi();
+    log("握姿倾角已归零（当前基准 " + Math.round(tiltZeroState.zeroX) + "°, " + Math.round(tiltZeroState.zeroY) + "° ⇒ 视为直立中锋）");
+    return { calibrated: true, zeroX: tiltZeroState.zeroX, zeroY: tiltZeroState.zeroY };
+  }
+  tiltZeroState.armed = true;
+  syncInkLoadUi();
+  log("校准待命：请用数位笔以自然握姿轻触画布一次，将自动记录中锋基准倾角");
+  return { calibrated: false, armed: true };
+}
+
+function resetTiltZero() {
+  tiltZeroState.zeroX = 0;
+  tiltZeroState.zeroY = 0;
+  tiltZeroState.calibrated = false;
+  tiltZeroState.armed = false;
+  syncInkLoadUi();
+  log("已重置数位笔倾角校准");
+  return { calibrated: false, zeroX: 0, zeroY: 0 };
+}
+
+function tipDipPaleCss(baseCss) {
+  if (!baseCss || typeof baseCss !== "string") return "#d6d0c4";
+  const m = baseCss.match(/^#([0-9a-f]{6})$/i);
+  if (!m) return "#d6d0c4";
+  const v = parseInt(m[1], 16);
+  const r = (v >> 16) & 255;
+  const g = (v >> 8) & 255;
+  const b = v & 255;
+  // 与宣纸底色 (#f3efe4) 混合 74% 生成笔腹淡墨尾色
+  const mix = (c, paper) => Math.round(c * 0.26 + paper * 0.74).toString(16).padStart(2, "0");
+  return "#" + mix(r, 243) + mix(g, 239) + mix(b, 228);
+}
+
+function toggleTipDip() {
+  inkLoadState.tipDip = !inkLoadState.tipDip;
+  syncInkLoadUi();
+  log(inkLoadState.tipDip
+    ? "已开启「笔尖蘸浓」：单笔内自动由笔尖浓墨过渡到笔腹淡墨"
+    : "已关闭「笔尖蘸浓」：恢复均匀墨色");
+  return { tipDip: inkLoadState.tipDip };
+}
 
 function inkLoadPhase(s = inkLoadState) {
   if (s.infinite) return "Infinite";
@@ -6893,6 +6977,21 @@ function syncInkLoadUi() {
   if (modeBtn) {
     modeBtn.setAttribute("aria-pressed", inkLoadState.infinite ? "false" : "true");
     modeBtn.textContent = inkLoadState.infinite ? "无限墨" : "有限墨";
+  }
+  const tipDipBtn = $("inkTipDipBtn");
+  if (tipDipBtn) {
+    tipDipBtn.setAttribute("aria-pressed", inkLoadState.tipDip ? "true" : "false");
+  }
+  const tiltBtn = $("tiltCalibrateBtn");
+  if (tiltBtn) {
+    tiltBtn.setAttribute("aria-pressed", tiltZeroState.calibrated ? "true" : "false");
+    if (tiltZeroState.armed) {
+      tiltBtn.textContent = "待落笔校准…";
+    } else if (tiltZeroState.calibrated) {
+      tiltBtn.textContent = "已校准";
+    } else {
+      tiltBtn.textContent = "校准握姿";
+    }
   }
 }
 
@@ -6951,6 +7050,13 @@ function setupInkLoadControls() {
       log(inkLoadState.infinite ? "墨量模式：无限墨（默认）" : "墨量模式：有限蓄墨（当前 " + Math.round(inkLoadState.bellyInk * 100) + "%）");
     });
   }
+  const tipDipBtn = $("inkTipDipBtn");
+  const tiltBtn = $("tiltCalibrateBtn");
+  if (tipDipBtn) tipDipBtn.addEventListener("click", () => { toggleTipDip(); });
+  if (tiltBtn) {
+    tiltBtn.addEventListener("click", () => { calibrateTiltZero(); });
+    tiltBtn.addEventListener("dblclick", () => { resetTiltZero(); });
+  }
   syncInkLoadUi();
 }
 
@@ -6990,8 +7096,9 @@ function localPoint(event) {
     pressure: pressure,
   };
   if (event.pointerType === "pen" && typeof event.tiltX === "number" && typeof event.tiltY === "number") {
-    pt.tiltX = event.tiltX;
-    pt.tiltY = event.tiltY;
+    const calTilt = applyCalibratedTilt(event.tiltX, event.tiltY);
+    pt.tiltX = calTilt.tiltX;
+    pt.tiltY = calTilt.tiltY;
   }
   return pt;
 }
@@ -8772,7 +8879,7 @@ async function commitShape() {
           size: size,
           smooth: smooth,
           dry_brush: inkLoadDryBrushFactor(),
-          color_to: duo ? colorToCss() : undefined,
+          color_to: duo ? colorToCss() : (inkLoadState.tipDip ? tipDipPaleCss($("color") ? $("color").value : "#1a1917") : undefined),
           color: color,
         },
         "落笔（" + brushName + "）",
@@ -9895,7 +10002,10 @@ window.yanshi = {
     },
     wipeInk(minFloor) { return wipeInk(minFloor); },
     dipInk() { return dipInk(); },
-    getInkLoadState() { return { bellyInk: inkLoadState.bellyInk, infinite: inkLoadState.infinite, phase: inkLoadPhase() }; },
+    getInkLoadState() { return { bellyInk: inkLoadState.bellyInk, infinite: inkLoadState.infinite, tipDip: inkLoadState.tipDip, phase: inkLoadPhase() }; },
+    toggleTipDip() { return toggleTipDip(); },
+    calibrateTiltZero() { return calibrateTiltZero(); },
+    resetTiltZero() { return resetTiltZero(); },
     loadBrushes() {
       return refreshBrushOptions();
     },

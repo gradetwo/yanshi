@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::spectral_engine::leash_stamp::{LeashStrokeReport, LeashStrokeSample};
+use crate::spectral_engine::leash_stamp::{LeashStrokeReport, LeashStrokeSample, TeardropStamp};
 
 #[inline(always)]
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -475,5 +475,133 @@ impl InkLoadStateMachine {
         }
         let consumed = (report.initial_load - report.final_load).max(0.0);
         self.apply(InkLoadEvent::Drain { amount: consumed })
+    }
+}
+
+/// 自然握笔倾角归零校准器（消除 Apple Pencil / 数位笔 25°~38° 常规握姿被误判为侧锋的问题）。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct TiltZeroCalibrator {
+    /// 用户自然中锋握姿的基准倾角（度，PointerEvent tiltX / tiltY）。
+    pub zero_tx_deg: f32,
+    pub zero_ty_deg: f32,
+    /// 中锋死区（度）：相对基准倾角在此范围内严格视为直立中锋（`altitude = PI/2`）。
+    pub deadzone_deg: f32,
+    /// 满侧锋跨度（度）：超出死区后经过该角度映射到满卧笔侧锋。
+    pub full_tilt_span_deg: f32,
+}
+
+impl Default for TiltZeroCalibrator {
+    fn default() -> Self {
+        Self {
+            zero_tx_deg: 0.0,
+            zero_ty_deg: 0.0,
+            deadzone_deg: 6.0,
+            full_tilt_span_deg: 36.0,
+        }
+    }
+}
+
+impl TiltZeroCalibrator {
+    /// 以用户当前自然中锋握姿作为归零基准构造校准器。
+    pub const fn from_resting(zero_tx_deg: f32, zero_ty_deg: f32) -> Self {
+        Self {
+            zero_tx_deg,
+            zero_ty_deg,
+            deadzone_deg: 6.0,
+            full_tilt_span_deg: 36.0,
+        }
+    }
+
+    /// 未校准的原始 `tiltX/tiltY`（度）直接映射为 `LeashStrokeSample` 的 `(altitude_rad, azimuth)`。
+    pub fn raw_tilt_to_leash(tx_deg: f32, ty_deg: f32) -> (f32, [f32; 2]) {
+        let mag = (tx_deg * tx_deg + ty_deg * ty_deg).sqrt().clamp(0.0, 85.0);
+        let alt = (std::f32::consts::FRAC_PI_2 - mag.to_radians())
+            .clamp(0.12, std::f32::consts::FRAC_PI_2);
+        let az = if mag > 1.0 {
+            [tx_deg / mag, ty_deg / mag]
+        } else {
+            [0.0, 1.0]
+        };
+        (alt, az)
+    }
+
+    /// 经自然握姿归零 + 死区滤波后的 `(altitude_rad, azimuth)` 映射。
+    /// 自然握姿保持严格中锋（`FRAC_PI_2`），刻意卧笔才平滑切入侧锋（`0.12 rad`）。
+    pub fn map_tilt_to_leash(&self, tx_deg: f32, ty_deg: f32) -> (f32, [f32; 2]) {
+        let dtx = tx_deg - self.zero_tx_deg;
+        let dty = ty_deg - self.zero_ty_deg;
+        let mag = (dtx * dtx + dty * dty).sqrt();
+        if mag <= self.deadzone_deg {
+            return (std::f32::consts::FRAC_PI_2, [0.0, 1.0]);
+        }
+        let eff = ((mag - self.deadzone_deg) / self.full_tilt_span_deg.max(10.0)).clamp(0.0, 1.0);
+        let smooth = eff * eff * (3.0 - 2.0 * eff);
+        let alt = lerp(std::f32::consts::FRAC_PI_2, 0.14, smooth);
+        let az = [dtx / mag, dty / mag];
+        (alt, az)
+    }
+}
+
+/// 根据落笔前的空中带笔速度（`px/s`）与起笔停顿时间（`ms`），自适应计算 `entry_bluntness`：
+/// - 慢落顿笔（`<= 110 px/s`）→ `~0.95`（饱满藏锋圆头）；
+/// - 快速空中带笔入纸（`>= 480 px/s`）→ `~0.05`（凌厉露锋尖入，无起笔圆疙瘩）。
+#[inline]
+pub fn adaptive_entry_bluntness(approach_speed_px_s: f32, landing_dwell_ms: f32) -> f32 {
+    let spd_t = ((approach_speed_px_s - 110.0) / (480.0 - 110.0)).clamp(0.0, 1.0);
+    let spd_s = spd_t * spd_t * (3.0 - 2.0 * spd_t);
+    let base_blunt = lerp(0.95, 0.04, spd_s);
+    let dwell_boost = (landing_dwell_ms.max(0.0) / 140.0).clamp(0.0, 1.0) * 0.35;
+    (base_blunt + dwell_boost * (1.0 - base_blunt)).clamp(0.04, 1.0)
+}
+
+/// 笔尖浓墨 + 笔腹淡墨/清水双区蓄墨模型（一笔分浓淡 / 笔尖蘸焦墨）。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct TipBellyInkState {
+    /// 笔尖浓墨浓度 `0..=1.5`（默认 1.0；蘸焦墨时可设为 `1.25`）。
+    pub tip_concentration: f32,
+    /// 笔腹淡墨/含水基墨浓度 `0..=1.0`（如 `0.18` 表示笔腹淡墨、笔尖浓墨）。
+    pub belly_concentration: f32,
+    /// 笔尖浓墨半衰弧长（mm）：行笔越远，笔尖浓墨消耗越快，自然过渡到笔腹淡墨。
+    pub tip_decay_mm: f32,
+    /// 笔腹额外含水倍率（淡墨笔腹通常含水更丰沛，增强自然晕散过渡）。
+    pub belly_water_boost: f32,
+}
+
+impl TipBellyInkState {
+    /// 均匀饱墨（与原单标量蓄墨一致）。
+    pub const fn uniform(concentration: f32) -> Self {
+        Self {
+            tip_concentration: concentration,
+            belly_concentration: concentration,
+            tip_decay_mm: 40.0,
+            belly_water_boost: 1.0,
+        }
+    }
+
+    /// 笔腹含淡墨/清水、仅笔尖蘸浓墨（一笔浓淡渐变）。
+    pub const fn dip_tip_only(
+        tip_concentration: f32,
+        belly_concentration: f32,
+        tip_decay_mm: f32,
+    ) -> Self {
+        Self {
+            tip_concentration,
+            belly_concentration,
+            tip_decay_mm,
+            belly_water_boost: 1.45,
+        }
+    }
+
+    /// 沿单笔弧长调制 `TeardropStamp` 的颜料沉积量与含水量，实现单笔浓→淡自然过渡。
+    pub fn modulate_stamps(&self, stamps: &mut [TeardropStamp]) {
+        let decay = self.tip_decay_mm.max(4.0);
+        for st in stamps.iter_mut() {
+            let tip_share = libm::expf(-st.arc_mm.max(0.0) / decay);
+            let conc =
+                lerp(self.belly_concentration, self.tip_concentration, tip_share).clamp(0.05, 1.6);
+            st.pigment_mass *= conc;
+            let water_scale = lerp(self.belly_water_boost, 0.85, tip_share).clamp(0.5, 2.2);
+            st.water_mm *= water_scale;
+        }
     }
 }

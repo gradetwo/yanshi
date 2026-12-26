@@ -29,9 +29,10 @@ use grid_reservoir::{pow_one_minus_1p3_lut, pow_one_minus_1p4_lut};
 pub use grid_reservoir::{GridReservoirState, MAX_BRUSH_PIGMENTS};
 pub use ink_idioms::{synthesize_ink_idiom, InkIdiomReport, InkIdiomSpec, InkIdiomStroke};
 pub use input_dynamics::{
-    synthesize_pseudo_pressure_for_leash, InkLoadEvent, InkLoadPhase, InkLoadStateMachine,
-    InkLoadTransition, PseudoPressureMode, PseudoPressureStateMachine, INK_DRY_START_THRESHOLD,
-    INK_EMPTY_THRESHOLD, INK_LOW_THRESHOLD, INK_STOP_DRAW_THRESHOLD, INK_WIPE_DEFAULT_FLOOR,
+    adaptive_entry_bluntness, synthesize_pseudo_pressure_for_leash, InkLoadEvent, InkLoadPhase,
+    InkLoadStateMachine, InkLoadTransition, PseudoPressureMode, PseudoPressureStateMachine,
+    TiltZeroCalibrator, TipBellyInkState, INK_DRY_START_THRESHOLD, INK_EMPTY_THRESHOLD,
+    INK_LOW_THRESHOLD, INK_STOP_DRAW_THRESHOLD, INK_WIPE_DEFAULT_FLOOR,
 };
 pub use km8::{
     km_layer_over_8band, km_layer_over_8band_subpixel, km_layer_over_8band_tuned,
