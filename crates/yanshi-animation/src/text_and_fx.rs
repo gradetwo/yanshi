@@ -217,6 +217,9 @@ pub struct LayerEffects {
     /// 有机湍流动画频率（Hz，默认 1.5）。
     #[serde(default = "default_turb_hz")]
     pub turbulence_hz: f32,
+    /// 图层着色/受击闪白覆色（RGB 为目标色，A 为混合强度 0..255，保留原图层 Alpha）。
+    #[serde(default)]
+    pub tint_color: Option<[u8; 4]>,
 }
 
 fn default_turb_scale() -> f32 { 48.0 }
@@ -267,6 +270,7 @@ impl LayerEffects {
             || self.glow.is_some()
             || self.blur_px >= 0.5
             || self.reflection.is_some()
+            || self.tint_color.is_some_and(|c| c[3] > 0)
     }
 }
 
@@ -288,24 +292,69 @@ pub fn apply_line_boil_in_place(
     let step = (t_sec * boil_fps.clamp(1.0, 24.0)).floor() as u64;
     let wi = w as usize;
     let hi = h as usize;
+    // 先求非透明包围盒，跳过大面积透明区域
+    let mut min_x = wi;
+    let mut min_y = hi;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut found = false;
+    for y in 0..hi {
+        let row = y * wi * 4;
+        for x in 0..wi {
+            if buf[row + x * 4 + 3] > 0 {
+                found = true;
+                if x < min_x { min_x = x; }
+                if x >= max_x { max_x = x + 1; }
+                if y < min_y { min_y = y; }
+                if y >= max_y { max_y = y + 1; }
+            }
+        }
+    }
+    if !found {
+        return;
+    }
+    let pad = amp.ceil() as usize + 2;
+    let bx0 = min_x.saturating_sub(pad);
+    let by0 = min_y.saturating_sub(pad);
+    let bx1 = (max_x + pad).min(wi);
+    let by1 = (max_y + pad).min(hi);
+
     let src = buf.to_vec();
     let phase_x = (hash_u64(step.wrapping_mul(0x9E37_79B9) ^ 0x1234_5678) & 0xFFFF) as f32 * 0.001;
     let phase_y = (hash_u64(step.wrapping_mul(0xBF58_476D) ^ 0x8765_4321) & 0xFFFF) as f32 * 0.001;
 
-    for y in 0..hi {
+    // 预计算 1D 分离三角表
+    let mut sin_x = Vec::with_capacity(bx1 - bx0);
+    let mut cos_x = Vec::with_capacity(bx1 - bx0);
+    for x in bx0..bx1 {
+        let fx = x as f32;
+        sin_x.push((fx * 0.09 + phase_x).sin() * amp);
+        cos_x.push((fx * 0.12 - phase_y).cos() * amp);
+    }
+    let mut cos_y = Vec::with_capacity(by1 - by0);
+    let mut sin_y = Vec::with_capacity(by1 - by0);
+    for y in by0..by1 {
         let fy = y as f32;
+        cos_y.push((fy * 0.11 + phase_y).cos());
+        sin_y.push((fy * 0.08 + phase_x).sin());
+    }
+
+    for (yi, y) in (by0..by1).enumerate() {
+        let fy = y as f32;
+        let cy = cos_y[yi];
+        let sy_t = sin_y[yi];
         let row = y * wi * 4;
-        for x in 0..wi {
+        for (xi, x) in (bx0..bx1).enumerate() {
             let off = row + x * 4;
             if src[off + 3] == 0
-                && src[(y * wi + (x + 2).min(wi - 1)) * 4 + 3] == 0
-                && src[(y * wi + x.saturating_sub(2)) * 4 + 3] == 0
+                && src[(row + (x + 2).min(wi - 1) * 4) + 3] == 0
+                && src[(row + x.saturating_sub(2) * 4) + 3] == 0
             {
                 continue;
             }
             let fx = x as f32;
-            let dx = ((fx * 0.09 + phase_x).sin() * (fy * 0.11 + phase_y).cos()) * amp;
-            let dy = ((fx * 0.12 - phase_y).cos() * (fy * 0.08 + phase_x).sin()) * amp;
+            let dx = sin_x[xi] * cy;
+            let dy = cos_x[xi] * sy_t;
             let sx = (fx + dx).clamp(0.0, (wi - 1) as f32);
             let sy = (fy + dy).clamp(0.0, (hi - 1) as f32);
             let x0 = sx.floor() as usize;
@@ -1377,6 +1426,24 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
 pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEffects) {
     if !fx.has_static_effects() || w == 0 || h == 0 {
         return;
+    }
+
+    // 0. 图层着色 / 动漫受击闪白（纯整数定点混合，保留原 Alpha）
+    if let Some([tr, tg, tb, ta]) = fx.tint_color {
+        if ta > 0 {
+            let ta_u = u32::from(ta);
+            let inv_ta = 255 - ta_u;
+            let tr_m = u32::from(tr) * ta_u;
+            let tg_m = u32::from(tg) * ta_u;
+            let tb_m = u32::from(tb) * ta_u;
+            for px in buf.chunks_exact_mut(4) {
+                if px[3] > 0 {
+                    px[0] = ((u32::from(px[0]) * inv_ta + tr_m + 127) / 255) as u8;
+                    px[1] = ((u32::from(px[1]) * inv_ta + tg_m + 127) / 255) as u8;
+                    px[2] = ((u32::from(px[2]) * inv_ta + tb_m + 127) / 255) as u8;
+                }
+            }
+        }
     }
 
     // 1. 独立高斯近似模糊

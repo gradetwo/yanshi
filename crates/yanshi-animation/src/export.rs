@@ -343,22 +343,40 @@ pub fn export_animation(
                 .unwrap_or(2)
                 .clamp(2, 8);
             let batch_size = (threads * 2).min(16) as u32;
-            let mut start = 0u32;
-            while start < total_frames {
-                let end = (start + batch_size).min(total_frames);
-                let frames = render_batch_parallel(engine, start, end, out_w, out_h, opts, threads);
-                for rgba in frames {
-                    stdin.write_all(&rgba)?;
+            // 双缓冲流水线：独立写线程向 ffmpeg stdin 送帧，同时工作线程池渲染下一批次
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<Vec<u8>>>(2);
+            let write_res: std::io::Result<()> = std::thread::scope(|scope| {
+                let writer = scope.spawn(move || -> std::io::Result<()> {
+                    while let Ok(frames) = rx.recv() {
+                        for rgba in frames {
+                            stdin.write_all(&rgba)?;
+                        }
+                    }
+                    stdin.flush()
+                });
+                let mut start = range_start;
+                while start < range_end_excl {
+                    let end = (start + batch_size).min(range_end_excl);
+                    let frames =
+                        render_batch_parallel(engine, start, end, out_w, out_h, opts, threads);
+                    if tx.send(frames).is_err() {
+                        break;
+                    }
+                    start = end;
                 }
-                start = end;
-            }
+                drop(tx);
+                writer
+                    .join()
+                    .map_err(|_| std::io::Error::other("ffmpeg writer thread panicked"))?
+            });
+            write_res?;
         } else {
             for frame in range_start..range_end_excl {
                 let rgba = render_frame_maybe_scaled(engine, frame, out_w, out_h, opts);
                 stdin.write_all(&rgba)?;
             }
+            stdin.flush()?;
         }
-        stdin.flush()?;
     }
 
     let output = child.wait_with_output()?;

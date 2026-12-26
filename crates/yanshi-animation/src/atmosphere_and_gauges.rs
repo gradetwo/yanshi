@@ -242,6 +242,8 @@ fn draw_rounded_box(
 }
 
 /// 对图层施加平滑有机湍流位移（适合鬼影、烛火热浪、水波与丝网印抖动）。
+///
+/// 优化：使用 X/Y 分离 1D 三角查表 + 源图非透明包围盒裁剪，跳过空白区域并削减 ~900× 三角计算。
 pub fn apply_turbulence_displace(
     src: &[u8],
     w: u32,
@@ -255,36 +257,93 @@ pub fn apply_turbulence_displace(
     if amp.abs() <= 1e-3 || w == 0 || h == 0 {
         return src.to_vec();
     }
+    // 1. 先求非透明像素紧致包围盒
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut found = false;
+    for y in 0..h {
+        let row = (y * w) as usize * 4;
+        for x in 0..w {
+            if src[row + (x as usize) * 4 + 3] > 0 {
+                found = true;
+                if x < min_x { min_x = x; }
+                if x >= max_x { max_x = x + 1; }
+                if y < min_y { min_y = y; }
+                if y >= max_y { max_y = y + 1; }
+            }
+        }
+    }
+    let mut out = vec![0u8; src.len()];
+    if !found {
+        return out;
+    }
+
+    let pad = amp.abs().ceil() as u32 + 2;
+    let bx0 = min_x.saturating_sub(pad);
+    let by0 = min_y.saturating_sub(pad);
+    let bx1 = (max_x + pad).min(w);
+    let by1 = (max_y + pad).min(h);
+
+    // 2. 预计算 1D 分离三角项
     let inv_scale = 1.0 / scale.max(4.0);
     let t = (frame / fps.max(1) as f32) * hz * std::f32::consts::TAU;
-    let mut out = vec![0u8; src.len()];
-    let wf = w as f32;
-    let hf = h as f32;
-    for y in 0..h {
+    let half_amp = 0.5 * amp;
+    let bw = (bx1 - bx0) as usize;
+    let bh = (by1 - by0) as usize;
+    let mut dx_x = Vec::with_capacity(bw);
+    let mut dy_x = Vec::with_capacity(bw);
+    for x in bx0..bx1 {
+        let nx = x as f32 * inv_scale;
+        dx_x.push((nx * 2.1 + t).sin() * half_amp);
+        dy_x.push(-(nx * 1.5 + t * 0.61).cos() * half_amp);
+    }
+    let mut dx_y = Vec::with_capacity(bh);
+    let mut dy_y = Vec::with_capacity(bh);
+    for y in by0..by1 {
+        let ny = y as f32 * inv_scale;
+        dx_y.push((ny * 1.7 - t * 0.73).cos() * half_amp);
+        dy_y.push((ny * 2.3 + t * 0.85).sin() * half_amp);
+    }
+
+    let max_wf = w as f32 - 1.001;
+    let max_hf = h as f32 - 1.001;
+    let wu = w as usize;
+    for (yi, y) in (by0..by1).enumerate() {
         let yf = y as f32;
-        for x in 0..w {
-            let xf = x as f32;
-            let nx = xf * inv_scale;
-            let ny = yf * inv_scale;
-            let dx = ((nx * 2.1 + t).sin() + (ny * 1.7 - t * 0.73).cos()) * 0.5 * amp;
-            let dy = ((ny * 2.3 + t * 0.85).sin() - (nx * 1.5 + t * 0.61).cos()) * 0.5 * amp;
-            let sx = (xf + dx).clamp(0.0, wf - 1.001);
-            let sy = (yf + dy).clamp(0.0, hf - 1.001);
-            let x0 = sx.floor() as u32;
-            let y0 = sy.floor() as u32;
+        let dxy = dx_y[yi];
+        let dyy = dy_y[yi];
+        let dst_row = (y as usize) * wu * 4;
+        for (xi, x) in (bx0..bx1).enumerate() {
+            let sx = (x as f32 + dx_x[xi] + dxy).clamp(0.0, max_wf);
+            let sy = (yf + dy_x[xi] + dyy).clamp(0.0, max_hf);
+            let x0 = sx as u32;
+            let y0 = sy as u32;
             let x1 = (x0 + 1).min(w - 1);
             let y1 = (y0 + 1).min(h - 1);
-            let fx = sx - x0 as f32;
-            let fy = sy - y0 as f32;
             let i00 = ((y0 * w + x0) * 4) as usize;
             let i10 = ((y0 * w + x1) * 4) as usize;
             let i01 = ((y1 * w + x0) * 4) as usize;
             let i11 = ((y1 * w + x1) * 4) as usize;
-            let di = ((y * w + x) * 4) as usize;
+            if (src[i00 + 3] | src[i10 + 3] | src[i01 + 3] | src[i11 + 3]) == 0 {
+                continue;
+            }
+            let fx = sx - x0 as f32;
+            let fy = sy - y0 as f32;
+            let ifx = 1.0 - fx;
+            let ify = 1.0 - fy;
+            let w00 = ifx * ify;
+            let w10 = fx * ify;
+            let w01 = ifx * fy;
+            let w11 = fx * fy;
+            let di = dst_row + (x as usize) * 4;
             for k in 0..4 {
-                let top = src[i00 + k] as f32 * (1.0 - fx) + src[i10 + k] as f32 * fx;
-                let bot = src[i01 + k] as f32 * (1.0 - fx) + src[i11 + k] as f32 * fx;
-                out[di + k] = (top * (1.0 - fy) + bot * fy).clamp(0.0, 255.0) as u8;
+                let v = src[i00 + k] as f32 * w00
+                    + src[i10 + k] as f32 * w10
+                    + src[i01 + k] as f32 * w01
+                    + src[i11 + k] as f32 * w11;
+                out[di + k] = v.clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -292,6 +351,8 @@ pub fn apply_turbulence_displace(
 }
 
 /// 渲染实景摇曳点光源（烛火、火盆、幽光灯笼）。
+///
+/// 优化：预计算 512 项径向衰减/热核颜色查表 + 平方半径早退，零逐像素 `powf`。
 pub fn rasterize_point_light(
     dst: &mut [u8],
     w: u32,
@@ -308,43 +369,74 @@ pub fn rasterize_point_light(
                 + 0.38 * (t * p.flicker_hz * 2.31 * std::f32::consts::TAU + phase * 1.7).cos());
     let radius = (p.radius * (0.94 + 0.06 * flicker)).max(4.0);
     let intensity = (p.intensity * flicker).clamp(0.0, 3.0);
+    if intensity <= 1e-4 || p.color[3] == 0 {
+        return;
+    }
     let falloff = p.falloff_power.clamp(0.5, 5.0);
 
     let x0 = ((p.x - radius).floor() as i32).max(0);
     let y0 = ((p.y - radius).floor() as i32).max(0);
     let x1 = ((p.x + radius).ceil() as i32).min(w as i32 - 1);
     let y1 = ((p.y + radius).ceil() as i32).min(h as i32 - 1);
+    if x0 > x1 || y0 > y1 {
+        return;
+    }
 
     let cr = p.color[0] as f32;
     let cg = p.color[1] as f32;
     let cb = p.color[2] as f32;
     let ca = p.color[3] as f32 / 255.0;
 
+    const LUT_N: usize = 512;
+    let mut lut = [[0u8; 4]; LUT_N];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        let norm = i as f32 / (LUT_N - 1) as f32;
+        let atten = (1.0 - norm).powf(falloff) * intensity * ca;
+        let sa = (atten * 255.0).clamp(0.0, 255.0) as u8;
+        if sa > 0 {
+            let hot = (1.0 - (norm * 3.5).clamp(0.0, 1.0)).powf(2.0) * 0.55;
+            slot[0] = (cr + (255.0 - cr) * hot).clamp(0.0, 255.0) as u8;
+            slot[1] = (cg + (255.0 - cg) * hot).clamp(0.0, 255.0) as u8;
+            slot[2] = (cb + (255.0 - cb) * hot).clamp(0.0, 255.0) as u8;
+            slot[3] = sa;
+        }
+    }
+
+    let r2 = radius * radius;
+    let inv_r_lut = (LUT_N - 1) as f32 / radius;
+    let wu = w as usize;
     for y in y0..=y1 {
         let dy = y as f32 + 0.5 - p.y;
+        let dy2 = dy * dy;
+        let row_off = (y as usize) * wu * 4;
         for x in x0..=x1 {
             let dx = x as f32 + 0.5 - p.x;
-            let norm = ((dx * dx + dy * dy).sqrt() / radius).clamp(0.0, 1.0);
-            if norm >= 1.0 {
+            let d2 = dx * dx + dy2;
+            if d2 >= r2 {
                 continue;
             }
-            let atten = (1.0 - norm).powf(falloff) * intensity * ca;
-            if atten <= 1e-4 {
+            let li = ((d2.sqrt() * inv_r_lut) as usize).min(LUT_N - 1);
+            let c = lut[li];
+            if c[3] == 0 {
                 continue;
             }
-            // Hot core shifts slightly toward white at very center
-            let hot = (1.0 - (norm * 3.5).clamp(0.0, 1.0)).powf(2.0) * 0.55;
-            let sr = (cr + (255.0 - cr) * hot).clamp(0.0, 255.0) as u8;
-            let sg = (cg + (255.0 - cg) * hot).clamp(0.0, 255.0) as u8;
-            let sb = (cb + (255.0 - cb) * hot).clamp(0.0, 255.0) as u8;
-            let sa = (atten * 255.0).clamp(0.0, 255.0) as u8;
-            let idx = ((y as u32 * w + x as u32) * 4) as usize;
-            blend_pixel_over(dst, idx, sr, sg, sb, sa);
+            let idx = row_off + (x as usize) * 4;
+            if dst[idx + 3] == 0 {
+                dst[idx] = c[0];
+                dst[idx + 1] = c[1];
+                dst[idx + 2] = c[2];
+                dst[idx + 3] = c[3];
+            } else {
+                blend_pixel_over(dst, idx, c[0], c[1], c[2], c[3]);
+            }
         }
     }
 }
 
 /// 渲染流转烟雾 / 鬼雾 / 气场云雾（Domain-Warped fBM）。
+///
+/// 优化：当 `scale >= 24.0` 时在半分辨率（1/4 采样点）计算域扭曲噪声并双线性上采样，
+/// 保持柔和烟雾质感的同时提速 ~4×。
 pub fn rasterize_smoke_flow(
     dst: &mut [u8],
     w: u32,
@@ -362,48 +454,162 @@ pub fn rasterize_smoke_flow(
     let y0 = ry.floor().max(0.0) as u32;
     let x1 = (rx + rw).ceil().min(w as f32) as u32;
     let y1 = (ry + rh).ceil().min(h as f32) as u32;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
     let inv_scale = 1.0 / p.scale.max(12.0);
     let turb = p.turbulence.clamp(0.0, 3.0);
     let density = p.density.clamp(0.0, 2.0);
+    let has_region = p.region.is_some();
+    let fx_t = p.flow_x * t;
+    let fy_t = p.flow_y * t;
+    let seed_wy = p.seed.wrapping_add(53);
+    let seed_v = p.seed.wrapping_add(131);
 
+    let p0 = [
+        p.primary_color[0] as f32,
+        p.primary_color[1] as f32,
+        p.primary_color[2] as f32,
+        p.primary_color[3] as f32,
+    ];
+    let p1 = [
+        p.secondary_color[0] as f32,
+        p.secondary_color[1] as f32,
+        p.secondary_color[2] as f32,
+        p.secondary_color[3] as f32,
+    ];
+
+    let step = if p.scale >= 24.0 && (x1 - x0) >= 8 && (y1 - y0) >= 8 {
+        2u32
+    } else {
+        1u32
+    };
+
+    if step == 2 {
+        let gw = ((x1 - x0) / 2 + 2) as usize;
+        let gh = ((y1 - y0) / 2 + 2) as usize;
+        let mut grid = vec![0.0f32; gw * gh];
+        for gy in 0..gh {
+            let py = (y0 + (gy as u32) * 2).min(y1);
+            let ny = (py as f32 - fy_t) * inv_scale;
+            let row = gy * gw;
+            for gx in 0..gw {
+                let px = (x0 + (gx as u32) * 2).min(x1);
+                let nx = (px as f32 - fx_t) * inv_scale;
+                let wx = fbm3(nx + 1.7, ny + 9.2, p.seed) - 0.5;
+                let wy = fbm3(nx + 8.3, ny + 2.8, seed_wy) - 0.5;
+                grid[row + gx] = fbm3(nx + wx * turb * 2.2, ny + wy * turb * 2.2, seed_v);
+            }
+        }
+        let wu = w as usize;
+        for y in y0..y1 {
+            let edge_y = if has_region {
+                let vy = (y as f32 - ry) / rh;
+                (vy * 4.0).min((1.0 - vy) * 4.0).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let dy = (y - y0) as usize;
+            let gy = dy >> 1;
+            let fy = if (dy & 1) == 0 { 0.0f32 } else { 0.5f32 };
+            let r0 = gy * gw;
+            let r1 = (gy + 1) * gw;
+            let dst_row = (y as usize) * wu * 4;
+            for x in x0..x1 {
+                let dx = (x - x0) as usize;
+                let gx = dx >> 1;
+                let fx = if (dx & 1) == 0 { 0.0f32 } else { 0.5f32 };
+                let v00 = grid[r0 + gx];
+                let v10 = grid[r0 + gx + 1];
+                let v01 = grid[r1 + gx];
+                let v11 = grid[r1 + gx + 1];
+                let v = (v00 + (v10 - v00) * fx) * (1.0 - fy) + (v01 + (v11 - v01) * fx) * fy;
+                if v <= 0.365 {
+                    continue;
+                }
+                let edge_x = if has_region {
+                    let vx = (x as f32 - rx) / rw;
+                    (vx * 4.0).min((1.0 - vx) * 4.0).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let wisp = ((v - 0.36) / 0.52).clamp(0.0, 1.0);
+                let a_norm = wisp * wisp * density * edge_x * edge_y;
+                if a_norm <= 1e-3 {
+                    continue;
+                }
+                let mix = ((v - 0.42) * 2.4).clamp(0.0, 1.0);
+                let imix = 1.0 - mix;
+                let sr = (p0[0] * imix + p1[0] * mix).clamp(0.0, 255.0) as u8;
+                let sg = (p0[1] * imix + p1[1] * mix).clamp(0.0, 255.0) as u8;
+                let sb = (p0[2] * imix + p1[2] * mix).clamp(0.0, 255.0) as u8;
+                let base_a = p0[3] * imix + p1[3] * mix;
+                let sa = (a_norm * base_a).clamp(0.0, 255.0) as u8;
+                if sa == 0 {
+                    continue;
+                }
+                let idx = dst_row + (x as usize) * 4;
+                if dst[idx + 3] == 0 {
+                    dst[idx] = sr;
+                    dst[idx + 1] = sg;
+                    dst[idx + 2] = sb;
+                    dst[idx + 3] = sa;
+                } else {
+                    blend_pixel_over(dst, idx, sr, sg, sb, sa);
+                }
+            }
+        }
+        return;
+    }
+
+    let wu = w as usize;
     for y in y0..y1 {
-        let vy = (y as f32 - ry) / rh;
-        // Soft vertical edge feathering when region is specified
-        let edge_y = if p.region.is_some() {
+        let edge_y = if has_region {
+            let vy = (y as f32 - ry) / rh;
             (vy * 4.0).min((1.0 - vy) * 4.0).clamp(0.0, 1.0)
         } else {
             1.0
         };
+        let dst_row = (y as usize) * wu * 4;
         for x in x0..x1 {
-            let vx = (x as f32 - rx) / rw;
-            let edge_x = if p.region.is_some() {
+            let edge_x = if has_region {
+                let vx = (x as f32 - rx) / rw;
                 (vx * 4.0).min((1.0 - vx) * 4.0).clamp(0.0, 1.0)
             } else {
                 1.0
             };
-            let nx = (x as f32 - p.flow_x * t) * inv_scale;
-            let ny = (y as f32 - p.flow_y * t) * inv_scale;
-            // Domain warp for curling ethereal wisps
+            let nx = (x as f32 - fx_t) * inv_scale;
+            let ny = (y as f32 - fy_t) * inv_scale;
             let wx = fbm3(nx + 1.7, ny + 9.2, p.seed) - 0.5;
-            let wy = fbm3(nx + 8.3, ny + 2.8, p.seed.wrapping_add(53)) - 0.5;
-            let v = fbm3(nx + wx * turb * 2.2, ny + wy * turb * 2.2, p.seed.wrapping_add(131));
-            // Shape wisps cleanly so dark gaps stay transparent
+            let wy = fbm3(nx + 8.3, ny + 2.8, seed_wy) - 0.5;
+            let v = fbm3(nx + wx * turb * 2.2, ny + wy * turb * 2.2, seed_v);
+            if v <= 0.365 {
+                continue;
+            }
             let wisp = ((v - 0.36) / 0.52).clamp(0.0, 1.0);
             let a_norm = wisp * wisp * density * edge_x * edge_y;
             if a_norm <= 1e-3 {
                 continue;
             }
             let mix = ((v - 0.42) * 2.4).clamp(0.0, 1.0);
-            let sr = (p.primary_color[0] as f32 * (1.0 - mix) + p.secondary_color[0] as f32 * mix)
-                .clamp(0.0, 255.0) as u8;
-            let sg = (p.primary_color[1] as f32 * (1.0 - mix) + p.secondary_color[1] as f32 * mix)
-                .clamp(0.0, 255.0) as u8;
-            let sb = (p.primary_color[2] as f32 * (1.0 - mix) + p.secondary_color[2] as f32 * mix)
-                .clamp(0.0, 255.0) as u8;
-            let base_a = p.primary_color[3] as f32 * (1.0 - mix) + p.secondary_color[3] as f32 * mix;
+            let imix = 1.0 - mix;
+            let sr = (p0[0] * imix + p1[0] * mix).clamp(0.0, 255.0) as u8;
+            let sg = (p0[1] * imix + p1[1] * mix).clamp(0.0, 255.0) as u8;
+            let sb = (p0[2] * imix + p1[2] * mix).clamp(0.0, 255.0) as u8;
+            let base_a = p0[3] * imix + p1[3] * mix;
             let sa = (a_norm * base_a).clamp(0.0, 255.0) as u8;
-            let idx = ((y * w + x) * 4) as usize;
-            blend_pixel_over(dst, idx, sr, sg, sb, sa);
+            if sa == 0 {
+                continue;
+            }
+            let idx = dst_row + (x as usize) * 4;
+            if dst[idx + 3] == 0 {
+                dst[idx] = sr;
+                dst[idx + 1] = sg;
+                dst[idx + 2] = sb;
+                dst[idx + 3] = sa;
+            } else {
+                blend_pixel_over(dst, idx, sr, sg, sb, sa);
+            }
         }
     }
 }
