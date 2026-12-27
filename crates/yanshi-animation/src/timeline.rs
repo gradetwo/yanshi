@@ -562,6 +562,14 @@ pub enum TrackKind {
         #[serde(default = "default_particle_seed")]
         seed: u64,
     },
+    /// 参数化 2.5D 分层人偶轨（Live2D / Inochi2D 架构：支持部件树、1D/2D 参数双线性网格形变、部件内 Alpha 裁切遮罩与摆锤物理）。
+    Puppet25D {
+        puppet: Box<crate::puppet25d::Puppet25D>,
+    },
+    /// Tier 2 3D 二次元三渲二（MToon 卡通着色 / VRM）透明通道合成轨，用于 360° 转身、步态与裙摆离心飞扬等大角度 3D 镜头。
+    Npr3DClip {
+        spec: crate::npr3d::Npr3DClipSpec,
+    },
     /// 世界空间统一光影遮罩轨（铁丝网/百叶窗/树影 Gobo，推荐 `BlendMode::Multiply` 置于角色之上，把角色与背景焊入同一光影）。
     GoboShadow {
         canvas_w: u32,

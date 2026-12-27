@@ -1511,6 +1511,8 @@ fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bo
                 TrackKind::ProceduralGauge { .. } => "procedural_gauge",
                 TrackKind::Cable { .. } => "cable",
                 TrackKind::GoboShadow { .. } => "gobo_shadow",
+                TrackKind::Puppet25D { .. } => "puppet_25d",
+                TrackKind::Npr3DClip { .. } => "npr3d_clip",
                 TrackKind::VolumetricRays { .. } => "volumetric_rays",
                 TrackKind::RainGlass { .. } => "rain_glass",
                 TrackKind::WaterReflection { .. } => "water_reflection",
@@ -2371,6 +2373,40 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 outline_color: args.get("outline_color").map(|v| parse_rgba4(Some(v), [20, 18, 16, 255])),
                 seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
             },
+            "puppet_25d" | "inochi2d" => {
+                let pw = args.get("canvas_w").and_then(Value::as_u64).unwrap_or(proj_w as u64) as u32;
+                let ph = args.get("canvas_h").and_then(Value::as_u64).unwrap_or(proj_h as u64) as u32;
+                let puppet = if let Some(inp_path) = args.get("inochi2d_path").or_else(|| args.get("file_path")).and_then(Value::as_str) {
+                    yanshi_animation::import_inochi2d_file(inp_path, pw, ph)
+                        .map_err(|e| err_detail!(InvalidArgument, format!("导入 Inochi2D 失败: {e}")))?.puppet
+                } else if let Some(pv) = args.get("puppet") {
+                    serde_json::from_value::<yanshi_animation::Puppet25D>(pv.clone())
+                        .map_err(|e| err_detail!(InvalidArgument, format!("解析 Puppet25D JSON 失败: {e}")))?
+                } else {
+                    yanshi_animation::Puppet25D::new("puppet_25d", pw, ph)
+                };
+                TrackKind::Puppet25D { puppet: Box::new(puppet) }
+            }
+            "npr3d_clip" | "vrm_3d" => {
+                let pw = args.get("canvas_w").and_then(Value::as_u64).unwrap_or(proj_w as u64) as u32;
+                let ph = args.get("canvas_h").and_then(Value::as_u64).unwrap_or(proj_h as u64) as u32;
+                let vrm_path = args.get("vrm_path").and_then(Value::as_str).map(|s| s.to_string());
+                let action_preset = args.get("action_preset").and_then(Value::as_str).unwrap_or("bridge_walk_twirl_360").to_string();
+                let fov_deg = args.get("fov_deg").and_then(Value::as_f64).unwrap_or(34.0) as f32;
+                let duration_sec = args.get("duration_sec").and_then(Value::as_f64).unwrap_or(4.0) as f32;
+                TrackKind::Npr3DClip {
+                    spec: yanshi_animation::Npr3DClipSpec {
+                        canvas_w: pw,
+                        canvas_h: ph,
+                        vrm_path,
+                        action_preset,
+                        light_dir: [-0.58, 0.52, -0.63],
+                        rim_color: [255, 198, 122],
+                        fov_deg,
+                        duration_sec,
+                    }
+                }
+            }
             "gobo_shadow" | "gobo" => {
                 let pat = match args.get("pattern").and_then(Value::as_str).unwrap_or("chain_link_fence") {
                     "window_blinds" | "blinds" => GoboPattern::WindowBlinds,

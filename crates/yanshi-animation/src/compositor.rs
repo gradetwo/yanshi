@@ -10,7 +10,7 @@ use crate::text_and_fx::{TextAlign,
 };
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::ink_motion::InkTrackRuntime;
 use crate::media::{
@@ -56,6 +56,8 @@ pub struct AnimationEngine {
     flattened_base: Option<Vec<u8>>,
     /// 已并入 `flattened_base` 的轨道 ID 集合。
     flattened_track_ids: BTreeSet<String>,
+    /// 2.5D 人偶部件贴图缓存。
+    puppet_tex_cache: std::sync::Mutex<HashMap<String, crate::media::LoadedRgba>>,
 }
 
 impl AnimationEngine {
@@ -359,6 +361,8 @@ impl AnimationEngine {
                 | TrackKind::SmokeFlow { .. }
                 | TrackKind::ProceduralGauge { .. }
                 | TrackKind::Cable { .. }
+                | TrackKind::Puppet25D { .. }
+                | TrackKind::Npr3DClip { .. }
                 | TrackKind::GoboShadow { .. }
                 | TrackKind::VolumetricRays { .. }
                 | TrackKind::RainGlass { .. }
@@ -392,6 +396,7 @@ impl AnimationEngine {
             symbol_engines,
             flattened_base: None,
             flattened_track_ids: BTreeSet::new(),
+            puppet_tex_cache: std::sync::Mutex::new(HashMap::new()),
         };
         engine.try_bake_static_bottom_layers();
         engine
@@ -1477,6 +1482,20 @@ impl AnimationEngine {
                     let bbox = if bx0 < bx1 && by0 < by1 { Some((bx0, by0, bx1, by1)) } else { None };
                     scratch_dirty = bbox;
                     (*canvas_w, *canvas_h, Cow::Borrowed(scratch_buf.as_slice()), (0.0, 0.0), bbox)
+                }
+                TrackKind::Puppet25D { puppet } => {
+                    let pw = puppet.canvas_w;
+                    let ph = puppet.canvas_h;
+                    let rendered = puppet.render_frame(frame, self.project.fps as f32, &mut self.puppet_tex_cache.lock().unwrap());
+                    let bbox = compute_alpha_bbox(&rendered, pw, ph);
+                    (pw, ph, Cow::Owned(rendered), (0.0, 0.0), bbox)
+                }
+                TrackKind::Npr3DClip { spec } => {
+                    let pw = spec.canvas_w;
+                    let ph = spec.canvas_h;
+                    let rendered = crate::npr3d::render_npr3d_clip_frame(spec, frame, self.project.fps as f32);
+                    let bbox = compute_alpha_bbox(&rendered, pw, ph);
+                    (pw, ph, Cow::Owned(rendered), (0.0, 0.0), bbox)
                 }
                 TrackKind::GoboShadow {
                     canvas_w,
@@ -5674,7 +5693,7 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
                     heavy_tracks.push(format!("{}(smoke_flow_fullscreen)", t.id));
                 }
             }
-            TrackKind::GoboShadow { .. } => {
+            TrackKind::GoboShadow { .. } | TrackKind::Puppet25D { .. } | TrackKind::Npr3DClip { .. } => {
                 dynamic_tracks += 1;
             }
             TrackKind::VolumetricRays { ray_count, .. } => {

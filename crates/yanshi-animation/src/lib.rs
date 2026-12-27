@@ -26,6 +26,9 @@ pub mod sequencer;
 pub mod shot_recipes;
 pub mod text_and_fx;
 pub mod atmosphere_and_gauges;
+pub mod inochi2d;
+pub mod npr3d;
+pub mod puppet25d;
 pub mod pv_kit;
 pub mod warp_and_vfx;
 
@@ -36,6 +39,9 @@ pub use camera::{Camera2D, CameraSample};
 pub use compositor::{audit_project_diagnostics, AnimationEngine, ProjectDiagnostics};
 pub use export::{build_jianying_draft_json, build_otio_timeline_json, export_animation, export_animation_with_audio, AudioClip, ExportError, ExportFormat, ExportOptions, ExportReport};
 pub use pv_kit::{build_anime_blink_track, build_hair_sway_mesh_warp, build_pv_camera, BeatGrid, PvCameraPreset};
+pub use puppet25d::{ParamBinding, ParamTarget, PartMesh, PartTexture, Puppet25D, PuppetParam, PuppetPart, PuppetPhysics};
+pub use inochi2d::{export_inochi2d_inp_bytes, import_inochi2d_file, import_inochi2d_inp_bytes, import_inochi2d_json, Inochi2DImportResult};
+pub use npr3d::{build_anime_girl_walk_twirl_meshes, import_glb_vrm_bytes, import_glb_vrm_file, import_npr3d_alpha_sequence, rasterize_npr3d_meshes, render_npr3d_clip_frame, MToonMaterial, Npr3DClipSpec, NprMesh3D, VrmGlbImportResult};
 pub use keyframe::{oklch_lerp_rgba, Affine2D, AnimTrack, Easing, Interpolate, Keyframe, Transform2D};
 pub use mesh_skinning::{
     build_auto_grid_mesh, compute_auto_bone_weights, deform_vertices_dqs, deform_vertices_lbs, rasterize_textured_mesh, subdivide_catmull_rom, SkinnedMeshData,
