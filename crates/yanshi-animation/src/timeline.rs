@@ -570,6 +570,14 @@ pub enum TrackKind {
     Npr3DClip {
         spec: crate::npr3d::Npr3DClipSpec,
     },
+    /// Sakuga 冲击帧轨（仅在指定触发帧渲染 1–3 帧高反差黑白/反色/放射线剪影爆发）。
+    ImpactFrame {
+        params: crate::sakuga::ImpactFrameParams,
+    },
+    /// 日式赛璐璐二阶硬边特效轨（描边烟尘、锐角闪电、方向火花、中村丰方块碎石）。
+    CelFx {
+        params: crate::sakuga::CelFxParams,
+    },
     /// 世界空间统一光影遮罩轨（铁丝网/百叶窗/树影 Gobo，推荐 `BlendMode::Multiply` 置于角色之上，把角色与背景焊入同一光影）。
     GoboShadow {
         canvas_w: u32,

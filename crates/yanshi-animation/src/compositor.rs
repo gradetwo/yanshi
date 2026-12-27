@@ -363,6 +363,8 @@ impl AnimationEngine {
                 | TrackKind::Cable { .. }
                 | TrackKind::Puppet25D { .. }
                 | TrackKind::Npr3DClip { .. }
+                | TrackKind::ImpactFrame { .. }
+                | TrackKind::CelFx { .. }
                 | TrackKind::GoboShadow { .. }
                 | TrackKind::VolumetricRays { .. }
                 | TrackKind::RainGlass { .. }
@@ -1497,6 +1499,22 @@ impl AnimationEngine {
                     let bbox = compute_alpha_bbox(&rendered, pw, ph);
                     (pw, ph, Cow::Owned(rendered), (0.0, 0.0), bbox)
                 }
+                TrackKind::ImpactFrame { params } => {
+                    let pw = params.canvas_w;
+                    let ph = params.canvas_h;
+                    let mut buf = vec![0u8; (pw as usize) * (ph as usize) * 4];
+                    let active = crate::sakuga::rasterize_impact_frame(&mut buf, params, frame);
+                    let bbox = if active { Some((0, 0, pw, ph)) } else { None };
+                    (pw, ph, Cow::Owned(buf), (0.0, 0.0), bbox)
+                }
+                TrackKind::CelFx { params } => {
+                    let pw = params.canvas_w;
+                    let ph = params.canvas_h;
+                    let mut buf = vec![0u8; (pw as usize) * (ph as usize) * 4];
+                    crate::sakuga::rasterize_cel_fx(&mut buf, params, frame);
+                    let bbox = compute_alpha_bbox(&buf, pw, ph);
+                    (pw, ph, Cow::Owned(buf), (0.0, 0.0), bbox)
+                }
                 TrackKind::GoboShadow {
                     canvas_w,
                     canvas_h,
@@ -1896,6 +1914,34 @@ impl AnimationEngine {
                     continue;
                 }
             }
+
+            // Sakuga 速度驱动拉扯残影（SmearFrame）
+            let (layer_buf, active_bbox) = if let Some(ref smear_cfg) = track.effects.smear {
+                if frame_f >= 1.0 {
+                    let mut p_cache = BTreeMap::new();
+                    let (prev_world, _, _) = eval_track_hierarchy(
+                        &track.id,
+                        frame_f - 1.0,
+                        fps,
+                        &track_map,
+                        &mut p_cache,
+                        0,
+                    );
+                    let vx = world_affine.tx - prev_world.tx;
+                    let vy = world_affine.ty - prev_world.ty;
+                    if (vx * vx + vy * vy).sqrt() >= smear_cfg.velocity_threshold_px {
+                        let smeared = crate::sakuga::apply_smear_frame(&layer_buf, src_w, src_h, vx, vy, smear_cfg);
+                        let new_bbox = compute_alpha_bbox(&smeared, src_w, src_h);
+                        (Cow::Owned(smeared), new_bbox)
+                    } else {
+                        (layer_buf, active_bbox)
+                    }
+                } else {
+                    (layer_buf, active_bbox)
+                }
+            } else {
+                (layer_buf, active_bbox)
+            };
 
             // 日漫高速动作残影/拖尾（Afterimage Smear）
             if track.effects.afterimage_count > 0 {
@@ -5693,7 +5739,7 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
                     heavy_tracks.push(format!("{}(smoke_flow_fullscreen)", t.id));
                 }
             }
-            TrackKind::GoboShadow { .. } | TrackKind::Puppet25D { .. } | TrackKind::Npr3DClip { .. } => {
+            TrackKind::GoboShadow { .. } | TrackKind::Puppet25D { .. } | TrackKind::Npr3DClip { .. } | TrackKind::ImpactFrame { .. } | TrackKind::CelFx { .. } => {
                 dynamic_tracks += 1;
             }
             TrackKind::VolumetricRays { ray_count, .. } => {

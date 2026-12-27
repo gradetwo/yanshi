@@ -319,6 +319,9 @@ pub struct LayerEffects {
     /// 白底抠图半透明边缘去白边强度（0.0..=1.0，默认 0.0 关闭；推荐 0.65..0.90 消除浅色毛边光晕）。
     #[serde(default)]
     pub defringe_strength: f32,
+    /// 速度驱动的 Sakuga 动态残影拉扯变形（SmearFrame）。
+    #[serde(default)]
+    pub smear: Option<crate::sakuga::SmearConfig>,
 }
 
 /// 绿幕/蓝幕/白纸实时色度抠像配置。
@@ -387,6 +390,7 @@ impl LayerEffects {
             && self.color_adjust.is_none()
             && self.chroma_key.is_none()
             && self.defringe_strength < 0.01
+            && self.smear.is_none()
     }
 
     #[must_use]

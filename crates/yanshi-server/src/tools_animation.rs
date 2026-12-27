@@ -981,6 +981,7 @@ fn parse_layer_effects(val: Option<&Value>, fps: u32, total_frames: u32) -> Resu
             None => None,
         },
         defringe_strength: obj.get("defringe_strength").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) as f32,
+        smear: obj.get("smear").and_then(|v| serde_json::from_value::<yanshi_animation::SmearConfig>(v.clone()).ok()),
     })
 }
 
@@ -1513,6 +1514,8 @@ fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bo
                 TrackKind::GoboShadow { .. } => "gobo_shadow",
                 TrackKind::Puppet25D { .. } => "puppet_25d",
                 TrackKind::Npr3DClip { .. } => "npr3d_clip",
+                TrackKind::ImpactFrame { .. } => "impact_frame",
+                TrackKind::CelFx { .. } => "cel_fx",
                 TrackKind::VolumetricRays { .. } => "volumetric_rays",
                 TrackKind::RainGlass { .. } => "rain_glass",
                 TrackKind::WaterReflection { .. } => "water_reflection",
@@ -2404,6 +2407,58 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                         rim_color: [255, 198, 122],
                         fov_deg,
                         duration_sec,
+                    }
+                }
+            }
+            "impact_frame" => {
+                let pw = args.get("canvas_w").and_then(Value::as_u64).unwrap_or(proj_w as u64) as u32;
+                let ph = args.get("canvas_h").and_then(Value::as_u64).unwrap_or(proj_h as u64) as u32;
+                let trigger_frames: Vec<u32> = args.get("trigger_frames").and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_u64).map(|v| v as u32).collect())
+                    .unwrap_or_else(|| vec![12]);
+                let duration_frames = args.get("duration_frames").and_then(Value::as_u64).unwrap_or(2) as u32;
+                let style = match args.get("style").and_then(Value::as_str).unwrap_or("black_white_radial") {
+                    "inverted_flash" => yanshi_animation::ImpactFrameStyle::InvertedFlash,
+                    "crimson_burst" => yanshi_animation::ImpactFrameStyle::CrimsonBurst,
+                    _ => yanshi_animation::ImpactFrameStyle::BlackWhiteRadial,
+                };
+                TrackKind::ImpactFrame {
+                    params: yanshi_animation::ImpactFrameParams {
+                        canvas_w: pw,
+                        canvas_h: ph,
+                        trigger_frames,
+                        duration_frames,
+                        center_uv: [0.5, 0.5],
+                        style,
+                        ray_count: args.get("ray_count").and_then(Value::as_u64).unwrap_or(48) as u32,
+                        opacity: args.get("opacity").and_then(Value::as_f64).unwrap_or(0.95) as f32,
+                        seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
+                    }
+                }
+            }
+            "cel_fx" => {
+                let pw = args.get("canvas_w").and_then(Value::as_u64).unwrap_or(proj_w as u64) as u32;
+                let ph = args.get("canvas_h").and_then(Value::as_u64).unwrap_or(proj_h as u64) as u32;
+                let kind = match args.get("fx_kind").or_else(|| args.get("kind_fx")).and_then(Value::as_str).unwrap_or("cel_smoke") {
+                    "cel_lightning" | "lightning" => yanshi_animation::CelFxKind::CelLightning,
+                    "cel_sparks" | "sparks" => yanshi_animation::CelFxKind::CelSparks,
+                    "yutapon_cubes" | "debris" => yanshi_animation::CelFxKind::YutaponCubes,
+                    _ => yanshi_animation::CelFxKind::CelSmoke,
+                };
+                TrackKind::CelFx {
+                    params: yanshi_animation::CelFxParams {
+                        canvas_w: pw,
+                        canvas_h: ph,
+                        kind,
+                        start_frame: args.get("start_frame").and_then(Value::as_u64).unwrap_or(0) as u32,
+                        duration_frames: args.get("duration_frames").and_then(Value::as_u64).unwrap_or(36) as u32,
+                        origin_uv: [0.5, 0.5],
+                        lit_color: parse_rgba4(args.get("lit_color"), [252, 248, 240, 255]),
+                        shade_color: parse_rgba4(args.get("shade_color"), [164, 152, 178, 255]),
+                        outline_color: parse_rgba4(args.get("outline_color"), [34, 24, 38, 255]),
+                        count: args.get("count").and_then(Value::as_u64).unwrap_or(18) as u32,
+                        scale: args.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                        seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
                     }
                 }
             }
