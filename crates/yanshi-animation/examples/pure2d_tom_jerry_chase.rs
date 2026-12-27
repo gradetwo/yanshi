@@ -15,11 +15,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use yanshi_animation::{
-    export_animation, AnimTrack, AnimationEngine, AnimationProject, BoneAttachment,
-    BoneAttachmentShape, BoneDef, BonePose, Camera2D, CastShadow, Easing, ExportFormat,
+    export_animation, AnimTrack, AnimationEngine, AnimationProject, BlendMode, BoneAttachment,
+    BoneAttachmentShape, BoneDef, BonePose, Camera2D, CastShadow, DropShadow, Easing, ExportFormat,
     ExportOptions, ExposureMode, Keyframe, LayerEffects, LoopMode, PaperLockMode, PoseCue,
-    PoseLayer, PoseSnapshot, PostProcess, Rig2D, SpringBoneConfig, Track, TrackKind, Transform2D,
-    VectorShape,
+    PoseLayer, PoseSnapshot, PostProcess, Reflection, Rig2D, RimLight, SpringBoneConfig, Track,
+    TrackColorAdjust, TrackKind, Transform2D, VectorShape,
 };
 
 fn main() {
@@ -202,14 +202,62 @@ fn main() {
         ..Default::default()
     };
 
-    let char_shadow = LayerEffects {
+    // 场景融合特效（贴合走廊左上窗光方向 -140° + 暖木地板反光 + 双层接触阴影/Contact AO + 去白边）
+    let char_grounded_fx = LayerEffects {
+        defringe_strength: 0.85,
+        color_adjust: Some(TrackColorAdjust {
+            brightness: -0.02,
+            contrast: 1.05,
+            saturation: 1.04,
+            hue_shift_deg: 0.0,
+        }),
+        tint_color: Some([255, 224, 172, 22]), // 统一暖阳走廊色温
+        rim_light: Some(RimLight {
+            angle_deg: -140.0, // 左上窗户入射光方向
+            follow_point_light: false,
+            color: [255, 232, 178, 255],
+            width_px: 5.0,
+            intensity: 0.45,
+        }),
         cast_shadow: Some(CastShadow {
-            skew_x: -0.32,
-            scale_y: 0.13,
-            offset_y: 2.0,
-            opacity: 0.30,
+            skew_x: 0.38, // 正值向右下倾倒，严丝合缝匹配走廊斜射窗光！
+            scale_y: 0.18,
+            offset_y: -3.0, // 紧咬脚底接触带，杜绝悬浮缝隙
+            opacity: 0.50,  // 内置 Contact AO 自动在脚底压实至 ~0.76
             blur_px: 4.5,
-            color: [40, 32, 26, 255],
+            color: [42, 24, 10, 255], // 暖深木棕阴影，绝非死灰
+        }),
+        reflection: Some(Reflection {
+            gap_px: 0.0,
+            height_ratio: 0.20,
+            opacity: 0.13, // 打蜡木地板微弱镜面反光
+            blur_px: 3.5,
+        }),
+        ..Default::default()
+    };
+
+    // 贴墙撞扁专属特效：压在右侧木柱墙面，用墙面接触阴影替代地面长影
+    let wall_splat_fx = LayerEffects {
+        defringe_strength: 0.85,
+        color_adjust: Some(TrackColorAdjust {
+            brightness: -0.02,
+            contrast: 1.06,
+            saturation: 1.04,
+            hue_shift_deg: 0.0,
+        }),
+        tint_color: Some([255, 224, 172, 22]),
+        rim_light: Some(RimLight {
+            angle_deg: -140.0,
+            follow_point_light: false,
+            color: [255, 232, 178, 255],
+            width_px: 5.0,
+            intensity: 0.42,
+        }),
+        drop_shadow: Some(DropShadow {
+            dx: 6.0,
+            dy: 5.0,
+            blur_px: 5.0,
+            color: [42, 24, 10, 145],
         }),
         ..Default::default()
     };
@@ -229,7 +277,7 @@ fn main() {
         },
         ..Default::default()
     };
-    tom_chase_rig.effects = char_shadow.clone();
+    tom_chase_rig.effects = char_grounded_fx.clone();
 
     // 5) 汤姆猫极端换帧 A：急停刹车滑行（90..104 帧，462x342 -> scale 0.56 ≈ 259x192）
     let mut tom_skid_cel = Track {
@@ -245,7 +293,7 @@ fn main() {
                     frame: 90.0,
                     value: Transform2D {
                         tx: 520.0,
-                        ty: 258.0,
+                        ty: 266.0,
                         sx: 0.55,
                         sy: 0.55,
                         rot_deg: -4.0,
@@ -258,7 +306,7 @@ fn main() {
                     frame: 103.0,
                     value: Transform2D {
                         tx: 625.0,
-                        ty: 262.0,
+                        ty: 270.0,
                         sx: 0.57,
                         sy: 0.54,
                         rot_deg: 2.0,
@@ -278,7 +326,7 @@ fn main() {
         },
         ..Default::default()
     };
-    tom_skid_cel.effects = char_shadow.clone();
+    tom_skid_cel.effects = char_grounded_fx.clone();
 
     // 6) 汤姆猫极端换帧 B：贴墙撞成手风琴（104..122 帧，精准贴紧右侧木柱墙面 x=900！）
     // tom_wall_splat.png = 433x280 @ sx=0.58 -> 251x162; tx=656 => 右边缘精准贴齐 x=907 墙面！
@@ -352,7 +400,7 @@ fn main() {
         },
         ..Default::default()
     };
-    tom_splat_cel.effects = char_shadow.clone();
+    tom_splat_cel.effects = wall_splat_fx;
 
     // 7) 汤姆猫极端换帧 C：眩晕揉头瘫坐（122..168 帧，带呼吸和微晃次级动态，绝不死帧！）
     // tom_dizzy_sit.png = 369x354 @ 0.54 ≈ 199x191; pivot 放在底部中心，摇晃更自然
@@ -365,7 +413,7 @@ fn main() {
             f as f32,
             Transform2D {
                 tx: 556.0 + phase.sin() * 3.0,
-                ty: 266.0 - breath * 120.0,
+                ty: 268.0 - breath * 100.0,
                 sx: 0.54 - breath * 0.5,
                 sy: 0.54 + breath,
                 rot_deg: sway,
@@ -393,7 +441,7 @@ fn main() {
         },
         ..Default::default()
     };
-    tom_dizzy_cel.effects = char_shadow.clone();
+    tom_dizzy_cel.effects = char_grounded_fx.clone();
 
     // 8) 杰瑞鼠奔跑骨骼层（0..88 帧：抱奶酪冲刺直奔鼠洞 x=835, y=415 钻入消失！）
     let mut jerry_chase_rig = Track {
@@ -411,13 +459,34 @@ fn main() {
         ..Default::default()
     };
     jerry_chase_rig.effects = LayerEffects {
+        defringe_strength: 0.85,
+        color_adjust: Some(TrackColorAdjust {
+            brightness: -0.01,
+            contrast: 1.05,
+            saturation: 1.04,
+            hue_shift_deg: 0.0,
+        }),
+        tint_color: Some([255, 224, 172, 20]),
+        rim_light: Some(RimLight {
+            angle_deg: -140.0,
+            follow_point_light: false,
+            color: [255, 232, 178, 255],
+            width_px: 3.5,
+            intensity: 0.42,
+        }),
         cast_shadow: Some(CastShadow {
-            skew_x: -0.25,
-            scale_y: 0.12,
-            offset_y: 2.0,
-            opacity: 0.28,
-            blur_px: 3.0,
-            color: [40, 32, 26, 255],
+            skew_x: 0.34,
+            scale_y: 0.17,
+            offset_y: -2.0,
+            opacity: 0.42,
+            blur_px: 4.5,
+            color: [42, 24, 10, 255],
+        }),
+        reflection: Some(Reflection {
+            gap_px: 0.0,
+            height_ratio: 0.18,
+            opacity: 0.12,
+            blur_px: 2.5,
         }),
         ..Default::default()
     };
@@ -443,7 +512,7 @@ fn main() {
                 frame: 138.0,
                 value: Transform2D {
                     tx: 774.0,
-                    ty: 356.0,
+                    ty: 362.0,
                     sx: 0.37,
                     sy: 0.37,
                     rot_deg: -4.0,
@@ -460,7 +529,7 @@ fn main() {
             f as f32,
             Transform2D {
                 tx: 774.0 + p.sin() * 2.5,
-                ty: 356.0 + p.cos().abs() * -5.0,
+                ty: 362.0 + p.cos().abs() * -4.0,
                 sx: 0.37,
                 sy: 0.37 + p.sin() * 0.015,
                 rot_deg: -3.0 + p.sin() * 5.0,
@@ -487,18 +556,213 @@ fn main() {
         ..Default::default()
     };
     jerry_peek_cel.effects = LayerEffects {
+        defringe_strength: 0.85,
+        color_adjust: Some(TrackColorAdjust {
+            brightness: -0.01,
+            contrast: 1.05,
+            saturation: 1.04,
+            hue_shift_deg: 0.0,
+        }),
+        tint_color: Some([255, 224, 172, 22]),
+        rim_light: Some(RimLight {
+            angle_deg: -140.0,
+            follow_point_light: false,
+            color: [255, 232, 178, 255],
+            width_px: 3.5,
+            intensity: 0.42,
+        }),
         cast_shadow: Some(CastShadow {
-            skew_x: -0.22,
-            scale_y: 0.12,
-            offset_y: 2.0,
-            opacity: 0.28,
-            blur_px: 3.0,
-            color: [40, 32, 26, 255],
+            skew_x: 0.34,
+            scale_y: 0.18,
+            offset_y: -3.0,
+            opacity: 0.46,
+            blur_px: 4.5,
+            color: [42, 24, 10, 255],
+        }),
+        reflection: Some(Reflection {
+            gap_px: 0.0,
+            height_ratio: 0.20,
+            opacity: 0.13,
+            blur_px: 2.5,
         }),
         ..Default::default()
     };
 
-    let mut tracks = vec![bg_track, sym_dust, sym_stars];
+    // 9.5 正片叠底（Multiply）动态地面接触阴影池：完整保留木地板纹理，随跳跃高度实时收放虚实，严丝合缝锁死脚底与臀部！
+    // 注意：StaticShapes 的 Transform2D (tx, ty) 为画布左上角坐标，因此 260x72 阴影以 (cx - 130, cy - 36) 对齐角色着地中心！
+    let mut tom_ground_tf = AnimTrack::constant(Transform2D::default());
+    // 追逐期 (0..88 帧)：与汤姆 EaseInQuad 水平位移 (u*u) 100% 同步，随腾空/落地实时收放虚实
+    for f in (0..=88).step_by(4) {
+        let u = f as f32 / 90.0;
+        let ease_u = u * u;
+        let cx = 165.0 + 490.0 * ease_u;
+        let stride_phase = (f as f32 / 14.0) * std::f32::consts::TAU;
+        let air = stride_phase.sin().max(0.0);
+        tom_ground_tf.set_keyframe(
+            f as f32,
+            Transform2D {
+                tx: cx - 130.0,
+                ty: 444.0 - 36.0,
+                sx: 0.96 + air * 0.12,
+                sy: 0.90 - air * 0.14,
+                pivot_x: 130.0,
+                pivot_y: 36.0,
+                opacity: 0.86 - air * 0.28,
+                ..Default::default()
+            },
+            Easing::Linear,
+        );
+    }
+    // 急停刹车 (90..103 帧)：重心下压，脚底接触影紧咬前倾脚掌
+    tom_ground_tf.set_keyframe(
+        90.0,
+        Transform2D { tx: 655.0 - 130.0, ty: 452.0 - 36.0, sx: 1.02, sy: 0.95, pivot_x: 130.0, pivot_y: 36.0, opacity: 0.92, ..Default::default() },
+        Easing::EaseOutQuad,
+    );
+    tom_ground_tf.set_keyframe(
+        103.0,
+        Transform2D { tx: 755.0 - 130.0, ty: 454.0 - 36.0, sx: 1.00, sy: 0.95, pivot_x: 130.0, pivot_y: 36.0, opacity: 0.94, ..Default::default() },
+        Easing::EaseInQuad,
+    );
+    // 撞墙压扁 (104..121 帧)：紧贴右侧墙脚地面
+    tom_ground_tf.set_keyframe(
+        106.0,
+        Transform2D { tx: 790.0 - 130.0, ty: 448.0 - 36.0, sx: 0.95, sy: 0.92, pivot_x: 130.0, pivot_y: 36.0, opacity: 0.88, ..Default::default() },
+        Easing::EaseOutCubic,
+    );
+    tom_ground_tf.set_keyframe(
+        121.0,
+        Transform2D { tx: 755.0 - 130.0, ty: 452.0 - 36.0, sx: 0.95, sy: 0.95, pivot_x: 130.0, pivot_y: 36.0, opacity: 0.90, ..Default::default() },
+        Easing::EaseInOutQuad,
+    );
+    // 眩晕瘫坐 (122..168 帧)：屁股+双脚大面积压实木地板，阴影精准锁死在臀部与双脚下方！
+    tom_ground_tf.set_keyframe(
+        123.0,
+        Transform2D { tx: 658.0 - 130.0, ty: 453.0 - 36.0, sx: 1.08, sy: 1.02, pivot_x: 130.0, pivot_y: 36.0, opacity: 0.96, ..Default::default() },
+        Easing::EaseOutQuad,
+    );
+    tom_ground_tf.set_keyframe(
+        168.0,
+        Transform2D { tx: 658.0 - 130.0, ty: 453.0 - 36.0, sx: 1.08, sy: 1.02, pivot_x: 130.0, pivot_y: 36.0, opacity: 0.96, ..Default::default() },
+        Easing::Linear,
+    );
+    let mut tom_ground_shadow = Track {
+        id: "tom_ground_contact_multiply".into(),
+        name: "汤姆地面接触阴影池(Multiply)".into(),
+        z_index: 18,
+        blend_mode: BlendMode::Multiply,
+        transform: tom_ground_tf,
+        content: TrackKind::StaticShapes {
+            canvas_w: 260,
+            canvas_h: 72,
+            shapes: vec![
+                // 外层柔和暖棕环境投影（向右下窗光略偏移）
+                VectorShape::Ellipse {
+                    rot_deg: 0.0,
+                    cx: 138.0,
+                    cy: 38.0,
+                    rx: 96.0,
+                    ry: 17.0,
+                    fill: [176, 144, 114, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                },
+                // 内层紧实暖棕贴地 Contact AO 核心（牢牢锁死脚掌/臀部与木地板接缝）
+                VectorShape::Ellipse {
+                    rot_deg: 0.0,
+                    cx: 128.0,
+                    cy: 35.0,
+                    rx: 66.0,
+                    ry: 10.0,
+                    fill: [124, 92, 64, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                },
+            ],
+        },
+        ..Default::default()
+    };
+    tom_ground_shadow.effects = LayerEffects {
+        blur_px: 6.5,
+        ..Default::default()
+    };
+
+    // 杰瑞鼠地面接触影（z_index=19, Multiply，128x48 以 (cx - 64, cy - 24) 精确对齐双脚）
+    let jerry_ground_tf = AnimTrack::from_keyframes(
+        Transform2D::default(),
+        vec![
+            Keyframe {
+                frame: 0.0,
+                value: Transform2D { tx: 290.0 - 64.0, ty: 444.0 - 24.0, sx: 0.92, sy: 0.92, pivot_x: 64.0, pivot_y: 24.0, opacity: 0.88, ..Default::default() },
+                easing: Easing::Linear,
+            },
+            Keyframe {
+                frame: 84.0,
+                value: Transform2D { tx: 822.0 - 64.0, ty: 442.0 - 24.0, sx: 0.82, sy: 0.82, pivot_x: 64.0, pivot_y: 24.0, opacity: 0.84, ..Default::default() },
+                easing: Easing::Linear,
+            },
+            Keyframe {
+                frame: 88.0,
+                value: Transform2D { tx: 836.0 - 64.0, ty: 440.0 - 24.0, sx: 0.5, sy: 0.5, pivot_x: 64.0, pivot_y: 24.0, opacity: 0.0, ..Default::default() },
+                easing: Easing::Linear,
+            },
+            Keyframe {
+                frame: 130.0,
+                value: Transform2D { tx: 824.0 - 64.0, ty: 448.0 - 24.0, sx: 0.6, sy: 0.6, pivot_x: 64.0, pivot_y: 24.0, opacity: 0.0, ..Default::default() },
+                easing: Easing::EaseOutCubic,
+            },
+            Keyframe {
+                frame: 138.0,
+                value: Transform2D { tx: 816.0 - 64.0, ty: 450.0 - 24.0, sx: 0.95, sy: 0.95, pivot_x: 64.0, pivot_y: 24.0, opacity: 0.92, ..Default::default() },
+                easing: Easing::Linear,
+            },
+            Keyframe {
+                frame: 168.0,
+                value: Transform2D { tx: 816.0 - 64.0, ty: 450.0 - 24.0, sx: 0.95, sy: 0.95, pivot_x: 64.0, pivot_y: 24.0, opacity: 0.92, ..Default::default() },
+                easing: Easing::Linear,
+            },
+        ],
+    );
+    let mut jerry_ground_shadow = Track {
+        id: "jerry_ground_contact_multiply".into(),
+        name: "杰瑞地面接触阴影池(Multiply)".into(),
+        z_index: 19,
+        blend_mode: BlendMode::Multiply,
+        transform: jerry_ground_tf,
+        content: TrackKind::StaticShapes {
+            canvas_w: 128,
+            canvas_h: 48,
+            shapes: vec![
+                VectorShape::Ellipse {
+                    rot_deg: 0.0,
+                    cx: 67.0,
+                    cy: 25.0,
+                    rx: 38.0,
+                    ry: 10.0,
+                    fill: [180, 148, 118, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                },
+                VectorShape::Ellipse {
+                    rot_deg: 0.0,
+                    cx: 63.0,
+                    cy: 23.0,
+                    rx: 24.0,
+                    ry: 6.0,
+                    fill: [122, 90, 62, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                },
+            ],
+        },
+        ..Default::default()
+    };
+    jerry_ground_shadow.effects = LayerEffects {
+        blur_px: 4.5,
+        ..Default::default()
+    };
+
+    let mut tracks = vec![bg_track, sym_dust, sym_stars, tom_ground_shadow, jerry_ground_shadow];
 
     // 10) 多实例扬尘（追逐脚印 + 急停刹车烟尘 + 撞墙冲击尘云）
     let dust_beats: [(f32, f32, f32, f32); 7] = [
@@ -567,6 +831,51 @@ fn main() {
     tracks.push(tom_splat_cel);
     tracks.push(tom_dizzy_cel);
     tracks.push(jerry_peek_cel);
+
+    // 11.5 前景斜射暖阳体积光柱（z_index=42, Screen 滤色模式）：角色奔跑穿过真实光束，彻底打破贴图感！
+    let mut sunbeams_track = Track {
+        id: "fg_window_sunbeams".into(),
+        name: "前景窗户斜射暖阳体积光".into(),
+        z_index: 42,
+        blend_mode: BlendMode::Screen,
+        transform: AnimTrack::constant(Transform2D {
+            opacity: 0.17,
+            ..Default::default()
+        }),
+        content: TrackKind::StaticShapes {
+            canvas_w: w,
+            canvas_h: h,
+            shapes: vec![
+                // 主窗光束 1（左侧）
+                VectorShape::Polygon {
+                    points: vec![[40.0, 0.0], [210.0, 0.0], [500.0, 540.0], [270.0, 540.0]],
+                    fill: [255, 232, 174, 210],
+                    stroke: None,
+                    stroke_width: 0.0,
+                },
+                // 主窗光束 2（中段）
+                VectorShape::Polygon {
+                    points: vec![[310.0, 0.0], [455.0, 0.0], [770.0, 540.0], [585.0, 540.0]],
+                    fill: [255, 228, 165, 190],
+                    stroke: None,
+                    stroke_width: 0.0,
+                },
+                // 地面暖光漫反射柔光带（微暖底部空气感）
+                VectorShape::Polygon {
+                    points: vec![[0.0, 428.0], [960.0, 428.0], [960.0, 540.0], [0.0, 540.0]],
+                    fill: [255, 206, 138, 65],
+                    stroke: None,
+                    stroke_width: 0.0,
+                },
+            ],
+        },
+        ..Default::default()
+    };
+    sunbeams_track.effects = LayerEffects {
+        blur_px: 18.0,
+        ..Default::default()
+    };
+    tracks.push(sunbeams_track);
 
     // 12) 动感摄影机（跟拍追逐 + 104 帧撞墙剧烈阻尼震屏 + 稳住收尾双人喜剧构图）
     let mut cam = Camera2D::centered(w, h);

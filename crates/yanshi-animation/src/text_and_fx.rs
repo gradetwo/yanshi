@@ -316,6 +316,9 @@ pub struct LayerEffects {
     /// 实时绿幕/蓝幕/白纸色度抠像（支持溢色抑制与可选边缘洪泛去背，在投影/轮廓光之前生效）。
     #[serde(default)]
     pub chroma_key: Option<ChromaKey>,
+    /// 白底抠图半透明边缘去白边强度（0.0..=1.0，默认 0.0 关闭；推荐 0.65..0.90 消除浅色毛边光晕）。
+    #[serde(default)]
+    pub defringe_strength: f32,
 }
 
 /// 绿幕/蓝幕/白纸实时色度抠像配置。
@@ -383,6 +386,7 @@ impl LayerEffects {
             && self.cast_shadow.is_none()
             && self.color_adjust.is_none()
             && self.chroma_key.is_none()
+            && self.defringe_strength < 0.01
     }
 
     #[must_use]
@@ -412,6 +416,7 @@ impl LayerEffects {
             || self.cast_shadow.is_some()
             || self.color_adjust.is_some()
             || self.chroma_key.is_some()
+            || self.defringe_strength >= 0.01
             || self.rim_light.is_some_and(|r| !r.follow_point_light)
     }
 }
@@ -1608,6 +1613,11 @@ pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEf
         apply_chroma_key_in_place(buf, w, h, ck);
     }
 
+    // -1.5 白底抠图半透明边缘去白边（消除浅色抗锯齿光晕，避免角色在暖色地面上呈“贴纸白边”）
+    if fx.defringe_strength >= 0.01 {
+        apply_edge_defringe_in_place(buf, fx.defringe_strength);
+    }
+
     // -1. 单轨道独立调色（亮度/对比度/饱和度/色相偏移）
     if let Some(adj) = fx.color_adjust {
         apply_track_color_adjust_in_place(buf, adj);
@@ -1643,9 +1653,12 @@ pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEf
         }
     }
 
-    // 1.8 角色脚底斜向地面投影（垫在原图层下方）
-    if let Some(cs) = fx.cast_shadow {
-        apply_cast_shadow_in_place(buf, w, h, cs);
+    // 1.8 若无镜面倒影，直接原地绘制角色脚底斜向地面投影 + Contact AO（零整画布拷贝）
+    let defer_cast_shadow = fx.cast_shadow.is_some() && fx.reflection.is_some();
+    if !defer_cast_shadow {
+        if let Some(cs) = fx.cast_shadow {
+            apply_cast_shadow_in_place(buf, w, h, cs);
+        }
     }
 
     // 2. 投影、外发光与镜面倒影（均垫在原图层下方）
@@ -1653,7 +1666,7 @@ pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEf
         return;
     }
 
-    let orig = buf.to_vec();
+    let mut orig = buf.to_vec();
     let len = (w as usize) * (h as usize);
     let mut base = vec![0u8; len * 4];
 
@@ -1760,6 +1773,13 @@ pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEf
                     }
                 }
             }
+        }
+    }
+
+    // 若同时开启镜面倒影与地面投影，先以纯净角色脚底生成倒影，再为角色叠加地面投影与 Contact AO，保证物理叠层顺序：倒影 -> 投影/AO -> 角色
+    if defer_cast_shadow {
+        if let Some(cs) = fx.cast_shadow {
+            apply_cast_shadow_in_place(&mut orig, w, h, cs);
         }
     }
 
@@ -2197,7 +2217,36 @@ pub fn apply_rim_light_in_place(
     }
 }
 
-/// 在角色/物体脚底生成斜向压扁的地面投影（垫在原图层下方）。
+/// 消除白底抠图角色半透明外轮廓上的浅色抗锯齿白边（Edge Defringe）。
+pub fn apply_edge_defringe_in_place(buf: &mut [u8], strength: f32) {
+    let s = strength.clamp(0.0, 1.0);
+    if s <= 0.005 {
+        return;
+    }
+    for px in buf.chunks_exact_mut(4) {
+        let a = px[3];
+        if a == 0 || a >= 242 {
+            continue;
+        }
+        let af = f32::from(a) / 255.0;
+        let r = f32::from(px[0]) / 255.0;
+        let g = f32::from(px[1]) / 255.0;
+        let b = f32::from(px[2]) / 255.0;
+        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if luma > 0.52 {
+            let edge_w = (1.0 - af).powf(0.75) * ((luma - 0.52) / 0.48).clamp(0.0, 1.0) * s;
+            let keep = (1.0 - edge_w * 0.72).clamp(0.22, 1.0);
+            px[0] = ((r * keep) * 255.0).clamp(0.0, 255.0) as u8;
+            px[1] = ((g * keep * 0.96) * 255.0).clamp(0.0, 255.0) as u8;
+            px[2] = ((b * keep * 0.90) * 255.0).clamp(0.0, 255.0) as u8;
+            if a < 110 && luma > 0.78 {
+                px[3] = (f32::from(a) * (1.0 - 0.55 * s)).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// 在角色/物体脚底生成双层地面融合阴影：定向柔和长投影（带距脚渐弱半影）+ 贴地紧实接触遮蔽（Contact AO）。
 pub fn apply_cast_shadow_in_place(buf: &mut [u8], w: u32, h: u32, cs: CastShadow) {
     if w < 2 || h < 2 || cs.opacity <= 0.005 || cs.color[3] == 0 {
         return;
@@ -2245,37 +2294,82 @@ pub fn apply_cast_shadow_in_place(buf: &mut [u8], w: u32, h: u32, cs: CastShadow
     let sh_h = sh_y1 - sh_y0;
     let mut sh_buf = vec![0u8; sh_w * sh_h * 4];
 
+    let mut ao_buf = vec![0u8; sh_w * sh_h * 4];
+    let ao_band = (dy_max * 0.085).clamp(6.0, 26.0);
+    let ao_op = (op * 1.55).clamp(0.0, 0.88);
+    let ao_blur_r = (blur_r / 3).clamp(1, 3);
+
     for sy in min_y..max_y {
         let dy_from_feet = (max_y as f32) - (sy as f32);
         let ty = (base_y + dy_from_feet * scale_y).round() as i32;
-        if ty < sh_y0 as i32 || ty >= sh_y1 as i32 {
-            continue;
-        }
         let sx_shift = dy_from_feet * skew_x;
+        let dist_atten = (1.0 - 0.36 * (dy_from_feet / dy_max.max(1.0))).clamp(0.45, 1.0);
         let src_row = sy * wi * 4;
-        let dst_row = ((ty as usize) - sh_y0) * sh_w * 4;
+        let in_cast = ty >= sh_y0 as i32 && ty < sh_y1 as i32;
+        let in_ao = dy_from_feet <= ao_band;
+        let dst_row = if in_cast { ((ty as usize) - sh_y0) * sh_w * 4 } else { 0 };
+        let ao_ty = (base_y + dy_from_feet * (scale_y * 0.35) - 1.5).round() as i32;
+        let ao_valid = in_ao && ao_ty >= sh_y0 as i32 && ao_ty < sh_y1 as i32;
+        let ao_row = if ao_valid { ((ao_ty as usize) - sh_y0) * sh_w * 4 } else { 0 };
+
         for sx in min_x..max_x {
             let a = buf[src_row + sx * 4 + 3];
             if a == 0 {
                 continue;
             }
-            let tx = (sx as f32 + sx_shift).round() as i32;
-            if tx < sh_x0 as i32 || tx >= sh_x1 as i32 {
-                continue;
+            if in_cast {
+                let tx = (sx as f32 + sx_shift).round() as i32;
+                if tx >= sh_x0 as i32 && tx < sh_x1 as i32 {
+                    let sa = (f32::from(a) * op * dist_atten).clamp(0.0, 255.0) as u8;
+                    let doff = dst_row + ((tx as usize) - sh_x0) * 4;
+                    if sa > sh_buf[doff + 3] {
+                        sh_buf[doff] = cs.color[0];
+                        sh_buf[doff + 1] = cs.color[1];
+                        sh_buf[doff + 2] = cs.color[2];
+                        sh_buf[doff + 3] = sa;
+                    }
+                }
             }
-            let sa = (f32::from(a) * op).clamp(0.0, 255.0) as u8;
-            let doff = dst_row + ((tx as usize) - sh_x0) * 4;
-            if sa > sh_buf[doff + 3] {
-                sh_buf[doff] = cs.color[0];
-                sh_buf[doff + 1] = cs.color[1];
-                sh_buf[doff + 2] = cs.color[2];
-                sh_buf[doff + 3] = sa;
+            if ao_valid {
+                let ao_tx = (sx as f32 + sx_shift * 0.18).round() as i32;
+                if ao_tx >= sh_x0 as i32 && ao_tx < sh_x1 as i32 {
+                    let contact_w = (1.0 - dy_from_feet / ao_band).clamp(0.0, 1.0);
+                    let ao_a = (f32::from(a) * ao_op * contact_w).clamp(0.0, 255.0) as u8;
+                    let aoff = ao_row + ((ao_tx as usize) - sh_x0) * 4;
+                    if ao_a > ao_buf[aoff + 3] {
+                        ao_buf[aoff] = (f32::from(cs.color[0]) * 0.65) as u8;
+                        ao_buf[aoff + 1] = (f32::from(cs.color[1]) * 0.65) as u8;
+                        ao_buf[aoff + 2] = (f32::from(cs.color[2]) * 0.65) as u8;
+                        ao_buf[aoff + 3] = ao_a;
+                    }
+                }
             }
         }
     }
 
     if blur_r > 0 {
         box_blur_premul(&mut sh_buf, sh_w as u32, sh_h as u32, blur_r);
+    }
+    if ao_blur_r > 0 {
+        box_blur_premul(&mut ao_buf, sh_w as u32, sh_h as u32, ao_blur_r);
+    }
+    for i in 0..(sh_w * sh_h) {
+        let off = i * 4;
+        let aa = ao_buf[off + 3];
+        if aa == 0 {
+            continue;
+        }
+        let a_f = f32::from(aa) / 255.0;
+        let s_f = f32::from(sh_buf[off + 3]) / 255.0;
+        let out_a = a_f + s_f * (1.0 - a_f);
+        if out_a > 1e-5 {
+            let inv = 1.0 / out_a;
+            let sw = s_f * (1.0 - a_f);
+            for c in 0..3 {
+                sh_buf[off + c] = ((f32::from(ao_buf[off + c]) * a_f + f32::from(sh_buf[off + c]) * sw) * inv).clamp(0.0, 255.0) as u8;
+            }
+            sh_buf[off + 3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
+        }
     }
 
     for ly in 0..sh_h {
@@ -2584,5 +2678,48 @@ mod tests {
         );
         let after = buf.chunks_exact(4).filter(|p| p[3] > 10).count();
         assert!(after >= before);
+    }
+
+    #[test]
+    fn test_grounding_contact_ao_and_edge_defringe() {
+        let mut edge = vec![248u8, 248, 248, 90, 40, 30, 20, 255];
+        apply_edge_defringe_in_place(&mut edge, 0.85);
+        assert!(edge[0] < 160, "white fringe should be darkened, got {}", edge[0]);
+        assert!(edge[3] < 80, "thin white halo alpha should tighten, got {}", edge[3]);
+        assert_eq!(&edge[4..8], &[40, 30, 20, 255], "opaque core must stay intact");
+
+        let (w, h) = (64u32, 64u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        for y in 16..36 {
+            for x in 24..40 {
+                let off = ((y * w + x) * 4) as usize;
+                buf[off] = 180;
+                buf[off + 1] = 150;
+                buf[off + 2] = 120;
+                buf[off + 3] = 255;
+            }
+        }
+        let fx = LayerEffects {
+            cast_shadow: Some(CastShadow {
+                skew_x: 0.4,
+                scale_y: 0.25,
+                offset_y: 0.0,
+                opacity: 0.38,
+                blur_px: 3.0,
+                color: [42, 24, 10, 255],
+            }),
+            reflection: Some(Reflection {
+                gap_px: 0.0,
+                height_ratio: 0.25,
+                opacity: 0.15,
+                blur_px: 2.0,
+            }),
+            ..Default::default()
+        };
+        apply_layer_effects_in_place(&mut buf, w, h, &fx);
+        let foot_off = ((36 * w + 32) * 4) as usize;
+        assert!(buf[foot_off + 3] > 60, "expected strong contact shadow/AO at feet, got alpha={}", buf[foot_off + 3]);
+        let core_off = ((26 * w + 32) * 4) as usize;
+        assert_eq!(buf[core_off + 3], 255);
     }
 }

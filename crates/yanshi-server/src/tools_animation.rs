@@ -980,6 +980,7 @@ fn parse_layer_effects(val: Option<&Value>, fps: u32, total_frames: u32) -> Resu
             })?),
             None => None,
         },
+        defringe_strength: obj.get("defringe_strength").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) as f32,
     })
 }
 

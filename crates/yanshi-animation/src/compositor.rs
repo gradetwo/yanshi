@@ -100,6 +100,38 @@ impl AnimationEngine {
                         buf.resize((bw as usize) * (bh as usize) * 4, 0);
                     }
                     if track.effects.has_static_effects() {
+                        // 为紧裁切的 BitmapRgba 自动向右/向下留出投影与倒影安全区（左上角原点不变，绝不偏移角色坐标！）
+                        let mut pad_r = 0u32;
+                        let mut pad_b = 0u32;
+                        if let Some(cs) = track.effects.cast_shadow {
+                            let blur_pad = cs.blur_px.max(0.0) * 3.0 + 16.0;
+                            let b_need = (bh as f32 * cs.scale_y.clamp(0.06, 0.9) + cs.offset_y.max(0.0) + blur_pad).ceil() as u32;
+                            let r_need = if cs.skew_x > 0.0 {
+                                (bh as f32 * cs.skew_x.clamp(0.0, 2.5) + blur_pad).ceil() as u32
+                            } else {
+                                blur_pad.ceil() as u32
+                            };
+                            pad_b = pad_b.max(b_need);
+                            pad_r = pad_r.max(r_need);
+                        }
+                        if let Some(refl) = track.effects.reflection {
+                            let b_need = (bh as f32 * refl.height_ratio.clamp(0.05, 1.0) + refl.gap_px.max(0.0) + refl.blur_px.max(0.0) * 3.0 + 16.0).ceil() as u32;
+                            pad_b = pad_b.max(b_need);
+                        }
+                        if pad_r > 0 || pad_b > 0 {
+                            let new_w = bw.saturating_add(pad_r.min(bw.max(64) * 2));
+                            let new_h = bh.saturating_add(pad_b.min(bh.max(64) * 2));
+                            let mut padded = vec![0u8; (new_w as usize) * (new_h as usize) * 4];
+                            let src_stride = (bw as usize) * 4;
+                            let dst_stride = (new_w as usize) * 4;
+                            for y in 0..(bh as usize) {
+                                padded[y * dst_stride..y * dst_stride + src_stride]
+                                    .copy_from_slice(&buf[y * src_stride..(y + 1) * src_stride]);
+                            }
+                            bw = new_w;
+                            bh = new_h;
+                            buf = padded;
+                        }
                         apply_layer_effects_in_place(&mut buf, bw, bh, &track.effects);
                         prebaked_effects.insert(track.id.clone());
                     }
