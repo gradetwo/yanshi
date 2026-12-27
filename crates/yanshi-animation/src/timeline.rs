@@ -1038,6 +1038,9 @@ pub struct Track {
     /// 可选轨道蒙版边缘软羽化半径（像素，0=硬边，>0.5 启用可分离羽化模糊）。
     #[serde(default)]
     pub matte_feather_px: f32,
+    /// 可选逐像素流体风场形变（让手绘原画中的围巾、发丝、芦苇、水面与云雾柔顺飘动）。
+    #[serde(default)]
+    pub wind_warp: Option<WindWarp>,
     pub content: TrackKind,
 }
 
@@ -1694,5 +1697,65 @@ mod tests {
         assert!(xm > 70.0 && xm < 150.0 && ym > 0.0 && ym < 60.0);
         assert!(a0.unwrap().abs() < 20.0);
         assert!(am.unwrap() > 10.0 && a1.unwrap() > 25.0);
+    }
+}
+
+/// 逐像素流体风场形变配置（适用于手绘水彩/原画位图中的围巾、发丝、芦苇、水面与云海）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindWarp {
+    /// 水平最大位移幅度（像素，默认 0.0）。
+    #[serde(default)]
+    pub amp_x: f32,
+    /// 垂直最大位移幅度（像素，默认 6.0）。
+    #[serde(default = "default_wind_amp_y")]
+    pub amp_y: f32,
+    /// 空间波频（弧度/像素，默认 0.018）。
+    #[serde(default = "default_wind_spatial_freq")]
+    pub spatial_freq: f32,
+    /// 时间波频（Hz，默认 0.9）。
+    #[serde(default = "default_wind_speed_hz")]
+    pub speed_hz: f32,
+    /// 风波传播方向角（度，0=向右，180=向左飘动，默认 180.0）。
+    #[serde(default = "default_wind_angle_deg")]
+    pub angle_deg: f32,
+    /// 生效区域边界（归一化 0.0..1.0，外部平滑衰减至 0，保证主体/窗框稳固不动）。
+    #[serde(default)]
+    pub region_x_min: f32,
+    #[serde(default = "default_wind_one")]
+    pub region_x_max: f32,
+    #[serde(default)]
+    pub region_y_min: f32,
+    #[serde(default = "default_wind_one")]
+    pub region_y_max: f32,
+    /// 区域边缘羽化宽度（归一化 0.0..0.5，默认 0.10）。
+    #[serde(default = "default_wind_feather")]
+    pub feather: f32,
+    /// 锚定梯度模式：0=均匀，1=右锚向左渐强（向左飘围巾），2=左锚向右渐强，3=底锚向上渐强（芦苇/树冠）。
+    #[serde(default)]
+    pub anchor_mode: u8,
+}
+
+fn default_wind_amp_y() -> f32 { 6.0 }
+fn default_wind_spatial_freq() -> f32 { 0.018 }
+fn default_wind_speed_hz() -> f32 { 0.9 }
+fn default_wind_angle_deg() -> f32 { 180.0 }
+fn default_wind_one() -> f32 { 1.0 }
+fn default_wind_feather() -> f32 { 0.10 }
+
+impl Default for WindWarp {
+    fn default() -> Self {
+        Self {
+            amp_x: 0.0,
+            amp_y: 6.0,
+            spatial_freq: 0.018,
+            speed_hz: 0.9,
+            angle_deg: 180.0,
+            region_x_min: 0.0,
+            region_x_max: 1.0,
+            region_y_min: 0.0,
+            region_y_max: 1.0,
+            feather: 0.10,
+            anchor_mode: 0,
+        }
     }
 }

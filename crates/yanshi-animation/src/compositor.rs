@@ -835,7 +835,13 @@ impl AnimationEngine {
                     if bb.is_none() {
                         continue;
                     }
-                    (*cw, *ch, Cow::Borrowed(buf.as_slice()), (0.0f32, 0.0f32), bb)
+                    if let Some(warp) = track.wind_warp {
+                        let t_sec = q_frame as f32 / self.project.fps.max(1) as f32;
+                        let warped = apply_wind_warp(buf, *cw, *ch, &warp, t_sec);
+                        (*cw, *ch, Cow::Owned(warped), (0.0f32, 0.0f32), None)
+                    } else {
+                        (*cw, *ch, Cow::Borrowed(buf.as_slice()), (0.0f32, 0.0f32), bb)
+                    }
                 }
                 TrackKind::Text {
                     typewriter: false,
@@ -5261,4 +5267,108 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
         heavy_tracks,
         layout_warnings,
     }
+}
+
+fn smoothstep01(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// 逐像素流体风场双线性形变（多谐波风场 + 空间羽化遮罩 + 锚定梯度）。
+fn apply_wind_warp(
+    src: &[u8],
+    w: u32,
+    h: u32,
+    warp: &crate::timeline::WindWarp,
+    time_sec: f32,
+) -> Vec<u8> {
+    let wi = w as usize;
+    let hi = h as usize;
+    if wi == 0 || hi == 0 || src.len() < wi * hi * 4 {
+        return src.to_vec();
+    }
+    let mut out = src.to_vec();
+    let wf = (wi - 1).max(1) as f32;
+    let hf = (hi - 1).max(1) as f32;
+    let feather = warp.feather.clamp(0.005, 0.5);
+    let ang = warp.angle_deg.to_radians();
+    let dir_x = ang.cos();
+    let dir_y = ang.sin();
+    let omega = std::f32::consts::TAU * warp.speed_hz;
+    let k = warp.spatial_freq;
+
+    let rx0 = warp.region_x_min.clamp(0.0, 1.0);
+    let rx1 = warp.region_x_max.clamp(rx0 + 0.001, 1.0);
+    let ry0 = warp.region_y_min.clamp(0.0, 1.0);
+    let ry1 = warp.region_y_max.clamp(ry0 + 0.001, 1.0);
+
+    // 仅遍历可能受风场影响的包围盒行，其余像素直接复用 memcpy 结果
+    let y_start = ((ry0 - feather).clamp(0.0, 1.0) * hf).floor() as usize;
+    let y_end = (((ry1 + feather).clamp(0.0, 1.0) * hf).ceil() as usize).min(hi - 1);
+    let x_start = ((rx0 - feather).clamp(0.0, 1.0) * wf).floor() as usize;
+    let x_end = (((rx1 + feather).clamp(0.0, 1.0) * wf).ceil() as usize).min(wi - 1);
+
+    for y in y_start..=y_end {
+        let ny = y as f32 / hf;
+        let wy = smoothstep01((ny - (ry0 - feather)) / feather)
+            * smoothstep01(((ry1 + feather) - ny) / feather);
+        if wy <= 1e-4 {
+            continue;
+        }
+        let yf = y as f32;
+        for x in x_start..=x_end {
+            let nx = x as f32 / wf;
+            let wx = smoothstep01((nx - (rx0 - feather)) / feather)
+                * smoothstep01(((rx1 + feather) - nx) / feather);
+            let mut weight = wx * wy;
+            if weight <= 1e-4 {
+                continue;
+            }
+            let anchor_gain = match warp.anchor_mode {
+                1 => smoothstep01((rx1 - nx) / (rx1 - rx0).max(0.001)),
+                2 => smoothstep01((nx - rx0) / (rx1 - rx0).max(0.001)),
+                3 => smoothstep01((ry1 - ny) / (ry1 - ry0).max(0.001)),
+                _ => 1.0,
+            };
+            weight *= anchor_gain;
+            if weight <= 1e-4 {
+                continue;
+            }
+            let xf = x as f32;
+            let proj = xf * dir_x + yf * dir_y;
+            let cross = -xf * dir_y + yf * dir_x;
+            let w1 = (proj * k - omega * time_sec).sin();
+            let w2 = (proj * (k * 1.93) - omega * 1.47 * time_sec + cross * (k * 0.45) + 1.3).sin();
+            let wave = w1 * 0.68 + w2 * 0.32;
+            let wave_x = (proj * (k * 1.31) - omega * 1.13 * time_sec + 0.7).cos() * 0.7 + w2 * 0.3;
+
+            let sx = (xf - warp.amp_x * wave_x * weight).clamp(0.0, wf);
+            let sy = (yf - warp.amp_y * wave * weight).clamp(0.0, hf);
+
+            let x0 = sx.floor() as usize;
+            let y0 = sy.floor() as usize;
+            let x1 = (x0 + 1).min(wi - 1);
+            let y1 = (y0 + 1).min(hi - 1);
+            let fx = sx - x0 as f32;
+            let fy = sy - y0 as f32;
+            let w00 = (1.0 - fx) * (1.0 - fy);
+            let w10 = fx * (1.0 - fy);
+            let w01 = (1.0 - fx) * fy;
+            let w11 = fx * fy;
+
+            let i00 = (y0 * wi + x0) * 4;
+            let i10 = (y0 * wi + x1) * 4;
+            let i01 = (y1 * wi + x0) * 4;
+            let i11 = (y1 * wi + x1) * 4;
+            let dst = (y * wi + x) * 4;
+            for c in 0..4 {
+                let v = src[i00 + c] as f32 * w00
+                    + src[i10 + c] as f32 * w10
+                    + src[i01 + c] as f32 * w01
+                    + src[i11 + c] as f32 * w11;
+                out[dst + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
 }

@@ -36,6 +36,7 @@ fn base_track(id: &str, name: &str, z_index: i32, content: TrackKind) -> Track {
         matte_track_id: None,
         matte_inverted: false,
         matte_feather_px: 0.0,
+                    wind_warp: None,
         content,
     }
 }

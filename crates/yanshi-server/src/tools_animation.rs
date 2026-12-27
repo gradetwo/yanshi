@@ -21,7 +21,7 @@ use yanshi_animation::{
     AnimationEngine, AnimationProject,
     BlendMode, Camera2D, CastShadow, DropShadow, Easing, ExportFormat, ExportOptions, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, LayerEffects, LightSweep, LoopMode, MotionPath,
-    OnionSkinConfig, Oscillate2D, OuterGlow, PaperLockMode, ParticleKind, PostProcess, Reflection,
+    OnionSkinConfig, Oscillate2D, WindWarp, OuterGlow, PaperLockMode, ParticleKind, PostProcess, Reflection,
     RevealKind, RevealMask, RimLight, TextAlign, TextStaggerMode, Track, TrackColorAdjust, TrackKind, Transform2D,
     TransitionClip, TransitionKind,
 };
@@ -1039,6 +1039,38 @@ fn encode_bitmap_png_b64(w: u32, h: u32, rgba: &[u8]) -> String {
     }
 }
 
+
+fn parse_wind_warp(val: Option<&Value>) -> Result<Option<WindWarp>> {
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    let Some(obj) = v.as_object() else {
+        return Err(err_detail!(InvalidArgument, "wind_warp 必须是 JSON 对象"));
+    };
+    let f = |k: &str, fb: f32| -> f32 {
+        obj.get(k).and_then(Value::as_f64).map(|n| n as f32).unwrap_or(fb)
+    };
+    let u = |k: &str, fb: u8| -> u8 {
+        obj.get(k).and_then(Value::as_u64).map(|n| n as u8).unwrap_or(fb)
+    };
+    Ok(Some(WindWarp {
+        amp_x: f("amp_x", 0.0),
+        amp_y: f("amp_y", 6.0),
+        spatial_freq: f("spatial_freq", 0.018),
+        speed_hz: f("speed_hz", 0.9),
+        angle_deg: f("angle_deg", 180.0),
+        region_x_min: f("region_x_min", 0.0),
+        region_x_max: f("region_x_max", 1.0),
+        region_y_min: f("region_y_min", 0.0),
+        region_y_max: f("region_y_max", 1.0),
+        feather: f("feather", 0.10),
+        anchor_mode: u("anchor_mode", 0),
+    }))
+}
+
 fn parse_oscillate(val: Option<&Value>) -> Result<Option<Oscillate2D>> {
     let Some(v) = val else {
         return Ok(None);
@@ -1710,6 +1742,7 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                     matte_track_id: None,
                     matte_inverted: false,
                     matte_feather_px: 0.0,
+                    wind_warp: None,
                     content: TrackKind::BitmapRgba {
                         width: rw,
                         height: rh,
@@ -2609,7 +2642,23 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                         .unwrap_or(0.0) as f32,
                 }
             }
-            "particles" => {
+            "bitmap_rgba" | "image" => {
+            let fp = args
+                .get("file_path")
+                .or_else(|| args.get("image_path"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let w = args.get("width").and_then(Value::as_u64).unwrap_or(1280) as u32;
+            let h = args.get("height").and_then(Value::as_u64).unwrap_or(720) as u32;
+            TrackKind::BitmapRgba {
+                width: w,
+                height: h,
+                rgba_b64: String::new(),
+                file_path: fp,
+                source_layer_id: None,
+            }
+        }
+        "particles" => {
                 let particle_kind = match args
                     .get("particle_kind")
                     .and_then(Value::as_str)
@@ -2755,6 +2804,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
     let reveal_mask = parse_reveal_mask(args.get("reveal_mask"), proj_fps_for_time, proj_total_for_time)?;
     let effects = parse_layer_effects(args.get("effects"), proj_fps_for_time, proj_total_for_time)?;
     let oscillate = parse_oscillate(args.get("oscillate"))?;
+    let wind_warp = parse_wind_warp(args.get("wind_warp"))?;
     let matte_track_id = args
         .get("matte_track_id")
         .and_then(Value::as_str)
@@ -2832,6 +2882,9 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 if args.contains_key("matte_feather_px") {
                     existing.matte_feather_px = matte_feather_px;
                 }
+                if args.contains_key("wind_warp") {
+                    existing.wind_warp = wind_warp;
+                }
                 if let Some(tf_val) = args.get("transform") {
                     let base_tf = existing.transform.sample(0.0);
                     let pw = proj.width as f32;
@@ -2882,6 +2935,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             matte_track_id,
             matte_inverted,
             matte_feather_px,
+            wind_warp,
             content,
         };
         if let Some(kfs) = inline_keyframes {

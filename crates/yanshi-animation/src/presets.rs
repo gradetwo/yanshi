@@ -63,6 +63,7 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::StaticShapes {
             canvas_w: width,
             canvas_h: height,
@@ -135,6 +136,7 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::InkPhysics {
             canvas_w: width,
             canvas_h: height,
@@ -267,6 +269,7 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::VectorMorph {
             canvas_w: width,
             canvas_h: height,
@@ -370,6 +373,7 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::Group,
     });
 
@@ -478,6 +482,7 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::Rigged {
             canvas_w: width,
             canvas_h: height,
@@ -506,6 +511,7 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::CelSequence {
             canvas_w: width,
             canvas_h: height,
@@ -630,6 +636,7 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::Group,
     });
 
@@ -692,6 +699,7 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::Rigged {
                 canvas_w: width,
                 canvas_h: height,
@@ -721,6 +729,7 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::StaticShapes {
             canvas_w: width,
             canvas_h: height,
@@ -770,6 +779,7 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::Particles {
             canvas_w: width,
             canvas_h: height,
@@ -811,6 +821,7 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::Text {
             canvas_w: width,
             canvas_h: height,
@@ -1130,6 +1141,7 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::InkPhysics {
                 canvas_w: width,
                 canvas_h: height,
@@ -1180,6 +1192,7 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::Group,
         },
         Track {
@@ -1202,6 +1215,7 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::StaticShapes {
                 canvas_w: width,
                 canvas_h: height,
@@ -1246,6 +1260,7 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::Group,
         },
         // 3a. 瓶身与瓶盖（子元素）
@@ -1269,6 +1284,7 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::StaticShapes {
                 canvas_w: width,
                 canvas_h: height,
@@ -1355,6 +1371,7 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::Particles {
             canvas_w: width,
             canvas_h: height,
@@ -1395,6 +1412,7 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::Particles {
             canvas_w: width,
             canvas_h: height,
@@ -1462,6 +1480,7 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::Text {
             canvas_w: width,
             canvas_h: height,
@@ -1639,6 +1658,7 @@ pub fn cartoon_rig_bounce(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::Rigged {
                 canvas_w: width,
                 canvas_h: height,
@@ -1665,6 +1685,7 @@ pub fn cartoon_rig_bounce(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+                    wind_warp: None,
         content: TrackKind::VectorMorph {
                 canvas_w: width,
                 canvas_h: height,
