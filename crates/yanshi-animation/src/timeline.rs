@@ -562,6 +562,25 @@ pub enum TrackKind {
         #[serde(default = "default_particle_seed")]
         seed: u64,
     },
+    /// 世界空间统一光影遮罩轨（铁丝网/百叶窗/树影 Gobo，推荐 `BlendMode::Multiply` 置于角色之上，把角色与背景焊入同一光影）。
+    GoboShadow {
+        canvas_w: u32,
+        canvas_h: u32,
+        #[serde(default)]
+        pattern: crate::atmosphere_and_gauges::GoboPattern,
+        #[serde(default = "default_gobo_angle")]
+        angle_deg: f32,
+        #[serde(default = "default_gobo_spacing")]
+        spacing_px: f32,
+        #[serde(default = "default_gobo_bar")]
+        bar_width_px: f32,
+        #[serde(default = "default_gobo_soft")]
+        softness_px: f32,
+        #[serde(default = "default_gobo_color")]
+        shadow_color: [u8; 4],
+        #[serde(default)]
+        drift_speed: f32,
+    },
     /// 体积光柱 / 丁达尔光束轨（适合暗室窗光、天降神光与领域展开氛围）。
     VolumetricRays {
         canvas_w: u32,
@@ -1479,7 +1498,15 @@ pub enum TransitionKind {
     GlowDissolve,
     /// 闪光灯快门瞬切覆盖层（非缩短型接缝 Overlay，适合三连闪切/高对比硬切）。
     FlashCut,
+    /// 黄昏/逆光暖色镜头漏光扫过转场（适合日系 PV 情绪切镜）。
+    LightLeak,
 }
+
+fn default_gobo_angle() -> f32 { 35.0 }
+fn default_gobo_spacing() -> f32 { 44.0 }
+fn default_gobo_bar() -> f32 { 6.0 }
+fn default_gobo_soft() -> f32 { 3.5 }
+fn default_gobo_color() -> [u8; 4] { [62, 52, 74, 185] }
 
 /// 单段转场配置（峰值在 `(start_frame + end_frame)/2` 处，适合覆盖镜头切点）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

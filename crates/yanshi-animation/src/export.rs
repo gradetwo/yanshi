@@ -52,6 +52,131 @@ impl ExportFormat {
     }
 }
 
+/// 音轨片段（支持 BGM 与多条 SFX 混音、裁剪、淡入淡出与循环封装进 MP4/WebM）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AudioClip {
+    /// 音频文件路径（WAV / MP3 / AAC / FLAC / OGG 等 FFmpeg 支持格式）。
+    pub path: String,
+    /// 在成片时间轴上的起播时间（秒，默认 0.0）。
+    #[serde(default)]
+    pub start_sec: f32,
+    /// 音频素材内部裁剪起点（秒，默认 0.0）。
+    #[serde(default)]
+    pub trim_in_sec: f32,
+    /// 可选最大播放时长（秒；None 表示播至素材或成片末尾）。
+    #[serde(default)]
+    pub duration_sec: Option<f32>,
+    /// 音量倍率（0.0..=3.0，默认 1.0）。
+    #[serde(default = "default_audio_vol")]
+    pub volume: f32,
+    /// 淡入时长（秒，默认 0.0）。
+    #[serde(default)]
+    pub fade_in_sec: f32,
+    /// 淡出时长（秒，默认 0.0）。
+    #[serde(default)]
+    pub fade_out_sec: f32,
+    /// 是否循环铺满整个视频时长（适合 BGM）。
+    #[serde(default)]
+    pub loop_audio: bool,
+}
+
+fn default_audio_vol() -> f32 { 1.0 }
+
+impl Default for AudioClip {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            start_sec: 0.0,
+            trim_in_sec: 0.0,
+            duration_sec: None,
+            volume: 1.0,
+            fade_in_sec: 0.0,
+            fade_out_sec: 0.0,
+            loop_audio: false,
+        }
+    }
+}
+
+/// 为 FFmpeg 命令附加多音轨输入与滤镜混音封装参数（支持 MP4 AAC / WebM Opus / ProRes PCM）。
+pub(crate) fn append_ffmpeg_audio_args(
+    cmd: &mut Command,
+    audio_tracks: &[AudioClip],
+    total_duration_sec: f32,
+    format: ExportFormat,
+) -> bool {
+    let valid: Vec<&AudioClip> = audio_tracks
+        .iter()
+        .filter(|a| !a.path.trim().is_empty() && Path::new(&a.path).exists())
+        .collect();
+    if valid.is_empty() {
+        return false;
+    }
+    for clip in &valid {
+        if clip.loop_audio {
+            cmd.args(["-stream_loop", "-1"]);
+        }
+        if clip.trim_in_sec > 0.01 {
+            cmd.args(["-ss", &format!("{:.3}", clip.trim_in_sec)]);
+        }
+        cmd.args(["-i", &clip.path]);
+    }
+    let mut filters = Vec::new();
+    let mut labels = Vec::new();
+    for (idx, clip) in valid.iter().enumerate() {
+        let in_idx = idx + 1;
+        let lbl = format!("a{idx}");
+        let mut chain = Vec::new();
+        let max_dur = clip
+            .duration_sec
+            .unwrap_or((total_duration_sec - clip.start_sec.max(0.0)).max(0.1))
+            .max(0.05);
+        chain.push(format!("atrim=0:{max_dur:.3}"));
+        chain.push("asetpts=PTS-STARTPTS".to_string());
+        if (clip.volume - 1.0).abs() > 0.01 {
+            chain.push(format!("volume={:.3}", clip.volume.clamp(0.0, 4.0)));
+        }
+        if clip.fade_in_sec > 0.01 {
+            chain.push(format!("afade=t=in:st=0:d={:.3}", clip.fade_in_sec.min(max_dur)));
+        }
+        if clip.fade_out_sec > 0.01 {
+            let st = (max_dur - clip.fade_out_sec).max(0.0);
+            chain.push(format!("afade=t=out:st={st:.3}:d={:.3}", clip.fade_out_sec.min(max_dur)));
+        }
+        if clip.start_sec > 0.005 {
+            let ms = (clip.start_sec * 1000.0).round() as u64;
+            chain.push(format!("adelay={ms}|{ms}"));
+        }
+        filters.push(format!("[{in_idx}:a]{}[{lbl}]", chain.join(",")));
+        labels.push(format!("[{lbl}]"));
+    }
+    if valid.len() == 1 {
+        let last = labels[0].clone();
+        cmd.args(["-filter_complex", &filters.join(";")]);
+        cmd.args(["-map", "0:v:0", "-map", &last]);
+    } else {
+        let mix = format!(
+            "{}amix=inputs={}:duration=longest:normalize=0[aout]",
+            labels.join(""),
+            valid.len()
+        );
+        filters.push(mix);
+        cmd.args(["-filter_complex", &filters.join(";")]);
+        cmd.args(["-map", "0:v:0", "-map", "[aout]"]);
+    }
+    match format {
+        ExportFormat::WebmVp9Alpha => {
+            cmd.args(["-c:a", "libopus", "-b:a", "160k", "-shortest"]);
+        }
+        ExportFormat::ProRes4444Alpha => {
+            cmd.args(["-c:a", "pcm_s16le", "-shortest"]);
+        }
+        _ => {
+            cmd.args(["-c:a", "aac", "-b:a", "192k", "-shortest"]);
+        }
+    }
+    true
+}
+
 /// 导出配置。
 #[derive(Debug, Clone, Copy)]
 pub struct ExportOptions {
@@ -119,6 +244,16 @@ pub fn export_animation(
     engine: &mut AnimationEngine,
     output_path: &Path,
     opts: ExportOptions,
+) -> Result<ExportReport, ExportError> {
+    export_animation_with_audio(engine, output_path, opts, &[])
+}
+
+/// 导出动画工程并可选混入多条 BGM/SFX 音轨。
+pub fn export_animation_with_audio(
+    engine: &mut AnimationEngine,
+    output_path: &Path,
+    opts: ExportOptions,
+    audio_tracks: &[AudioClip],
 ) -> Result<ExportReport, ExportError> {
     let total_frames = engine.project().total_frames;
     let fps = engine.project().fps.max(1);
@@ -260,6 +395,9 @@ pub fn export_animation(
         "-i",
         "-",
     ]);
+
+    let total_dur_sec = frames_to_render as f32 / fps.max(1) as f32;
+    let _has_audio = append_ffmpeg_audio_args(&mut cmd, audio_tracks, total_dur_sec, opts.format);
 
     match opts.format {
         ExportFormat::Mp4H264 => {

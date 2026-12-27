@@ -17,7 +17,7 @@ use crate::media::{
     extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles,
     resolve_sequence_paths, select_sequence_index, SubtitleCue,
 };
-use crate::atmosphere_and_gauges::{apply_turbulence_displace, rasterize_cable, rasterize_point_light, rasterize_procedural_gauge, rasterize_rain_glass, rasterize_smoke_flow, rasterize_water_reflection, CableParams, PointLightParams, ProceduralGaugeParams, RainGlassParams, SmokeFlowParams, WaterReflectionParams};
+use crate::atmosphere_and_gauges::{apply_turbulence_displace, rasterize_gobo_shadow, GoboShadowParams, rasterize_cable, rasterize_point_light, rasterize_procedural_gauge, rasterize_rain_glass, rasterize_smoke_flow, rasterize_water_reflection, CableParams, PointLightParams, ProceduralGaugeParams, RainGlassParams, SmokeFlowParams, WaterReflectionParams};
 use crate::warp_and_vfx::{
     apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays,
     render_custom_sprite_particles, VolumetricRaysParams,
@@ -359,6 +359,7 @@ impl AnimationEngine {
                 | TrackKind::SmokeFlow { .. }
                 | TrackKind::ProceduralGauge { .. }
                 | TrackKind::Cable { .. }
+                | TrackKind::GoboShadow { .. }
                 | TrackKind::VolumetricRays { .. }
                 | TrackKind::RainGlass { .. }
                 | TrackKind::WaterReflection { .. } => {}
@@ -1476,6 +1477,39 @@ impl AnimationEngine {
                     let bbox = if bx0 < bx1 && by0 < by1 { Some((bx0, by0, bx1, by1)) } else { None };
                     scratch_dirty = bbox;
                     (*canvas_w, *canvas_h, Cow::Borrowed(scratch_buf.as_slice()), (0.0, 0.0), bbox)
+                }
+                TrackKind::GoboShadow {
+                    canvas_w,
+                    canvas_h,
+                    pattern,
+                    angle_deg,
+                    spacing_px,
+                    bar_width_px,
+                    softness_px,
+                    shadow_color,
+                    drift_speed,
+                } => {
+                    let needed = (*canvas_w as usize) * (*canvas_h as usize) * 4;
+                    if scratch_buf.len() != needed {
+                        scratch_buf.resize(needed, 0);
+                    }
+                    rasterize_gobo_shadow(
+                        &mut scratch_buf,
+                        *canvas_w,
+                        *canvas_h,
+                        GoboShadowParams {
+                            pattern: *pattern,
+                            angle_deg: *angle_deg,
+                            spacing_px: *spacing_px,
+                            bar_width_px: *bar_width_px,
+                            softness_px: *softness_px,
+                            shadow_color: *shadow_color,
+                            drift_speed: *drift_speed,
+                            time_sec: q_frame_f / self.project.fps.max(1) as f32,
+                        },
+                    );
+                    scratch_dirty = None;
+                    (*canvas_w, *canvas_h, Cow::Borrowed(scratch_buf.as_slice()), (0.0, 0.0), None)
                 }
                 TrackKind::VolumetricRays {
                     canvas_w,
@@ -5182,6 +5216,45 @@ fn apply_transitions_in_place(
                     }
                 }
             }
+            TransitionKind::LightLeak => {
+                // 黄昏逆光暖色镜头漏光扫过转场（Screen 滤色叠加，随 u 从右向左柔和漫开再消散）
+                let peak = (std::f32::consts::PI * u).sin().clamp(0.0, 1.0);
+                let sweep_cx = 1.15 - u * 1.30;
+                let strength = peak * base_a;
+                if strength > 0.004 {
+                    let lr = f32::from(col[0]).max(220.0);
+                    let lg = f32::from(col[1]).max(150.0);
+                    let lb = f32::from(col[2]).max(85.0);
+                    let wi = w as usize;
+                    let hi = h as usize;
+                    let wf = w.max(1) as f32;
+                    let hf = h.max(1) as f32;
+                    for y in 0..hi {
+                        let yn = y as f32 / hf;
+                        let row = y * wi * 4;
+                        for x in 0..wi {
+                            let xn = x as f32 / wf;
+                            let dx = (xn - sweep_cx) * 1.35 + (yn - 0.35) * 0.45;
+                            let glow = (1.0 - (dx * dx * 2.4)).clamp(0.0, 1.0);
+                            let w_leak = (glow * glow * strength * 0.92).clamp(0.0, 0.95);
+                            if w_leak <= 0.004 {
+                                continue;
+                            }
+                            let off = row + x * 4;
+                            // Screen 滤色混合，保留暗部层次同时绽放暖橙漏光
+                            let r0 = f32::from(buf[off]) / 255.0;
+                            let g0 = f32::from(buf[off + 1]) / 255.0;
+                            let b0 = f32::from(buf[off + 2]) / 255.0;
+                            let r1 = (lr / 255.0) * w_leak;
+                            let g1 = (lg / 255.0) * w_leak;
+                            let b1 = (lb / 255.0) * w_leak;
+                            buf[off] = ((1.0 - (1.0 - r0) * (1.0 - r1)) * 255.0).clamp(0.0, 255.0) as u8;
+                            buf[off + 1] = ((1.0 - (1.0 - g0) * (1.0 - g1)) * 255.0).clamp(0.0, 255.0) as u8;
+                            buf[off + 2] = ((1.0 - (1.0 - b0) * (1.0 - b1)) * 255.0).clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -5600,6 +5673,9 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
                 if region.is_none() {
                     heavy_tracks.push(format!("{}(smoke_flow_fullscreen)", t.id));
                 }
+            }
+            TrackKind::GoboShadow { .. } => {
+                dynamic_tracks += 1;
             }
             TrackKind::VolumetricRays { ray_count, .. } => {
                 dynamic_tracks += 1;

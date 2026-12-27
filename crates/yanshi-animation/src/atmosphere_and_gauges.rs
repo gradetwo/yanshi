@@ -1164,6 +1164,105 @@ pub fn rasterize_water_reflection(
     }
 }
 
+
+/// 世界空间统一光影遮罩图案（Gobo Shadow Mask，推荐与 `BlendMode::Multiply` 联用，同时投射到背景与角色身上）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GoboPattern {
+    /// 菱形铁丝网阴影（日系街头/校园黄昏经典光影）。
+    #[default]
+    ChainLinkFence,
+    /// 百叶窗平行条纹阴影。
+    WindowBlinds,
+    /// 树冠斑驳光影（自然风动摇曳）。
+    TreeCanopy,
+    /// 斜向栏杆/建筑光柱阴影。
+    DiagonalBars,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct GoboShadowParams {
+    pub pattern: GoboPattern,
+    pub angle_deg: f32,
+    pub spacing_px: f32,
+    pub bar_width_px: f32,
+    pub softness_px: f32,
+    pub shadow_color: [u8; 4],
+    pub drift_speed: f32,
+    pub time_sec: f32,
+}
+
+/// 栅格化世界空间统一光影遮罩（亮部为纯白 `[255,255,255,255]`，暗部平滑插值到 `shadow_color`，配合 `Multiply` 直接把角色与环境焊入同一套光影）。
+pub fn rasterize_gobo_shadow(buf: &mut [u8], w: u32, h: u32, p: GoboShadowParams) {
+    let wi = w as usize;
+    let hi = h as usize;
+    if wi == 0 || hi == 0 || buf.len() < wi * hi * 4 {
+        return;
+    }
+    let rad = p.angle_deg.to_radians();
+    let cos_a = rad.cos();
+    let sin_a = rad.sin();
+    let spacing = p.spacing_px.clamp(8.0, 512.0);
+    let half_bar = (p.bar_width_px.clamp(1.0, spacing * 0.48)) * 0.5;
+    let soft = p.softness_px.clamp(0.5, 48.0);
+    let drift = p.drift_speed * p.time_sec;
+    let alpha_scale = f32::from(p.shadow_color[3]) / 255.0;
+    let sr = f32::from(p.shadow_color[0]);
+    let sg = f32::from(p.shadow_color[1]);
+    let sb = f32::from(p.shadow_color[2]);
+
+    let smoothstep = |edge0: f32, edge1: f32, x: f32| -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0).max(1e-4)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+
+    for y in 0..hi {
+        let yf = y as f32;
+        let row = y * wi * 4;
+        for x in 0..wi {
+            let xf = x as f32;
+            let u = xf * cos_a + yf * sin_a + drift;
+            let v = -xf * sin_a + yf * cos_a + drift * 0.35;
+
+            let mask = match p.pattern {
+                GoboPattern::ChainLinkFence => {
+                    // 双向交叉菱形铁丝网阴影
+                    let d1 = ((u.rem_euclid(spacing)) - spacing * 0.5).abs();
+                    let d2 = ((v.rem_euclid(spacing)) - spacing * 0.5).abs();
+                    let m1 = 1.0 - smoothstep(half_bar, half_bar + soft, d1);
+                    let m2 = 1.0 - smoothstep(half_bar, half_bar + soft, d2);
+                    m1.max(m2)
+                }
+                GoboPattern::WindowBlinds => {
+                    let d = ((v.rem_euclid(spacing)) - spacing * 0.5).abs();
+                    1.0 - smoothstep(half_bar, half_bar + soft, d)
+                }
+                GoboPattern::DiagonalBars => {
+                    let d = ((u.rem_euclid(spacing)) - spacing * 0.5).abs();
+                    1.0 - smoothstep(half_bar, half_bar + soft, d)
+                }
+                GoboPattern::TreeCanopy => {
+                    let k = std::f32::consts::TAU / spacing;
+                    let w1 = (u * k + (v * k * 0.6 + p.time_sec * 0.9).sin() * 0.8).sin();
+                    let w2 = (v * k * 1.15 - (u * k * 0.5 - p.time_sec * 0.7).cos() * 0.7).cos();
+                    let w3 = ((u + v) * k * 0.72 + p.time_sec * 0.5).sin();
+                    let val = (w1 * 0.45 + w2 * 0.35 + w3 * 0.20 + 1.0) * 0.5;
+                    let thresh = (half_bar / spacing).clamp(0.15, 0.75);
+                    let s_norm = (soft / spacing).clamp(0.04, 0.35);
+                    1.0 - smoothstep(thresh, thresh + s_norm, val)
+                }
+            };
+
+            let w_sh = (mask * alpha_scale).clamp(0.0, 1.0);
+            let off = row + x * 4;
+            buf[off] = (255.0 * (1.0 - w_sh) + sr * w_sh).clamp(0.0, 255.0) as u8;
+            buf[off + 1] = (255.0 * (1.0 - w_sh) + sg * w_sh).clamp(0.0, 255.0) as u8;
+            buf[off + 2] = (255.0 * (1.0 - w_sh) + sb * w_sh).clamp(0.0, 255.0) as u8;
+            buf[off + 3] = 255;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1301,5 +1400,28 @@ mod tests {
             24,
         );
         assert!(wr.chunks_exact(4).filter(|p| p[3] > 20).count() > 1000);
+    }
+
+    #[test]
+    fn gobo_shadow_renders_fence_lit_and_shadow_regions() {
+        let mut buf = vec![0u8; 64 * 64 * 4];
+        rasterize_gobo_shadow(
+            &mut buf,
+            64,
+            64,
+            GoboShadowParams {
+                pattern: GoboPattern::ChainLinkFence,
+                angle_deg: 35.0,
+                spacing_px: 20.0,
+                bar_width_px: 4.0,
+                softness_px: 2.0,
+                shadow_color: [60, 48, 72, 220],
+                drift_speed: 0.0,
+                time_sec: 0.0,
+            },
+        );
+        let dark = buf.chunks_exact(4).filter(|p| p[0] < 160).count();
+        let bright = buf.chunks_exact(4).filter(|p| p[0] > 240).count();
+        assert!(dark > 200 && bright > 400, "expected both fence shadow and lit cells: dark={dark} bright={bright}");
     }
 }

@@ -17,7 +17,7 @@ use std::sync::{Mutex, OnceLock};
 use yanshi_animation::{
     export_shot_sequence, GaugeKind, MeshWarp, PerspectiveQuad, ShotSequence, SlotAsset,
     SlotCue,
-    audit_project_diagnostics, encode_base64, export_animation, presets, shot_recipes, AnimTrack,
+    audit_project_diagnostics, encode_base64, export_animation, export_animation_with_audio, AudioClip, GoboPattern, presets, shot_recipes, AnimTrack,
     AnimationEngine, AnimationProject,
     BlendMode, Camera2D, CastShadow, DropShadow, Easing, ExportFormat, ExportOptions, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, LayerEffects, LightSweep, LoopMode, MotionPath,
@@ -1020,6 +1020,7 @@ fn parse_transitions(val: Option<&Value>, fps: u32, total_frames: u32) -> Result
             "film_burn" | "filmburn" => (TransitionKind::FilmBurn, [255, 165, 60, 230]),
             "glow_dissolve" | "dissolve" => (TransitionKind::GlowDissolve, [10, 12, 18, 255]),
             "flash_cut" | "flash" => (TransitionKind::FlashCut, [255, 255, 255, 240]),
+            "light_leak" | "leak" => (TransitionKind::LightLeak, [255, 196, 118, 225]),
             other => {
                 return Err(err_detail!(
                     InvalidArgument,
@@ -1509,6 +1510,7 @@ fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bo
                 TrackKind::SmokeFlow { .. } => "smoke_flow",
                 TrackKind::ProceduralGauge { .. } => "procedural_gauge",
                 TrackKind::Cable { .. } => "cable",
+                TrackKind::GoboShadow { .. } => "gobo_shadow",
                 TrackKind::VolumetricRays { .. } => "volumetric_rays",
                 TrackKind::RainGlass { .. } => "rain_glass",
                 TrackKind::WaterReflection { .. } => "water_reflection",
@@ -1900,8 +1902,12 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
         } else {
             Some(guarded.clone())
         });
+        let audio_tracks: Vec<AudioClip> = args
+            .get("audio_tracks")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
         let (report, cache_hit) = store_with_engine_mut(&doc_key, |engine| {
-            export_animation(
+            export_animation_with_audio(
                 engine,
                 &guarded,
                 ExportOptions {
@@ -1911,6 +1917,7 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                     fast_png: true,
                     ..Default::default()
                 },
+                &audio_tracks,
             )
             .map_err(|e| err_detail!(PreconditionFailed, format!("导出动画视频失败: {e}")))
         })?;
@@ -2364,6 +2371,25 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 outline_color: args.get("outline_color").map(|v| parse_rgba4(Some(v), [20, 18, 16, 255])),
                 seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
             },
+            "gobo_shadow" | "gobo" => {
+                let pat = match args.get("pattern").and_then(Value::as_str).unwrap_or("chain_link_fence") {
+                    "window_blinds" | "blinds" => GoboPattern::WindowBlinds,
+                    "tree_canopy" | "canopy" | "leaves" => GoboPattern::TreeCanopy,
+                    "diagonal_bars" | "bars" => GoboPattern::DiagonalBars,
+                    _ => GoboPattern::ChainLinkFence,
+                };
+                TrackKind::GoboShadow {
+                    canvas_w: args.get("canvas_w").and_then(Value::as_u64).unwrap_or(u64::from(proj_w)) as u32,
+                    canvas_h: args.get("canvas_h").and_then(Value::as_u64).unwrap_or(u64::from(proj_h)) as u32,
+                    pattern: pat,
+                    angle_deg: args.get("angle_deg").and_then(Value::as_f64).unwrap_or(35.0) as f32,
+                    spacing_px: args.get("spacing_px").and_then(Value::as_f64).unwrap_or(44.0) as f32,
+                    bar_width_px: args.get("bar_width_px").and_then(Value::as_f64).unwrap_or(6.0) as f32,
+                    softness_px: args.get("softness_px").and_then(Value::as_f64).unwrap_or(3.5) as f32,
+                    shadow_color: parse_rgba4(args.get("shadow_color"), [62, 52, 74, 185]),
+                    drift_speed: args.get("drift_speed").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                }
+            }
             "volumetric_rays" | "god_rays" => TrackKind::VolumetricRays {
                 canvas_w: proj_w,
                 canvas_h: proj_h,

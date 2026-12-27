@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 
 use crate::compositor::{apply_transitions_slice_in_place, AnimationEngine};
-use crate::export::{ExportError, ExportFormat, ExportOptions};
+use crate::export::{append_ffmpeg_audio_args, AudioClip, ExportError, ExportFormat, ExportOptions};
 use crate::media::{load_subtitles, SubtitleCue};
 use crate::text_and_fx::rasterize_subtitle_rgba;
 use crate::timeline::{AnimationProject, TransitionClip};
@@ -96,6 +96,9 @@ pub struct ShotSequence {
     pub shots: Vec<ShotClip>,
     #[serde(default)]
     pub global_subtitle: Option<GlobalSubtitleConfig>,
+    /// 多镜头串片全局音轨（BGM / 音效，按时间轴混音并封装进最终视频）。
+    #[serde(default)]
+    pub audio_tracks: Vec<AudioClip>,
 }
 
 /// 多镜头串片导出统计报告。
@@ -351,6 +354,8 @@ pub fn export_shot_sequence(
                 "-i",
                 "-",
             ]);
+            let total_dur_sec = total_frames as f32 / fps.max(1) as f32;
+            let _has_audio = append_ffmpeg_audio_args(&mut cmd, &seq.audio_tracks, total_dur_sec, opts.format);
             match opts.format {
                 ExportFormat::Mp4H264 => {
                     cmd.args([

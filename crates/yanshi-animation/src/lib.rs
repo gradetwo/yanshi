@@ -26,6 +26,7 @@ pub mod sequencer;
 pub mod shot_recipes;
 pub mod text_and_fx;
 pub mod atmosphere_and_gauges;
+pub mod pv_kit;
 pub mod warp_and_vfx;
 
 pub use text_and_fx::{CastShadow, ChromaKey, DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleKind, Reflection, RimLight, TextAlign, TextStaggerMode, TrackColorAdjust};
@@ -33,7 +34,8 @@ pub mod timeline;
 
 pub use camera::{Camera2D, CameraSample};
 pub use compositor::{audit_project_diagnostics, AnimationEngine, ProjectDiagnostics};
-pub use export::{build_jianying_draft_json, build_otio_timeline_json, export_animation, ExportError, ExportFormat, ExportOptions, ExportReport};
+pub use export::{build_jianying_draft_json, build_otio_timeline_json, export_animation, export_animation_with_audio, AudioClip, ExportError, ExportFormat, ExportOptions, ExportReport};
+pub use pv_kit::{build_anime_blink_track, build_hair_sway_mesh_warp, build_pv_camera, BeatGrid, PvCameraPreset};
 pub use keyframe::{oklch_lerp_rgba, Affine2D, AnimTrack, Easing, Interpolate, Keyframe, Transform2D};
 pub use mesh_skinning::{
     build_auto_grid_mesh, compute_auto_bone_weights, deform_vertices_dqs, deform_vertices_lbs, rasterize_textured_mesh, subdivide_catmull_rom, SkinnedMeshData,
@@ -46,7 +48,7 @@ pub use skelform::{convert_skelform_armature, import_skelform_armature_json, Ske
 pub use spine::{import_spine_json, import_spine_json_scaled, list_spine_animations, unpack_spine_atlas};
 pub use media::{extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles, parse_ass, parse_srt, LoadedRgba, SubtitleCue};
 pub use sequencer::{export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSequence, ShotSequenceReport};
-pub use atmosphere_and_gauges::{CableParams, GaugeKind, PointLightParams, ProceduralGaugeParams, SmokeFlowParams};
+pub use atmosphere_and_gauges::{CableParams, GaugeKind, GoboPattern, GoboShadowParams, PointLightParams, ProceduralGaugeParams, SmokeFlowParams};
 pub use warp_and_vfx::{apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays, render_custom_sprite_particles, MeshWarp, MeshWarpKeyframe, PerspectiveQuad, VolumetricRaysParams};
 pub use timeline::{
     PostProcessKeyframe, SlotAsset, SlotCue,

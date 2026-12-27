@@ -485,6 +485,7 @@ fn test_shot_sequence_disk_cache_hits_on_second_run() {
     let out_mp4 = tmp.join("out.mp4");
 
     let seq = ShotSequence {
+        audio_tracks: Vec::new(),
         title: "cache_test".to_owned(),
         width: 160,
         height: 90,
