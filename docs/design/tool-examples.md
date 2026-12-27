@@ -811,6 +811,16 @@
 }
 ```
 
+## `export_replay_package`
+
+```json
+{
+  "path": "exports/demo.yanshi-replay",
+  "from_atom": 1,
+  "verify_pixel_exact": false
+}
+```
+
 ## `export_svg`
 
 ```json
@@ -1309,6 +1319,15 @@
 }
 ```
 
+## `inspect_replay_package`
+
+```json
+{
+  "path": "exports/demo.yanshi-replay",
+  "include_png": false
+}
+```
+
 ## `issue_token`
 
 ```json
@@ -1515,6 +1534,20 @@
 {}
 ```
 
+## `locate_dirty_atoms`
+
+```json
+{
+  "rect": {
+    "x": 0,
+    "y": 0,
+    "w": 256,
+    "h": 256
+  },
+  "from_atom": 1
+}
+```
+
 ## `lock_layer`
 
 ```json
@@ -1564,6 +1597,30 @@
 {
   "width": 1,
   "height": 1
+}
+```
+
+## `observe_dirty`
+
+```json
+{
+  "max_steps": 4,
+  "context_pad_px": 64,
+  "merge_recent": true
+}
+```
+
+## `observe_region`
+
+```json
+{
+  "rect": {
+    "x": 0,
+    "y": 0,
+    "w": 256,
+    "h": 256
+  },
+  "max_dim_px": 512
 }
 ```
 
