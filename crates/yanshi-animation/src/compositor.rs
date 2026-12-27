@@ -1082,7 +1082,13 @@ impl AnimationEngine {
                         }
                     }
                     scratch_dirty = None;
-                    (*canvas_w, *canvas_h, Cow::Borrowed(scratch_buf.as_slice()), (0.0, 0.0), None)
+                    if let Some(warp) = track.wind_warp {
+                        let t_sec = q_frame as f32 / self.project.fps.max(1) as f32;
+                        let warped = apply_wind_warp(scratch_buf.as_slice(), *canvas_w, *canvas_h, &warp, t_sec);
+                        (*canvas_w, *canvas_h, Cow::Owned(warped), (0.0, 0.0), None)
+                    } else {
+                        (*canvas_w, *canvas_h, Cow::Borrowed(scratch_buf.as_slice()), (0.0, 0.0), None)
+                    }
                 }
                 TrackKind::VideoClip {
                     canvas_w,
