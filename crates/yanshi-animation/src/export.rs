@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use thiserror::Error;
 
 use crate::compositor::AnimationEngine;
-use crate::timeline::OnionSkinConfig;
+use crate::timeline::{AnimationProject, OnionSkinConfig};
 
 /// 导出封装格式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -830,4 +830,117 @@ pub fn build_jianying_draft_json(project: &crate::timeline::AnimationProject) ->
         serde_json::to_string_pretty(&draft_content).unwrap_or_else(|_| "{}".into()),
         serde_json::to_string_pretty(&draft_meta).unwrap_or_else(|_| "{}".into()),
     )
+}
+
+
+/// 自动扫描工程中所有关键动作极值帧（如 `Puppet25D` 的眨眼闭合峰值 `EyeOpen <= 0.15`、
+/// 最大转头/仰俯/微笑帧、以及镜头首尾与均匀补帧），确保 AI Agent 视觉 QA 永不漏掉关键表情穿帮帧。
+pub fn collect_qa_key_frames(project: &AnimationProject, target_count: usize) -> Vec<u32> {
+    let total = project.total_frames.max(1);
+    let target = target_count.max(1).min(total as usize);
+    let mut picked: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+
+    picked.insert(0);
+    if total > 1 {
+        picked.insert(total - 1);
+    }
+
+    for tr in &project.tracks {
+        if let crate::TrackKind::Puppet25D { puppet } = &tr.content {
+            if let Some(track) = puppet.param_tracks_x.get("EyeOpen") {
+                for kf in &track.keyframes {
+                    let f = kf.frame.round().max(0.0) as u32;
+                    if kf.value <= 0.15 && f < total {
+                        picked.insert(f);
+                    }
+                }
+            }
+            for pname in ["HeadYaw", "HeadPitch", "MouthSmile"] {
+                if let Some(track) = puppet.param_tracks_x.get(pname) {
+                    if let Some(best) = track
+                        .keyframes
+                        .iter()
+                        .filter(|k| (k.frame.round().max(0.0) as u32) < total)
+                        .max_by(|a, b| a.value.abs().total_cmp(&b.value.abs()))
+                    {
+                        if best.value.abs() > 0.25 {
+                            picked.insert(best.frame.round().max(0.0) as u32);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut list: Vec<u32> = picked.into_iter().collect();
+    if list.len() > target {
+        let mut trimmed = Vec::with_capacity(target);
+        for i in 0..target {
+            let idx = i * (list.len() - 1) / (target - 1).max(1);
+            trimmed.push(list[idx]);
+        }
+        return trimmed;
+    }
+
+    let mut step_slots = target;
+    while list.len() < target && step_slots <= total as usize * 2 {
+        for i in 0..step_slots {
+            if list.len() >= target {
+                break;
+            }
+            let f = ((i as f32) / (step_slots.saturating_sub(1).max(1) as f32)
+                * (total.saturating_sub(1) as f32))
+                .round() as u32;
+            if !list.contains(&f) {
+                list.push(f);
+            }
+        }
+        step_slots += 2;
+    }
+    list.sort_unstable();
+    list.truncate(target);
+    list
+}
+
+/// 纯 Rust 一键导出「关键动作自动 QA 接触表 PNG」（零外部 `ffmpeg` 依赖），
+/// 自动捕获眨眼峰值、转头极值与首尾帧，返回实际采样的帧号列表供 Agent 日志核对。
+pub fn export_qa_contact_sheet(
+    project: &AnimationProject,
+    output_png: impl AsRef<Path>,
+    cols: u32,
+    rows: u32,
+    tile_w: u32,
+) -> Result<Vec<u32>, ExportError> {
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+    let tw = tile_w.max(64);
+    let th = ((tw as f32) * (project.height as f32) / (project.width.max(1) as f32))
+        .round()
+        .max(36.0) as u32;
+
+    let frames = collect_qa_key_frames(project, (cols * rows) as usize);
+    let mut engine = AnimationEngine::new(project.clone());
+    let sheet_w = cols * tw;
+    let sheet_h = rows * th;
+    let mut sheet = vec![24u8; (sheet_w * sheet_h * 4) as usize];
+    for px in sheet.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+
+    for (idx, &f) in frames.iter().enumerate() {
+        let rgba = engine.render_frame(f);
+        let resized = crate::asset_prep::resize_rgba_bilinear(&rgba, project.width, project.height, tw, th);
+        let cx = (idx as u32 % cols) * tw;
+        let cy = (idx as u32 / cols) * th;
+        crate::asset_prep::blit_rgba(&mut sheet, sheet_w, sheet_h, &resized, tw, th, cx, cy);
+    }
+
+    if let Some(parent) = output_png.as_ref().parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let png_bytes = yanshi_render::png::encode_png(sheet_w, sheet_h, &sheet).ok_or_else(|| ExportError::Png("QA 接触表 PNG 编码失败".into()))?;
+    std::fs::write(output_png.as_ref(), png_bytes)?;
+    Ok(frames)
 }

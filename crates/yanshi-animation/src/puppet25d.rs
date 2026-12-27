@@ -8,6 +8,8 @@
 
 use std::collections::HashMap;
 
+use crate::Easing;
+
 use serde::{Deserialize, Serialize};
 
 use crate::keyframe::AnimTrack;
@@ -129,8 +131,14 @@ pub enum ParamTarget {
     TranslateX,
     TranslateY,
     RotateDeg,
+    /// 增量语义缩放 X（`sx *= 1.0 + sample`，`0.0` 为不变；新代码推荐 `ScaleXMul`）。
     ScaleX,
+    /// 增量语义缩放 Y（`sy *= 1.0 + sample`，`0.0` 为不变；新代码推荐 `ScaleYMul`）。
     ScaleY,
+    /// 倍率语义缩放 X（`sx *= sample`，`1.0` 为不变，符合直觉不易出错）。
+    ScaleXMul,
+    /// 倍率语义缩放 Y（`sy *= sample`，`1.0` 为不变，符合直觉不易出错）。
+    ScaleYMul,
     Opacity,
     ZSort,
     /// 逐顶点局部坐标偏移网格形变（实现眨眼、微笑、抬头下巴轮廓变形、风吹发丝弯折）。
@@ -503,6 +511,8 @@ impl Puppet25D {
                             ParamTarget::RotateDeg => d.rot_deg += sample,
                             ParamTarget::ScaleX => d.sx *= 1.0 + sample,
                             ParamTarget::ScaleY => d.sy *= 1.0 + sample,
+                            ParamTarget::ScaleXMul => d.sx *= sample,
+                            ParamTarget::ScaleYMul => d.sy *= sample,
                             ParamTarget::Opacity => d.opacity_delta += sample,
                             ParamTarget::ZSort => d.z_sort += sample,
                             ParamTarget::DeformMesh => {}
@@ -897,6 +907,529 @@ fn composite_masked_src_over(dst: &mut [u8], src: &[u8], mask_a: &[u8], blend: B
     }
 }
 
+
+impl ParamBinding {
+    /// 平移 X 绑定（单位：像素）。
+    pub fn translate_x(part_id: impl Into<String>, values: Vec<f32>) -> Self {
+        Self { part_id: part_id.into(), target: ParamTarget::TranslateX, scalar_values: values, deform_values: Vec::new() }
+    }
+    /// 平移 Y 绑定（单位：像素）。
+    pub fn translate_y(part_id: impl Into<String>, values: Vec<f32>) -> Self {
+        Self { part_id: part_id.into(), target: ParamTarget::TranslateY, scalar_values: values, deform_values: Vec::new() }
+    }
+    /// 旋转绑定（单位：度）。
+    pub fn rotate_deg(part_id: impl Into<String>, values: Vec<f32>) -> Self {
+        Self { part_id: part_id.into(), target: ParamTarget::RotateDeg, scalar_values: values, deform_values: Vec::new() }
+    }
+    /// 倍率语义 X 缩放绑定（`1.0` 为不变，防呆推荐）。
+    pub fn scale_x_mul(part_id: impl Into<String>, values: Vec<f32>) -> Self {
+        Self { part_id: part_id.into(), target: ParamTarget::ScaleXMul, scalar_values: values, deform_values: Vec::new() }
+    }
+    /// 倍率语义 Y 缩放绑定（`1.0` 为不变，防呆推荐）。
+    pub fn scale_y_mul(part_id: impl Into<String>, values: Vec<f32>) -> Self {
+        Self { part_id: part_id.into(), target: ParamTarget::ScaleYMul, scalar_values: values, deform_values: Vec::new() }
+    }
+    /// 增量语义 X 缩放绑定（`0.0` 为不变，实际乘以 `1.0 + val`）。
+    pub fn scale_x_delta(part_id: impl Into<String>, values: Vec<f32>) -> Self {
+        Self { part_id: part_id.into(), target: ParamTarget::ScaleX, scalar_values: values, deform_values: Vec::new() }
+    }
+    /// 增量语义 Y 缩放绑定（`0.0` 为不变，实际乘以 `1.0 + val`）。
+    pub fn scale_y_delta(part_id: impl Into<String>, values: Vec<f32>) -> Self {
+        Self { part_id: part_id.into(), target: ParamTarget::ScaleY, scalar_values: values, deform_values: Vec::new() }
+    }
+    /// 透明度增量绑定。
+    pub fn opacity(part_id: impl Into<String>, values: Vec<f32>) -> Self {
+        Self { part_id: part_id.into(), target: ParamTarget::Opacity, scalar_values: values, deform_values: Vec::new() }
+    }
+    /// 网格逐顶点形变绑定。
+    pub fn deform_mesh(part_id: impl Into<String>, deform_values: Vec<Vec<[f32; 2]>>) -> Self {
+        Self { part_id: part_id.into(), target: ParamTarget::DeformMesh, scalar_values: Vec::new(), deform_values }
+    }
+}
+
+impl Puppet25D {
+    /// 声明式表演原语：在指定秒数插入一次自然眨眼（先快闭 0.12s，再柔睁 0.18s）。
+    pub fn blink_at(&mut self, sec: f32, fps: f32) {
+        let f_start = ((sec - 0.12).max(0.0) * fps).round() as u32;
+        let f_closed = (sec * fps).round() as u32;
+        let f_open = ((sec + 0.18) * fps).round() as u32;
+        self.set_param_keyframe("EyeOpen", f_start, 1.0, Easing::EaseInQuad);
+        self.set_param_keyframe("EyeOpen", f_closed, 0.0, Easing::EaseOutQuad);
+        self.set_param_keyframe("EyeOpen", f_open, 1.0, Easing::Linear);
+    }
+
+    /// 声明式表演原语：在指定秒数将视线看向 `(x, y)`（范围 `-1.0..=1.0`）。
+    pub fn look_at(&mut self, sec: f32, fps: f32, x: f32, y: f32, easing: Easing) {
+        let f = (sec.max(0.0) * fps).round() as u32;
+        self.set_param_keyframe("EyeBallX", f, x.clamp(-1.0, 1.0), easing);
+        self.set_param_keyframe("EyeBallY", f, y.clamp(-1.0, 1.0), easing);
+    }
+
+    /// 声明式表演原语：在指定秒数设置头部姿态（`yaw`, `pitch`, `roll` 均在 `-1.0..=1.0`）。
+    pub fn turn_head(&mut self, sec: f32, fps: f32, yaw: f32, pitch: f32, roll: f32, easing: Easing) {
+        let f = (sec.max(0.0) * fps).round() as u32;
+        self.set_param_keyframe("HeadYaw", f, yaw.clamp(-1.0, 1.0), easing);
+        self.set_param_keyframe("HeadPitch", f, pitch.clamp(-1.0, 1.0), easing);
+        self.set_param_keyframe("HeadRoll", f, roll.clamp(-1.0, 1.0), easing);
+    }
+
+    /// 声明式表演原语：在指定秒数设置微笑强度（`0.0..=1.0`）。
+    pub fn smile_at(&mut self, sec: f32, fps: f32, intensity: f32, easing: Easing) {
+        let f = (sec.max(0.0) * fps).round() as u32;
+        self.set_param_keyframe("MouthSmile", f, intensity.clamp(0.0, 1.0), easing);
+    }
+
+    /// 声明式表演原语：为整段镜头自动铺设柔和自然呼吸周期。
+    pub fn add_breath_cycle(&mut self, duration_sec: f32, fps: f32, cycle_sec: f32) {
+        let period = cycle_sec.max(1.0);
+        let half = period * 0.5;
+        let mut t = 0.0f32;
+        let mut high = false;
+        while t <= duration_sec + 0.01 {
+            let f = (t * fps).round() as u32;
+            self.set_param_keyframe("Breath", f, if high { 1.0 } else { 0.0 }, Easing::EaseInOutQuad);
+            high = !high;
+            t += half;
+        }
+    }
+}
+
+/// 标准日漫 14 层 Live2D 人像分层素材清单（只需提供目录或各层文件路径，自动完成防呆装配）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimePortraitAssets {
+    /// 参考立绘原始宽高（用于自动换算各部件相对颈根坐标，默认 `[367.0, 685.0]`）。
+    pub ref_size: [f32; 2],
+    /// 颈部旋转枢轴在参考立绘中的坐标（默认 `[184.0, 290.0]`）。
+    pub neck_pivot: [f32; 2],
+    /// 左/右眼中心在参考立绘中的坐标（默认 `[135.0, 187.0]` 与 `[233.0, 187.0]`）。
+    pub eye_l_center: [f32; 2],
+    pub eye_r_center: [f32; 2],
+    /// 眼白宽高（像素，默认 `[56.0, 38.0]`）。
+    pub sclera_size: [f32; 2],
+    /// 嘴部中心坐标（默认 `[184.0, 254.0]`）。
+    pub mouth_center: [f32; 2],
+    pub back_hair: Option<String>,
+    pub torso_neck: String,
+    pub head_base: String,
+    pub sclera_l: String,
+    pub sclera_r: String,
+    pub iris_l: String,
+    pub iris_r: String,
+    pub eyelid_l: String,
+    pub eyelid_r: String,
+    pub brow_l: Option<String>,
+    pub brow_r: Option<String>,
+    pub mouth: String,
+    pub bangs_front: Option<String>,
+    pub braid_l: Option<String>,
+    pub braid_r: Option<String>,
+}
+
+impl AnimePortraitAssets {
+    /// 按标准文件命名从目录一键加载全部 14 层素材（缺失可选层自动跳过）。
+    pub fn from_dir(dir: impl AsRef<std::path::Path>) -> Self {
+        let d = dir.as_ref();
+        let req = |name: &str| d.join(name).to_string_lossy().into_owned();
+        let opt = |name: &str| {
+            let p = d.join(name);
+            if p.exists() {
+                Some(p.to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        };
+        Self {
+            ref_size: [367.0, 685.0],
+            neck_pivot: [184.0, 290.0],
+            eye_l_center: [135.0, 187.0],
+            eye_r_center: [233.0, 187.0],
+            sclera_size: [56.0, 38.0],
+            mouth_center: [184.0, 254.0],
+            back_hair: opt("back_hair.png"),
+            torso_neck: req("torso_neck.png"),
+            head_base: req("head_base.png"),
+            sclera_l: req("sclera_L.png"),
+            sclera_r: req("sclera_R.png"),
+            iris_l: req("iris_L.png"),
+            iris_r: req("iris_R.png"),
+            eyelid_l: req("eyelid_L.png"),
+            eyelid_r: req("eyelid_R.png"),
+            brow_l: opt("brow_L.png"),
+            brow_r: opt("brow_R.png"),
+            mouth: req("mouth.png"),
+            bangs_front: opt("bangs_front.png"),
+            braid_l: opt("braid_L.png"),
+            braid_r: opt("braid_R.png"),
+        }
+    }
+}
+
+/// 一键装配标准日漫 14 层 Live2D 人像的高层构造器：
+/// 自动配置正确的 `z_sort`、`clip_by_part_id`、倍率缩放、4×4 脸颊 2.5D 透视形变、后发反视差、
+/// 100% 彻底闭合眨眼与微风头发物理，彻底消除 AI Agent 手算坐标与网格的翻车风险。
+pub struct AnimePortraitRigBuilder {
+    name: String,
+    canvas_w: u32,
+    canvas_h: u32,
+    scale: f32,
+    top_margin_px: f32,
+    breeze_strength: f32,
+    assets: AnimePortraitAssets,
+}
+
+impl AnimePortraitRigBuilder {
+    pub fn new(
+        name: impl Into<String>,
+        canvas_w: u32,
+        canvas_h: u32,
+        assets: AnimePortraitAssets,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            canvas_w,
+            canvas_h,
+            scale: 0.88,
+            top_margin_px: 16.0,
+            breeze_strength: 0.48,
+            assets,
+        }
+    }
+
+    pub fn scale(mut self, sc: f32) -> Self {
+        self.scale = sc.clamp(0.1, 4.0);
+        self
+    }
+
+    pub fn top_margin_px(mut self, margin: f32) -> Self {
+        self.top_margin_px = margin;
+        self
+    }
+
+    pub fn breeze_strength(mut self, strength: f32) -> Self {
+        self.breeze_strength = strength.clamp(0.0, 2.0);
+        self
+    }
+
+    pub fn build(self) -> Puppet25D {
+        let mut p = Puppet25D::new(self.name, self.canvas_w, self.canvas_h);
+        let sc = self.scale;
+        let [rw, rh] = self.assets.ref_size;
+        let img_cx = rw * 0.5;
+        let img_cy = rh * 0.5;
+        p.origin = [self.canvas_w as f32 * 0.5, self.top_margin_px + img_cy * sc];
+
+        let to_local = |px: f32, py: f32| -> [f32; 2] { [(px - img_cx) * sc, (py - img_cy) * sc] };
+        let neck_pivot = to_local(self.assets.neck_pivot[0], self.assets.neck_pivot[1]);
+        let rel_head = |px: f32, py: f32| -> [f32; 2] {
+            let lp = to_local(px, py);
+            [lp[0] - neck_pivot[0], lp[1] - neck_pivot[1]]
+        };
+
+        let make_part = |id: &str,
+                         parent: Option<&str>,
+                         z_sort: f32,
+                         path: &str,
+                         w: f32,
+                         h: f32,
+                         offset: [f32; 2],
+                         cols: u32,
+                         rows: u32,
+                         clip: Option<&str>| PuppetPart {
+            id: id.into(),
+            name: id.into(),
+            parent_id: parent.map(Into::into),
+            z_sort,
+            texture: PartTexture { file_path: Some(path.into()), ..PartTexture::default() },
+            mesh: PartMesh::grid(w, h, cols, rows),
+            base_offset: offset,
+            base_rotation_deg: 0.0,
+            base_scale: [1.0, 1.0],
+            opacity: 1.0,
+            blend_mode: BlendMode::SrcOver,
+            clip_by_part_id: clip.map(Into::into),
+            visible: true,
+        };
+
+        // 0. 头部主枢轴
+        p.add_part(PuppetPart {
+            id: "head_root".into(),
+            name: "HeadRoot".into(),
+            parent_id: None,
+            z_sort: 2.0,
+            texture: PartTexture::default(),
+            mesh: PartMesh::default(),
+            base_offset: neck_pivot,
+            base_rotation_deg: 0.0,
+            base_scale: [1.0, 1.0],
+            opacity: 1.0,
+            blend_mode: BlendMode::SrcOver,
+            clip_by_part_id: None,
+            visible: true,
+        });
+
+        // 1. 可选后发反视差层
+        if let Some(ref bh) = self.assets.back_hair {
+            p.add_part(make_part(
+                "back_hair",
+                Some("head_root"),
+                0.5,
+                bh,
+                280.0 * sc,
+                260.0 * sc,
+                rel_head(img_cx, 172.0),
+                2,
+                2,
+                None,
+            ));
+        }
+
+        // 2. 躯干 + 颈部
+        p.add_part(make_part(
+            "torso_neck",
+            None,
+            1.0,
+            &self.assets.torso_neck,
+            rw * sc,
+            rh * sc,
+            [0.0, 0.0],
+            2,
+            2,
+            None,
+        ));
+
+        // 3. 头部底图（4×4 网格用于 2.5D 脸颊透视挤压）
+        p.add_part(make_part(
+            "head_base",
+            Some("head_root"),
+            3.0,
+            &self.assets.head_base,
+            rw * sc,
+            306.0 * sc,
+            rel_head(img_cx, 153.0),
+            4,
+            4,
+            None,
+        ));
+
+        let [sw, sh] = self.assets.sclera_size;
+        let [elx, ely] = self.assets.eye_l_center;
+        let [erx, ery] = self.assets.eye_r_center;
+
+        // 4. 左右眼白（裁切容器）
+        p.add_part(make_part("sclera_L", Some("head_root"), 4.0, &self.assets.sclera_l, sw * sc, sh * sc, rel_head(elx, ely), 2, 2, None));
+        p.add_part(make_part("sclera_R", Some("head_root"), 4.0, &self.assets.sclera_r, sw * sc, sh * sc, rel_head(erx, ery), 2, 2, None));
+
+        // 5. 左右瞳孔（严格裁切于眼白内）
+        let iris_sz = (sh * 0.95) * sc;
+        p.add_part(make_part("iris_L", Some("sclera_L"), 5.0, &self.assets.iris_l, iris_sz, iris_sz, [0.0, 0.0], 2, 2, Some("sclera_L")));
+        p.add_part(make_part("iris_R", Some("sclera_R"), 5.0, &self.assets.iris_r, iris_sz, iris_sz, [0.0, 0.0], 2, 2, Some("sclera_R")));
+
+        // 6. 100% 彻底闭合上眼睑（严格裁切于眼白内）
+        let lid_w = (sw + 12.0) * sc;
+        let lid_h = (sh + 14.0) * sc;
+        let lid_rest_y = -(sh + 5.0) * sc;
+        let lid_drop_y = (sh + 4.0) * sc;
+        p.add_part(make_part("eyelid_L", Some("sclera_L"), 6.0, &self.assets.eyelid_l, lid_w, lid_h, [0.0, lid_rest_y], 4, 2, Some("sclera_L")));
+        p.add_part(make_part("eyelid_R", Some("sclera_R"), 6.0, &self.assets.eyelid_r, lid_w, lid_h, [0.0, lid_rest_y], 4, 2, Some("sclera_R")));
+
+        // 7. 可选独立双眉
+        if let Some(ref bl) = self.assets.brow_l {
+            p.add_part(make_part("brow_L", Some("head_root"), 6.4, bl, 48.0 * sc, 18.0 * sc, rel_head(elx, ely - 32.0), 2, 1, None));
+        }
+        if let Some(ref br) = self.assets.brow_r {
+            p.add_part(make_part("brow_R", Some("head_root"), 6.4, br, 48.0 * sc, 18.0 * sc, rel_head(erx, ery - 32.0), 2, 1, None));
+        }
+
+        // 8. 嘴部
+        let [mx, my] = self.assets.mouth_center;
+        p.add_part(make_part("mouth", Some("head_root"), 6.6, &self.assets.mouth, 56.0 * sc, 28.0 * sc, rel_head(mx, my), 3, 2, None));
+
+        // 9. 可选独立前刘海
+        if let Some(ref bf) = self.assets.bangs_front {
+            p.add_part(make_part("bangs_front", Some("head_root"), 6.9, bf, 176.0 * sc, 120.0 * sc, rel_head(img_cx, 128.0), 3, 3, None));
+        }
+
+        // 10. 可选双麻花辫/侧发
+        if let Some(ref bl) = self.assets.braid_l {
+            p.add_part(make_part("braid_L", Some("head_root"), 7.5, bl, 76.0 * sc, 276.0 * sc, rel_head(88.0, 388.0), 2, 4, None));
+        }
+        if let Some(ref br) = self.assets.braid_r {
+            p.add_part(make_part("braid_R", Some("head_root"), 7.5, br, 76.0 * sc, 276.0 * sc, rel_head(280.0, 388.0), 2, 4, None));
+        }
+
+        // ================= 自动标准 2.5D 参数绑定（使用安全倍率语义 ScaleXMul / ScaleYMul） =================
+        let mut p_breath = PuppetParam::new_1d("Breath", 0.0, 1.0, 0.0, vec![0.0, 1.0]);
+        p_breath.bindings.push(ParamBinding::translate_y("torso_neck", vec![0.0, -5.5 * sc]));
+        p_breath.bindings.push(ParamBinding::scale_y_mul("torso_neck", vec![1.0, 1.018]));
+        p_breath.bindings.push(ParamBinding::translate_y("head_root", vec![0.0, -4.0 * sc]));
+        p.add_param(p_breath);
+
+        let mut p_yaw = PuppetParam::new_1d("HeadYaw", -1.0, 1.0, 0.0, vec![-1.0, 0.0, 1.0]);
+        let mut head_left = vec![[0.0f32, 0.0]; 25];
+        let mut head_right = vec![[0.0f32, 0.0]; 25];
+        for r in 0..5 {
+            let vr = r as f32 / 4.0;
+            let cheek_w = (vr * std::f32::consts::PI).sin();
+            for c in 0..5 {
+                let vc = (c as f32 / 4.0) * 2.0 - 1.0;
+                let dx_r = (7.5 * (1.0 - vc.abs() * 0.65) - vc * 4.5 * cheek_w) * sc;
+                let dy_r = (vc * 2.5 * cheek_w) * sc;
+                head_right[r * 5 + c] = [dx_r, dy_r];
+                head_left[r * 5 + c] = [-dx_r, -dy_r];
+            }
+        }
+        p_yaw.bindings.push(ParamBinding::deform_mesh("head_base", vec![head_left, vec![[0.0, 0.0]; 25], head_right]));
+        if self.assets.back_hair.is_some() {
+            p_yaw.bindings.push(ParamBinding::translate_x("back_hair", vec![8.5 * sc, 0.0, -8.5 * sc]));
+        }
+        p_yaw.bindings.push(ParamBinding::translate_x("sclera_L", vec![-9.5 * sc, 0.0, 9.0 * sc]));
+        p_yaw.bindings.push(ParamBinding::translate_x("sclera_R", vec![-9.0 * sc, 0.0, 9.5 * sc]));
+        p_yaw.bindings.push(ParamBinding::scale_x_mul("sclera_L", vec![0.92, 1.0, 1.04]));
+        p_yaw.bindings.push(ParamBinding::scale_x_mul("sclera_R", vec![1.04, 1.0, 0.92]));
+        if self.assets.brow_l.is_some() {
+            p_yaw.bindings.push(ParamBinding::translate_x("brow_L", vec![-9.5 * sc, 0.0, 9.0 * sc]));
+        }
+        if self.assets.brow_r.is_some() {
+            p_yaw.bindings.push(ParamBinding::translate_x("brow_R", vec![-9.0 * sc, 0.0, 9.5 * sc]));
+        }
+        p_yaw.bindings.push(ParamBinding::translate_x("mouth", vec![-10.5 * sc, 0.0, 10.5 * sc]));
+        if self.assets.bangs_front.is_some() {
+            p_yaw.bindings.push(ParamBinding::translate_x("bangs_front", vec![-12.5 * sc, 0.0, 12.5 * sc]));
+        }
+        if self.assets.braid_l.is_some() {
+            p_yaw.bindings.push(ParamBinding::translate_x("braid_L", vec![-2.5 * sc, 0.0, 7.0 * sc]));
+        }
+        if self.assets.braid_r.is_some() {
+            p_yaw.bindings.push(ParamBinding::translate_x("braid_R", vec![-7.0 * sc, 0.0, 2.5 * sc]));
+        }
+        p.add_param(p_yaw);
+
+        let mut p_pitch = PuppetParam::new_1d("HeadPitch", -1.0, 1.0, 0.0, vec![-1.0, 0.0, 1.0]);
+        p_pitch.bindings.push(ParamBinding::translate_y("head_root", vec![5.5 * sc, 0.0, -9.5 * sc]));
+        p_pitch.bindings.push(ParamBinding::translate_y("sclera_L", vec![3.5 * sc, 0.0, -5.0 * sc]));
+        p_pitch.bindings.push(ParamBinding::translate_y("sclera_R", vec![3.5 * sc, 0.0, -5.0 * sc]));
+        if self.assets.brow_l.is_some() {
+            p_pitch.bindings.push(ParamBinding::translate_y("brow_L", vec![3.0 * sc, 0.0, -6.5 * sc]));
+        }
+        if self.assets.brow_r.is_some() {
+            p_pitch.bindings.push(ParamBinding::translate_y("brow_R", vec![3.0 * sc, 0.0, -6.5 * sc]));
+        }
+        p_pitch.bindings.push(ParamBinding::translate_y("mouth", vec![3.0 * sc, 0.0, -4.5 * sc]));
+        if self.assets.bangs_front.is_some() {
+            p_pitch.bindings.push(ParamBinding::translate_y("bangs_front", vec![4.0 * sc, 0.0, -6.0 * sc]));
+        }
+        p.add_param(p_pitch);
+
+        let mut p_roll = PuppetParam::new_1d("HeadRoll", -1.0, 1.0, 0.0, vec![-1.0, 0.0, 1.0]);
+        p_roll.bindings.push(ParamBinding::rotate_deg("head_root", vec![-9.0, 0.0, 9.0]));
+        p_roll.bindings.push(ParamBinding::rotate_deg("torso_neck", vec![-2.6, 0.0, 2.6]));
+        p.add_param(p_roll);
+
+        let mut p_ex = PuppetParam::new_1d("EyeBallX", -1.0, 1.0, 0.0, vec![-1.0, 0.0, 1.0]);
+        p_ex.bindings.push(ParamBinding::translate_x("iris_L", vec![-7.0 * sc, 0.0, 7.0 * sc]));
+        p_ex.bindings.push(ParamBinding::translate_x("iris_R", vec![-7.0 * sc, 0.0, 7.0 * sc]));
+        p.add_param(p_ex);
+
+        let mut p_ey = PuppetParam::new_1d("EyeBallY", -1.0, 1.0, 0.0, vec![-1.0, 0.0, 1.0]);
+        p_ey.bindings.push(ParamBinding::translate_y("iris_L", vec![3.2 * sc, 0.0, -3.2 * sc]));
+        p_ey.bindings.push(ParamBinding::translate_y("iris_R", vec![3.2 * sc, 0.0, -3.2 * sc]));
+        p.add_param(p_ey);
+
+        let mut p_eo = PuppetParam::new_1d("EyeOpen", 0.0, 1.0, 1.0, vec![0.0, 1.0]);
+        p_eo.bindings.push(ParamBinding::translate_y("eyelid_L", vec![lid_drop_y, 0.0]));
+        p_eo.bindings.push(ParamBinding::translate_y("eyelid_R", vec![lid_drop_y, 0.0]));
+        if self.assets.brow_l.is_some() {
+            p_eo.bindings.push(ParamBinding::translate_y("brow_L", vec![4.2 * sc, 0.0]));
+        }
+        if self.assets.brow_r.is_some() {
+            p_eo.bindings.push(ParamBinding::translate_y("brow_R", vec![4.2 * sc, 0.0]));
+        }
+        p.add_param(p_eo);
+
+        let mut p_sm = PuppetParam::new_1d("MouthSmile", 0.0, 1.0, 0.0, vec![0.0, 1.0]);
+        let neutral = vec![[0.0f32, 0.0]; 12];
+        let mut smile = vec![[0.0f32, 0.0]; 12];
+        for r in 0..3 {
+            smile[r * 4] = [-2.8 * sc, -3.8 * sc];
+            smile[r * 4 + 3] = [2.8 * sc, -3.8 * sc];
+        }
+        smile[1] = [0.0, 0.9 * sc];
+        smile[2] = [0.0, 0.9 * sc];
+        smile[9] = [0.0, 2.4 * sc];
+        smile[10] = [0.0, 2.4 * sc];
+        p_sm.bindings.push(ParamBinding::deform_mesh("mouth", vec![neutral, smile]));
+        if self.assets.brow_l.is_some() {
+            p_sm.bindings.push(ParamBinding::translate_y("brow_L", vec![0.0, -2.5 * sc]));
+        }
+        if self.assets.brow_r.is_some() {
+            p_sm.bindings.push(ParamBinding::translate_y("brow_R", vec![0.0, -2.5 * sc]));
+        }
+        p.add_param(p_sm);
+
+        if self.assets.bangs_front.is_some() {
+            let mut p_bangs = PuppetParam::new_1d("PhysBangs", -1.0, 1.0, 0.0, vec![-1.0, 0.0, 1.0]);
+            let mut b_neg = vec![[0.0f32, 0.0]; 16];
+            let mut b_pos = vec![[0.0f32, 0.0]; 16];
+            for r in 0..4 {
+                let wgt = (r as f32 / 3.0).powf(1.8);
+                for c in 0..4 {
+                    b_neg[r * 4 + c] = [-6.5 * sc * wgt, -1.2 * sc * wgt];
+                    b_pos[r * 4 + c] = [6.5 * sc * wgt, -1.2 * sc * wgt];
+                }
+            }
+            p_bangs.bindings.push(ParamBinding::deform_mesh("bangs_front", vec![b_neg, vec![[0.0, 0.0]; 16], b_pos]));
+            p.add_param(p_bangs);
+            p.add_physics(PuppetPhysics {
+                id: "phys_bangs".into(),
+                driver_part_id: "head_root".into(),
+                output_param_id: "PhysBangs".into(),
+                stiffness: 13.5,
+                damping: 2.4,
+                inertia_gain: 1.2,
+                wind_strength: self.breeze_strength,
+                wind_freq_hz: 0.92,
+                wind_phase_rad: 0.2,
+            });
+        }
+
+        for (present, param_id, part_id, phase) in [
+            (self.assets.braid_l.is_some(), "PhysBraidL", "braid_L", 0.0f32),
+            (self.assets.braid_r.is_some(), "PhysBraidR", "braid_R", 0.7f32),
+        ] {
+            if !present {
+                continue;
+            }
+            let amp_x = 24.0 * sc;
+            let mut ph = PuppetParam::new_1d(param_id, -1.0, 1.0, 0.0, vec![-1.0, 0.0, 1.0]);
+            ph.bindings.push(ParamBinding::rotate_deg(part_id, vec![-10.5, 0.0, 10.5]));
+            let mut def_neg = vec![[0.0f32, 0.0]; 15];
+            let mut def_pos = vec![[0.0f32, 0.0]; 15];
+            for r in 0..5 {
+                let wgt = (r as f32 / 4.0).powf(1.55);
+                for c in 0..3 {
+                    def_neg[r * 3 + c] = [-amp_x * wgt, -wgt * 5.5 * sc];
+                    def_pos[r * 3 + c] = [amp_x * wgt, -wgt * 5.5 * sc];
+                }
+            }
+            ph.bindings.push(ParamBinding::deform_mesh(part_id, vec![def_neg, vec![[0.0, 0.0]; 15], def_pos]));
+            p.add_param(ph);
+            p.add_physics(PuppetPhysics {
+                id: format!("phys_{part_id}"),
+                driver_part_id: "head_root".into(),
+                output_param_id: param_id.into(),
+                stiffness: 9.5,
+                damping: 1.9,
+                inertia_gain: 1.35,
+                wind_strength: self.breeze_strength * 0.9,
+                wind_freq_hz: 0.75,
+                wind_phase_rad: phase,
+            });
+        }
+
+        p
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1019,5 +1552,54 @@ mod tests {
         let p15 = puppet.evaluate_params_with_physics(15, 24.0);
         assert!(p0["HairSwing"][0].abs() < 1e-4);
         assert!(p15["HairSwing"][0].abs() > 0.05, "Head tilt must induce hair swing: {:?}", p15["HairSwing"]);
+    }
+
+    #[test]
+    fn scale_mul_keeps_identity_at_one_unlike_delta() {
+        let mut p = Puppet25D::new("scale_test", 64, 64);
+        p.add_part(PuppetPart {
+            id: "box".into(),
+            name: "Box".into(),
+            parent_id: None,
+            z_sort: 0.0,
+            texture: PartTexture::default(),
+            mesh: PartMesh::default(),
+            base_offset: [0.0, 0.0],
+            base_rotation_deg: 0.0,
+            base_scale: [1.0, 1.0],
+            opacity: 1.0,
+            blend_mode: BlendMode::SrcOver,
+            clip_by_part_id: None,
+            visible: true,
+        });
+        let mut prm = PuppetParam::new_1d("Zoom", -1.0, 1.0, 0.0, vec![-1.0, 0.0, 1.0]);
+        prm.bindings.push(ParamBinding::scale_x_mul("box", vec![0.5, 1.0, 1.5]));
+        prm.bindings.push(ParamBinding::scale_y_mul("box", vec![0.8, 1.0, 1.2]));
+        p.add_param(prm);
+
+        let vals = p.evaluate_params_with_physics(0, 24.0);
+        let deltas = p.evaluate_part_deltas(&vals);
+        assert!((deltas["box"].sx - 1.0).abs() < 1e-5, "ScaleXMul(1.0) must be identity, got {}", deltas["box"].sx);
+        assert!((deltas["box"].sy - 1.0).abs() < 1e-5, "ScaleYMul(1.0) must be identity, got {}", deltas["box"].sy);
+    }
+
+    #[test]
+    fn anime_portrait_rig_builder_constructs_valid_topology_and_acting() {
+        let assets = AnimePortraitAssets::from_dir("/nonexistent_dir_ok_for_topology_test");
+        let mut rig = AnimePortraitRigBuilder::new("Hero", 960, 540, assets).build();
+        rig.blink_at(1.0, 24.0);
+        rig.turn_head(2.0, 24.0, 0.6, 0.2, -0.3, Easing::EaseInOutCubic);
+        rig.look_at(2.0, 24.0, 0.5, 0.1, Easing::EaseOutQuad);
+        rig.smile_at(2.5, 24.0, 0.9, Easing::EaseOutQuad);
+        rig.add_breath_cycle(4.0, 24.0, 2.0);
+
+        // Verify blink closed frame at 1.0s (frame 24)
+        let p24 = rig.evaluate_params_with_physics(24, 24.0);
+        assert!((p24["EyeOpen"][0] - 0.0).abs() < 1e-4);
+        // Verify sclera_L and iris_L clip ordering
+        let sclera_z = rig.parts.iter().find(|x| x.id == "sclera_L").unwrap().z_sort;
+        let iris_z = rig.parts.iter().find(|x| x.id == "iris_L").unwrap().z_sort;
+        let lid_z = rig.parts.iter().find(|x| x.id == "eyelid_L").unwrap().z_sort;
+        assert!(iris_z > sclera_z && lid_z > iris_z);
     }
 }

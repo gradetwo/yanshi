@@ -143,7 +143,48 @@ pub struct MeshSkinData {
     pub happy_deltas: Vec<[f32; 3]>,
 }
 
-/// VRM / GLB2 解析结果（含完整骨骼层级、蒙皮权重、人形骨骼映射与眨眼/微笑表情变形目标）。
+/// glTF 2.0 动画通道目标属性。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GltfAnimPath {
+    Translation,
+    Rotation,
+    Scale,
+}
+
+/// glTF 2.0 动画通道（支持 `.glb` 内嵌动画与外部 `.vrma` 动画文件）。
+#[derive(Debug, Clone)]
+pub struct GltfAnimChannel {
+    pub target_node: usize,
+    pub path: GltfAnimPath,
+    pub times: Vec<f32>,
+    pub values: Vec<[f32; 4]>,
+}
+
+/// 解析后的 glTF / VRMA 骨骼动画片段。
+#[derive(Debug, Clone)]
+pub struct GltfAnimationClip {
+    pub name: String,
+    pub duration_sec: f32,
+    pub channels: Vec<GltfAnimChannel>,
+}
+
+/// VRM 1.0 `VRMC_springBone` / VRM 0.x `secondaryAnimation` 弹簧物理关节。
+#[derive(Debug, Clone)]
+pub struct VrmSpringJoint {
+    pub node_index: usize,
+    pub stiffness: f32,
+    pub drag_force: f32,
+    pub gravity_power: f32,
+}
+
+/// 头发、丝带、裙摆弹簧物理链。
+#[derive(Debug, Clone)]
+pub struct VrmSpringChain {
+    pub name: String,
+    pub joints: Vec<VrmSpringJoint>,
+}
+
+/// VRM / GLB2 解析结果（含完整骨骼层级、蒙皮权重、人形映射、表情变形目标、glTF 动画与 SpringBone 物理链）。
 #[derive(Debug, Clone)]
 pub struct VrmGlbImportResult {
     pub title: String,
@@ -155,6 +196,8 @@ pub struct VrmGlbImportResult {
     pub skins: Vec<GltfSkin>,
     pub meshes: Vec<NprMesh3D>,
     pub mesh_skin_data: Vec<MeshSkinData>,
+    pub animations: Vec<GltfAnimationClip>,
+    pub spring_chains: Vec<VrmSpringChain>,
 }
 
 /// 3D 三渲二镜头配置（嵌入 `TrackKind::Npr3DClip`）。
@@ -687,6 +730,118 @@ pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
         }
     }
 
+    // 解析 glTF 2.0 骨骼动画片段（animations）
+    let mut animations: Vec<GltfAnimationClip> = Vec::new();
+    if let (Some(anims), Some(accs), Some(bvs)) = (
+        root.get("animations").and_then(|v| v.as_array()),
+        accessors,
+        buffer_views,
+    ) {
+        for (ai, anim) in anims.iter().enumerate() {
+            let name = anim
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("anim_{ai}"));
+            let samplers = anim.get("samplers").and_then(|v| v.as_array());
+            let channels_json = anim.get("channels").and_then(|v| v.as_array());
+            let mut channels = Vec::new();
+            let mut duration_sec = 0.0f32;
+            if let (Some(samplers), Some(channels_json)) = (samplers, channels_json) {
+                for ch in channels_json {
+                    let Some(si) = ch.get("sampler").and_then(|v| v.as_u64()).map(|u| u as usize) else { continue };
+                    let Some(target) = ch.get("target") else { continue };
+                    let Some(target_node) = target.get("node").and_then(|v| v.as_u64()).map(|u| u as usize) else { continue };
+                    let path = match target.get("path").and_then(|v| v.as_str()) {
+                        Some("translation") => GltfAnimPath::Translation,
+                        Some("rotation") => GltfAnimPath::Rotation,
+                        Some("scale") => GltfAnimPath::Scale,
+                        _ => continue,
+                    };
+                    let Some(smp) = samplers.get(si) else { continue };
+                    let Some(in_acc) = smp.get("input").and_then(|v| v.as_u64()).map(|u| u as usize) else { continue };
+                    let Some(out_acc) = smp.get("output").and_then(|v| v.as_u64()).map(|u| u as usize) else { continue };
+                    let times = read_accessor_scalar_f32(accs, bvs, bin, in_acc);
+                    if times.is_empty() {
+                        continue;
+                    }
+                    if let Some(&t_max) = times.last() {
+                        duration_sec = duration_sec.max(t_max);
+                    }
+                    let values: Vec<[f32; 4]> = match path {
+                        GltfAnimPath::Rotation => read_accessor_vec4(accs, bvs, bin, out_acc),
+                        GltfAnimPath::Translation | GltfAnimPath::Scale => read_accessor_vec3(accs, bvs, bin, out_acc)
+                            .into_iter()
+                            .map(|v| [v[0], v[1], v[2], 1.0])
+                            .collect(),
+                    };
+                    if !values.is_empty() {
+                        channels.push(GltfAnimChannel { target_node, path, times, values });
+                    }
+                }
+            }
+            if !channels.is_empty() {
+                animations.push(GltfAnimationClip { name, duration_sec, channels });
+            }
+        }
+    }
+
+    // 解析 VRM 1.0 VRMC_springBone 与 VRM 0.x secondaryAnimation 弹簧物理链
+    let mut spring_chains: Vec<VrmSpringChain> = Vec::new();
+    if let Some(springs) = root
+        .pointer("/extensions/VRMC_springBone/springs")
+        .and_then(|v| v.as_array())
+    {
+        for (si, sp) in springs.iter().enumerate() {
+            let name = sp
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("spring_{si}"));
+            let mut joints = Vec::new();
+            if let Some(jarr) = sp.get("joints").and_then(|v| v.as_array()) {
+                for j in jarr {
+                    if let Some(ni) = j.get("node").and_then(|v| v.as_u64()).map(|u| u as usize) {
+                        joints.push(VrmSpringJoint {
+                            node_index: ni,
+                            stiffness: j.get("stiffness").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
+                            drag_force: j.get("dragForce").and_then(|v| v.as_f64()).unwrap_or(0.4) as f32,
+                            gravity_power: j.get("gravityPower").and_then(|v| v.as_f64()).unwrap_or(0.1) as f32,
+                        });
+                    }
+                }
+            }
+            if !joints.is_empty() {
+                spring_chains.push(VrmSpringChain { name, joints });
+            }
+        }
+    } else if let Some(groups) = root
+        .pointer("/extensions/VRM/secondaryAnimation/boneGroups")
+        .and_then(|v| v.as_array())
+    {
+        for (gi, bg) in groups.iter().enumerate() {
+            let name = bg
+                .get("comment")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("vrm0_spring_{gi}"));
+            let stiffness = bg.get("stiffiness").or_else(|| bg.get("stiffness")).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+            let drag = bg.get("dragForce").and_then(|v| v.as_f64()).unwrap_or(0.4) as f32;
+            let grav = bg.get("gravityPower").and_then(|v| v.as_f64()).unwrap_or(0.1) as f32;
+            let mut joints = Vec::new();
+            if let Some(bones) = bg.get("bones").and_then(|v| v.as_array()) {
+                for b in bones {
+                    if let Some(ni) = b.as_u64().map(|u| u as usize) {
+                        joints.push(VrmSpringJoint { node_index: ni, stiffness, drag_force: drag, gravity_power: grav });
+                    }
+                }
+            }
+            if !joints.is_empty() {
+                spring_chains.push(VrmSpringChain { name, joints });
+            }
+        }
+    }
+
     Ok(VrmGlbImportResult {
         title,
         author,
@@ -697,6 +852,8 @@ pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
         skins,
         meshes,
         mesh_skin_data,
+        animations,
+        spring_chains,
     })
 }
 
@@ -1644,6 +1801,25 @@ fn compute_smooth_normals(positions: &[[f32; 3]], indices: &[[u32; 3]]) -> Vec<[
     acc.into_iter().map(normalize3).collect()
 }
 
+fn read_accessor_scalar_f32(accs: &[Value], bvs: &[Value], bin: &[u8], acc_idx: usize) -> Vec<f32> {
+    let Some(acc) = accs.get(acc_idx) else { return Vec::new() };
+    let Some(bv_idx) = acc.get("bufferView").and_then(|v| v.as_u64()).map(|u| u as usize) else { return Vec::new() };
+    let Some(bv) = bvs.get(bv_idx) else { return Vec::new() };
+    let count = acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let bv_off = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let acc_off = acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let stride = bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(4) as usize;
+    let start = bv_off + acc_off;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let p = start + i * stride;
+        if p + 4 <= bin.len() {
+            out.push(f32::from_le_bytes([bin[p], bin[p + 1], bin[p + 2], bin[p + 3]]));
+        }
+    }
+    out
+}
+
 fn read_accessor_vec2(accs: &[Value], bvs: &[Value], bin: &[u8], acc_idx: usize) -> Vec<[f32; 2]> {
     let Some(acc) = accs.get(acc_idx) else {
         return Vec::new();
@@ -1751,6 +1927,56 @@ fn read_accessor_indices(accs: &[Value], bvs: &[Value], bin: &[u8], acc_idx: usi
 
 // --- glTF 2.0 骨骼蒙皮（LBS）+ VRM Humanoid 自然站姿/行走进化 + Morph Target 表情 ---
 
+/// 采样 glTF 2.0 骨骼动画通道的旋转四元数并写入节点局部旋转表（支持循环播放与规范化插值）。
+pub fn sample_gltf_animation_rotations(
+    clip: &GltfAnimationClip,
+    t_sec: f32,
+    local_rots: &mut [[f32; 4]],
+) {
+    let t = if clip.duration_sec > 1e-4 {
+        t_sec.rem_euclid(clip.duration_sec)
+    } else {
+        0.0
+    };
+    for ch in &clip.channels {
+        if ch.path != GltfAnimPath::Rotation || ch.target_node >= local_rots.len() || ch.times.is_empty() {
+            continue;
+        }
+        let n = ch.times.len().min(ch.values.len());
+        if n == 0 {
+            continue;
+        }
+        let q = if t <= ch.times[0] || n == 1 {
+            ch.values[0]
+        } else if t >= ch.times[n - 1] {
+            ch.values[n - 1]
+        } else {
+            let mut idx = 0usize;
+            for k in 0..(n - 1) {
+                if t >= ch.times[k] && t <= ch.times[k + 1] {
+                    idx = k;
+                    break;
+                }
+            }
+            let dt = (ch.times[idx + 1] - ch.times[idx]).max(1e-5);
+            let alpha = ((t - ch.times[idx]) / dt).clamp(0.0, 1.0);
+            let qa = ch.values[idx];
+            let mut qb = ch.values[idx + 1];
+            let dot = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+            if dot < 0.0 {
+                qb = [-qb[0], -qb[1], -qb[2], -qb[3]];
+            }
+            quat_normalize([
+                qa[0] * (1.0 - alpha) + qb[0] * alpha,
+                qa[1] * (1.0 - alpha) + qb[1] * alpha,
+                qa[2] * (1.0 - alpha) + qb[2] * alpha,
+                qa[3] * (1.0 - alpha) + qb[3] * alpha,
+            ])
+        };
+        local_rots[ch.target_node] = quat_normalize(q);
+    }
+}
+
 fn evaluate_vrm_skinned_pose(
     vrm: &VrmGlbImportResult,
     t_sec: f32,
@@ -1826,6 +2052,27 @@ fn evaluate_vrm_skinned_pose(
         apply_delta("rightLowerArm", 0.0, 14.0, 0.0);
         apply_delta("spine", breath * 1.6, sway * 3.5, 0.0);
         apply_delta("head", breath * 1.5, -sway * 5.0, sway * 4.0);
+    }
+
+    // 1.5 若模型内嵌 glTF 动画，按时间循环采样骨骼旋转；并叠加 VRMC_springBone 头发/裙摆弹簧随动！
+    if let Some(clip) = vrm.animations.first() {
+        sample_gltf_animation_rotations(clip, t_sec, &mut local_rots);
+    }
+    for (ci, chain) in vrm.spring_chains.iter().enumerate() {
+        let phase_off = (ci as f32) * 0.65;
+        for (ji, joint) in chain.joints.iter().enumerate() {
+            if joint.node_index < local_rots.len() {
+                let depth_gain = (ji as f32 + 1.0) / (chain.joints.len() as f32 + 1.0);
+                let damp = (1.0 - joint.drag_force.clamp(0.0, 0.9)).max(0.15);
+                let stiff_scale = (1.2 / (joint.stiffness.max(0.25) + 0.35)).clamp(0.25, 1.8);
+                let lag = (ji as f32) * 0.24;
+                let amp = (if is_walk { 10.5 } else { 5.2 }) * depth_gain * damp * stiff_scale;
+                let sway_z = ((t_sec * 3.2 - lag + phase_off).sin()) * amp;
+                let sway_x = ((t_sec * 2.1 - lag * 1.2 + phase_off).cos()) * (amp * 0.45) + joint.gravity_power * 4.0 * depth_gain;
+                let dq = quat_from_euler_xyz(sway_x.to_radians(), 0.0, sway_z.to_radians());
+                local_rots[joint.node_index] = quat_normalize(quat_mul(local_rots[joint.node_index], dq));
+            }
+        }
     }
 
     // 2. 自顶向下计算所有节点世界变换矩阵

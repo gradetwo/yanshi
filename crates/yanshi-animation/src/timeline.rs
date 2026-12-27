@@ -7,7 +7,7 @@ use crate::atmosphere_and_gauges::GaugeKind;
 use crate::camera::Camera2D;
 use crate::keyframe::{AnimTrack, Easing, Transform2D};
 use crate::rig::Rig2D;
-use crate::text_and_fx::{LayerEffects, ParticleKind, TextAlign, TextStaggerMode};
+use crate::text_and_fx::{CastShadow, LayerEffects, ParticleKind, RimLight, TextAlign, TextStaggerMode};
 
 /// 传统动画曝光表拍数（1拍1 / 1拍2 / 1拍3 / 自定义保持帧数）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1269,6 +1269,12 @@ pub struct PostProcess {
     /// 抽帧拖影方向角度（度，默认 -7.0）。
     #[serde(default = "default_step_print_angle")]
     pub step_print_angle_deg: f32,
+    /// 按轨道 `depth` 自动景深虚化的焦平面深度（默认 `0.0`，即前景角色所在平面清晰）。
+    #[serde(default)]
+    pub dof_focus_depth: f32,
+    /// 自动景深虚化强度（像素/单位深度差，0=关闭；推荐 10.0..24.0，自动虚化背景层无需离线双图）。
+    #[serde(default)]
+    pub dof_strength: f32,
 }
 
 fn default_step_print_angle() -> f32 { -7.0 }
@@ -1345,6 +1351,8 @@ impl Default for PostProcess {
             riso_misalign_px: 0.0,
             step_print_smear: 0.0,
             step_print_angle_deg: -7.0,
+            dof_focus_depth: 0.0,
+            dof_strength: 0.0,
         }
     }
 }
@@ -1446,6 +1454,8 @@ impl PostProcess {
                     riso_misalign_px: lerp(va.riso_misalign_px, vb.riso_misalign_px),
                     step_print_smear: lerp(va.step_print_smear, vb.step_print_smear),
                     step_print_angle_deg: lerp(va.step_print_angle_deg, vb.step_print_angle_deg),
+                    dof_focus_depth: lerp(va.dof_focus_depth, vb.dof_focus_depth),
+                    dof_strength: lerp(va.dof_strength, vb.dof_strength),
                 };
             }
         }
@@ -1769,6 +1779,170 @@ fn default_sub_margin_px() -> f32 { 26.0 }
 fn default_sub_line_spacing() -> f32 { 6.0 }
 fn default_text_grad_angle() -> f32 { 90.0 }
 fn default_spin_dps() -> f32 { 140.0 }
+
+
+/// AI Agent 友好的粒子轨道 Fluent Builder（消除 `TrackKind::Particles` 14 个裸字段记忆负担）。
+#[derive(Debug, Clone)]
+pub struct ParticleTrackBuilder {
+    canvas_w: u32,
+    canvas_h: u32,
+    particle_kind: ParticleKind,
+    seed: u64,
+    count: u32,
+    color: [u8; 4],
+    secondary_color: Option<[u8; 4]>,
+    min_size: f32,
+    max_size: f32,
+    speed_px_per_sec: f32,
+    drift_x: f32,
+    drift_y: f32,
+    region: Option<[f32; 4]>,
+    blend_mode: BlendMode,
+    depth: f32,
+}
+
+impl ParticleTrackBuilder {
+    pub fn new(canvas_w: u32, canvas_h: u32) -> Self {
+        Self {
+            canvas_w,
+            canvas_h,
+            particle_kind: ParticleKind::Bokeh,
+            seed: 2026,
+            count: 20,
+            color: [255, 220, 160, 72],
+            secondary_color: None,
+            min_size: 3.0,
+            max_size: 10.0,
+            speed_px_per_sec: 16.0,
+            drift_x: -12.0,
+            drift_y: -6.0,
+            region: None,
+            blend_mode: BlendMode::Add,
+            depth: 0.0,
+        }
+    }
+
+    pub fn kind(mut self, kind: ParticleKind) -> Self { self.particle_kind = kind; self }
+    pub fn seed(mut self, seed: u64) -> Self { self.seed = seed; self }
+    pub fn count(mut self, count: u32) -> Self { self.count = count; self }
+    pub fn color(mut self, rgba: [u8; 4]) -> Self { self.color = rgba; self }
+    pub fn secondary_color(mut self, rgba: [u8; 4]) -> Self { self.secondary_color = Some(rgba); self }
+    pub fn size(mut self, min_px: f32, max_px: f32) -> Self {
+        self.min_size = min_px.max(0.5);
+        self.max_size = max_px.max(self.min_size);
+        self
+    }
+    pub fn speed(mut self, speed_px_per_sec: f32) -> Self { self.speed_px_per_sec = speed_px_per_sec; self }
+    pub fn drift(mut self, dx: f32, dy: f32) -> Self { self.drift_x = dx; self.drift_y = dy; self }
+    pub fn region(mut self, rect: [f32; 4]) -> Self { self.region = Some(rect); self }
+    pub fn blend_mode(mut self, mode: BlendMode) -> Self { self.blend_mode = mode; self }
+    pub fn depth(mut self, depth: f32) -> Self { self.depth = depth; self }
+
+    pub fn build(self, id: impl Into<String>, name: impl Into<String>, z_index: i32) -> Track {
+        Track {
+            id: id.into(),
+            name: name.into(),
+            z_index,
+            depth: self.depth,
+            blend_mode: self.blend_mode,
+            content: TrackKind::Particles {
+                canvas_w: self.canvas_w,
+                canvas_h: self.canvas_h,
+                particle_kind: self.particle_kind,
+                seed: self.seed,
+                count: self.count,
+                color: self.color,
+                secondary_color: self.secondary_color,
+                min_size: self.min_size,
+                max_size: self.max_size,
+                speed_px_per_sec: self.speed_px_per_sec,
+                drift_x: self.drift_x,
+                drift_y: self.drift_y,
+                region: self.region,
+                sprite_path: None,
+                sprite_b64: None,
+                spin_deg_per_sec: 0.0,
+            },
+            ..Track::default()
+        }
+    }
+}
+
+/// 透视地面贴合行走构造器：按起止脚底地平坐标与透视缩放自动生成无滑步、不切底边的步态轨道。
+#[derive(Debug, Clone)]
+pub struct WalkOnGroundPlane {
+    pub frame_paths: Vec<String>,
+    pub sprite_w: u32,
+    pub sprite_h: u32,
+    pub hold: u32,
+    pub start_foot_xy: [f32; 2],
+    pub end_foot_xy: [f32; 2],
+    pub start_scale: f32,
+    pub end_scale: f32,
+    pub total_frames: u32,
+    pub rim_light: Option<RimLight>,
+    pub cast_shadow: Option<CastShadow>,
+}
+
+impl WalkOnGroundPlane {
+    /// 构建自动贴合地平面且鞋底不越界的步态 `Track`（`ty` 自动由脚底坐标反推，彻底杜绝肉眼试错）。
+    pub fn build_track(self, id: impl Into<String>, name: impl Into<String>, z_index: i32, canvas_h: u32) -> Track {
+        let mut tr = Track {
+            id: id.into(),
+            name: name.into(),
+            z_index,
+            content: TrackKind::BitmapSequence {
+                canvas_w: self.sprite_w,
+                canvas_h: self.sprite_h,
+                frames_dir: None,
+                frame_paths: self.frame_paths,
+                hold: self.hold.max(1),
+                loop_mode: LoopMode::Loop,
+                start_frame_offset: 0,
+                time_remap: None,
+            },
+            effects: LayerEffects {
+                defringe_strength: 0.65,
+                cast_shadow: self.cast_shadow,
+                rim_light: self.rim_light,
+                ..LayerEffects::default()
+            },
+            ..Track::default()
+        };
+
+        // 脚底距离画布底边保留安全余量（避免透视放大后鞋底被画布切掉）
+        let max_foot_y = (canvas_h as f32 - 8.0).max(0.0);
+        let fy0 = self.start_foot_xy[1].min(max_foot_y);
+        let fy1 = self.end_foot_xy[1].min(max_foot_y);
+        let sh = self.sprite_h as f32;
+        let sw = self.sprite_w as f32;
+
+        // BitmapSequence 锚点在左上角，故 tx = foot_x - sw*scale/2，ty = foot_y - sh*scale
+        tr.transform.set_keyframe(
+            0.0,
+            Transform2D {
+                tx: self.start_foot_xy[0] - sw * self.start_scale * 0.5,
+                ty: fy0 - sh * self.start_scale,
+                sx: self.start_scale,
+                sy: self.start_scale,
+                ..Transform2D::default()
+            },
+            Easing::Linear,
+        );
+        tr.transform.set_keyframe(
+            self.total_frames.saturating_sub(1) as f32,
+            Transform2D {
+                tx: self.end_foot_xy[0] - sw * self.end_scale * 0.5,
+                ty: fy1 - sh * self.end_scale,
+                sx: self.end_scale,
+                sy: self.end_scale,
+                ..Transform2D::default()
+            },
+            Easing::Linear,
+        );
+        tr
+    }
+}
 
 #[cfg(test)]
 mod tests {

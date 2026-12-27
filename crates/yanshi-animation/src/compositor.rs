@@ -478,7 +478,9 @@ impl AnimationEngine {
             {
                 return false;
             }
-            if cam.dof_blur_radius(t.depth) >= 0.75 {
+            let has_pp_dof = self.project.post_process.dof_strength > 0.01
+                || self.project.post_process_keyframes.iter().any(|k| k.value.dof_strength > 0.01);
+            if cam.dof_blur_radius(t.depth) >= 0.75 || (has_pp_dof && t.depth.abs() > 0.01) {
                 return false;
             }
             // 检查自身及所有祖先的变换/不透明度/可见性/晃动是否全程静止
@@ -1761,11 +1763,18 @@ impl AnimationEngine {
                 apply_reveal_mask_in_place(layer_buf.to_mut(), src_w, src_h, mask, q_frame_f);
             }
 
-            // 景深模糊（按摄影机焦点深度与图层深度差自动计算；字幕轨自动豁免景深模糊）
+            // 景深模糊（按摄影机焦点深度与后处理自动景深共同驱动；字幕轨自动豁免）
+            let pp_dof = self.project.post_process.sample_at(&self.project.post_process_keyframes, frame_f);
             let blur_r = if matches!(track.content, TrackKind::Subtitle { .. }) {
                 0.0
             } else {
-                cam.dof_blur_radius(track.depth)
+                let cam_r = cam.dof_blur_radius(track.depth);
+                let pp_r = if pp_dof.dof_strength > 0.01 {
+                    ((track.depth - pp_dof.dof_focus_depth).abs() * pp_dof.dof_strength).min(24.0)
+                } else {
+                    0.0
+                };
+                cam_r.max(pp_r)
             };
             if blur_r >= 0.75 {
                 box_blur_rgba_in_place(layer_buf.to_mut(), src_w, src_h, blur_r.round() as usize);
@@ -5717,11 +5726,33 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
                     heavy_tracks.push(format!("{}(particles={})", t.id, count));
                 }
             }
+            TrackKind::BitmapSequence { canvas_h, frames_dir, frame_paths, .. } => {
+                dynamic_tracks += 1;
+                if frames_dir.is_none() && frame_paths.is_empty() {
+                    layout_warnings.push(format!("序列帧轨道 `{}` 未提供任何 frame_paths 或 frames_dir", t.id));
+                }
+                for fp in frame_paths.iter().take(4) {
+                    if !std::path::Path::new(fp).exists() {
+                        layout_warnings.push(format!("序列帧轨道 `{}` 帧文件不存在: {}", t.id, fp));
+                        break;
+                    }
+                }
+                for check_f in [in_f as f32, out_f as f32] {
+                    let tf = t.transform.sample(check_f);
+                    let bottom = tf.ty + (*canvas_h as f32) * tf.sy;
+                    if bottom > h + 10.0 {
+                        layout_warnings.push(format!(
+                            "序列帧轨道 `{}` 在第 {:.0} 帧底边(y={:.1})超出画布高度({:.0})，可能裁切脚底",
+                            t.id, check_f, bottom, h
+                        ));
+                        break;
+                    }
+                }
+            }
             TrackKind::CelSequence { .. }
             | TrackKind::VectorMorph { .. }
             | TrackKind::Rigged { .. }
             | TrackKind::SymbolInstance { .. }
-            | TrackKind::BitmapSequence { .. }
             | TrackKind::VideoClip { .. }
             | TrackKind::SlotSwitch { .. }
             | TrackKind::Precomp { .. }
@@ -5739,8 +5770,78 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
                     heavy_tracks.push(format!("{}(smoke_flow_fullscreen)", t.id));
                 }
             }
-            TrackKind::GoboShadow { .. } | TrackKind::Puppet25D { .. } | TrackKind::Npr3DClip { .. } | TrackKind::ImpactFrame { .. } | TrackKind::CelFx { .. } => {
+            TrackKind::GoboShadow { .. } | TrackKind::ImpactFrame { .. } | TrackKind::CelFx { .. } => {
                 dynamic_tracks += 1;
+            }
+            TrackKind::Puppet25D { puppet } => {
+                dynamic_tracks += 1;
+                let mut part_z: BTreeMap<&str, f32> = BTreeMap::new();
+                let mut part_vcount: BTreeMap<&str, usize> = BTreeMap::new();
+                for part in &puppet.parts {
+                    part_z.insert(part.id.as_str(), part.z_sort);
+                    part_vcount.insert(part.id.as_str(), part.mesh.vertices.len());
+                    if let Some(ref fp) = part.texture.file_path {
+                        if !fp.is_empty() && !std::path::Path::new(fp).exists() {
+                            layout_warnings.push(format!(
+                                "Puppet25D `{}` 部件 `{}` 贴图文件不存在: {}",
+                                t.id, part.id, fp
+                            ));
+                        }
+                    }
+                }
+                for part in &puppet.parts {
+                    if let Some(cid) = part.clip_by_part_id.as_deref() {
+                        match part_z.get(cid) {
+                            None => layout_warnings.push(format!(
+                                "Puppet25D `{}` 部件 `{}` 引用了不存在的裁切容器 clip_by_part_id `{cid}`",
+                                t.id, part.id
+                            )),
+                            Some(&cz) if cz >= part.z_sort => layout_warnings.push(format!(
+                                "Puppet25D `{}` 部件 `{}`(z={:.1}) 的裁切容器 `{cid}`(z={:.1}) 层级倒置，裁切将静默失效",
+                                t.id, part.id, part.z_sort, cz
+                            )),
+                            _ => {}
+                        }
+                    }
+                }
+                for param in &puppet.parameters {
+                    for b in &param.bindings {
+                        match b.target {
+                            crate::puppet25d::ParamTarget::ScaleX | crate::puppet25d::ParamTarget::ScaleY => {
+                                if b.scalar_values.iter().any(|&v| v >= 0.8) {
+                                    layout_warnings.push(format!(
+                                        "Puppet25D `{}` 参数 `{}` 绑定 `{}` 使用了增量语义 {:?} 但传入了 >=0.8 的值（实际会乘以 1+v 导致翻倍拉伸），请改用 ScaleXMul/ScaleYMul 或传 0 附近增量",
+                                        t.id, param.id, b.part_id, b.target
+                                    ));
+                                }
+                            }
+                            crate::puppet25d::ParamTarget::DeformMesh => {
+                                if let Some(&vc) = part_vcount.get(b.part_id.as_str()) {
+                                    for (gi, g) in b.deform_values.iter().enumerate() {
+                                        if g.len() != vc {
+                                            layout_warnings.push(format!(
+                                                "Puppet25D `{}` 参数 `{}` 的 DeformMesh 绑定 `{}` 第 {} 组顶点数({})与网格顶点数({})不匹配",
+                                                t.id, param.id, b.part_id, gi, g.len(), vc
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            TrackKind::Npr3DClip { spec } => {
+                dynamic_tracks += 1;
+                if let Some(ref fp) = spec.vrm_path {
+                    if !fp.is_empty() && !std::path::Path::new(fp).exists() {
+                        layout_warnings.push(format!(
+                            "Npr3DClip `{}` 引用的 VRM/GLB 模型文件不存在: {}",
+                            t.id, fp
+                        ));
+                    }
+                }
             }
             TrackKind::VolumetricRays { ray_count, .. } => {
                 dynamic_tracks += 1;

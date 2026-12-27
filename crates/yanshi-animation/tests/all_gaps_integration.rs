@@ -1008,3 +1008,224 @@ fn test_perf_optimizations_rim_cast_shadow_letterbox_and_parallel_contact_sheet(
     let (sw, sh, smart) = eng.render_smart_contact_sheet(6, 3, 120);
     assert!(sw > 300 && sh > 100 && smart.len() == (sw * sh * 4) as usize);
 }
+
+
+#[test]
+fn test_agent_ergonomics_preflight_lints_auto_dof_qa_sheet_and_vrm_anim() {
+    use yanshi_animation::{
+        audit_project_diagnostics, collect_qa_key_frames, export_qa_contact_sheet,
+        sample_gltf_animation_rotations, AnimePortraitAssets, AnimePortraitRigBuilder,
+        AnimationEngine, AnimationProject, BlendMode, Camera2D, Easing, GltfAnimChannel,
+        GltfAnimPath, GltfAnimationClip, PaperLockMode, ParamBinding,
+        ParticleKind, ParticleTrackBuilder, PartMesh, PartTexture, PostProcess, Puppet25D,
+        PuppetParam, PuppetPart, Track, TrackKind, Transform2D, WalkOnGroundPlane,
+    };
+
+    // 1. 验证语义级防呆诊断能精准拦截 4 类 AI Agent 高频翻车：
+    //    (a) ScaleX 增量传入 1.0，(b) clip_by_part_id 层级倒置，(c) DeformMesh 顶点数不匹配，(d) 步态脚底出画
+    let mut bad_puppet = Puppet25D::new("bad", 320, 180);
+    bad_puppet.add_part(PuppetPart {
+        id: "sclera".into(),
+        name: "Sclera".into(),
+        parent_id: None,
+        z_sort: 5.0,
+        texture: PartTexture::default(),
+        mesh: PartMesh::grid(40.0, 30.0, 2, 2), // 3x3 = 9 vertices
+        base_offset: [0.0, 0.0],
+        base_rotation_deg: 0.0,
+        base_scale: [1.0, 1.0],
+        opacity: 1.0,
+        blend_mode: BlendMode::SrcOver,
+        clip_by_part_id: None,
+        visible: true,
+    });
+    bad_puppet.add_part(PuppetPart {
+        id: "iris".into(),
+        name: "Iris".into(),
+        parent_id: None,
+        z_sort: 3.0, // 故意倒置 z_sort < sclera(5.0)
+        texture: PartTexture::default(),
+        mesh: PartMesh::grid(20.0, 20.0, 2, 2),
+        base_offset: [0.0, 0.0],
+        base_rotation_deg: 0.0,
+        base_scale: [1.0, 1.0],
+        opacity: 1.0,
+        blend_mode: BlendMode::SrcOver,
+        clip_by_part_id: Some("sclera".into()),
+        visible: true,
+    });
+    let mut bad_param = PuppetParam::new_1d("BadScale", -1.0, 1.0, 0.0, vec![-1.0, 0.0, 1.0]);
+    bad_param.bindings.push(ParamBinding::scale_x_delta("sclera", vec![0.9, 1.0, 1.1]));
+    bad_param.bindings.push(ParamBinding::deform_mesh("sclera", vec![vec![[0.0, 0.0]; 4]])); // 故意 4 != 9
+    bad_puppet.add_param(bad_param);
+
+    let mut bad_walk = Track {
+        id: "walk_clip".into(),
+        name: "Walk".into(),
+        z_index: 5,
+        content: TrackKind::BitmapSequence {
+            canvas_w: 100,
+            canvas_h: 200,
+            frames_dir: None,
+            frame_paths: vec![],
+            hold: 2,
+            loop_mode: yanshi_animation::LoopMode::Loop,
+            start_frame_offset: 0,
+            time_remap: None,
+        },
+        ..Track::default()
+    };
+    bad_walk.transform.set_keyframe(
+        0.0,
+        Transform2D { ty: 60.0, sy: 1.0, ..Transform2D::default() }, // bottom = 260 > 180
+        Easing::Linear,
+    );
+
+    let bad_proj = AnimationProject {
+        title: "LintTest".into(),
+        width: 320,
+        height: 180,
+        fps: 24,
+        total_frames: 24,
+        background_rgba: [20, 20, 24, 255],
+        paper_lock: PaperLockMode::None,
+        paper_grain_strength: 0.0,
+        camera: Camera2D::centered(320, 180),
+        tracks: vec![
+            Track {
+                id: "p_bad".into(),
+                name: "BadPuppet".into(),
+                z_index: 10,
+                content: TrackKind::Puppet25D { puppet: Box::new(bad_puppet) },
+                ..Track::default()
+            },
+            bad_walk,
+        ],
+        markers: vec![],
+        transitions: vec![],
+        post_process: PostProcess::default(),
+        post_process_keyframes: vec![],
+        variables: Default::default(),
+    };
+
+    let diag = audit_project_diagnostics(&bad_proj);
+    let joined = diag.layout_warnings.join("\n");
+    assert!(joined.contains("层级倒置"), "应拦截 clip_by_part_id 层级倒置: {joined}");
+    assert!(joined.contains("ScaleXMul/ScaleYMul"), "应拦截 ScaleX>=0.8 误用: {joined}");
+    assert!(joined.contains("顶点数"), "应拦截 DeformMesh 顶点数不匹配: {joined}");
+    assert!(joined.contains("可能裁切脚底"), "应拦截步态脚底出画: {joined}");
+
+    // 2. 验证高层构建器（AnimePortraitRigBuilder + ParticleTrackBuilder + WalkOnGroundPlane + Auto DoF + 自动 QA 接触表）
+    let assets = AnimePortraitAssets::from_dir("/nonexistent_topology_only");
+    let mut rig = AnimePortraitRigBuilder::new("AgentHero", 320, 180, assets).scale(0.4).build();
+    rig.blink_at(1.0, 24.0); // frame 24 闭眼峰值
+    rig.turn_head(1.5, 24.0, 0.7, 0.1, -0.2, Easing::EaseInOutCubic);
+    rig.smile_at(1.8, 24.0, 0.9, Easing::EaseOutQuad);
+
+    let motes = ParticleTrackBuilder::new(320, 180)
+        .kind(ParticleKind::Bokeh)
+        .count(12)
+        .size(3.0, 8.0)
+        .drift(-10.0, -5.0)
+        .build("bokeh_bg", "Bokeh", 2);
+
+    let walk = WalkOnGroundPlane {
+        frame_paths: vec![],
+        sprite_w: 100,
+        sprite_h: 140,
+        hold: 2,
+        start_foot_xy: [240.0, 170.0],
+        end_foot_xy: [80.0, 195.0], // 故意超出画布高度 180，应被自动夹紧到 <= 172 不切脚底！
+        start_scale: 0.6,
+        end_scale: 0.7,
+        total_frames: 48,
+        rim_light: None,
+        cast_shadow: None,
+    }
+    .build_track("walk_safe", "SafeWalk", 5, 180);
+    let tf_end = walk.transform.sample(47.0);
+    assert!(
+        tf_end.ty + 140.0 * tf_end.sy <= 173.0,
+        "WalkOnGroundPlane 应自动夹紧鞋底防切底边"
+    );
+
+    // 验证 Auto DoF：给 depth=-0.5 的背景层开启 dof_strength=16.0 后，输出像素应明显柔和变化
+    let mut bg_sharp = vec![20u8; 320 * 180 * 4];
+    for y in 0..180 {
+        for x in 0..320 {
+            let i = (y * 320 + x) * 4;
+            let checker = if ((x / 8) + (y / 8)) % 2 == 0 { 240u8 } else { 30u8 };
+            bg_sharp[i..i + 4].copy_from_slice(&[checker, checker, checker, 255]);
+        }
+    }
+    let bg_b64 = yanshi_animation::encode_base64(&bg_sharp);
+    let mut proj_dof = AnimationProject {
+        title: "AgentDofQa".into(),
+        width: 320,
+        height: 180,
+        fps: 24,
+        total_frames: 48,
+        background_rgba: [20, 20, 24, 255],
+        paper_lock: PaperLockMode::None,
+        paper_grain_strength: 0.0,
+        camera: Camera2D::centered(320, 180),
+        tracks: vec![
+            Track {
+                id: "bg".into(),
+                name: "CheckerBg".into(),
+                z_index: 0,
+                depth: -0.5,
+                content: TrackKind::BitmapRgba {
+                    width: 320,
+                    height: 180,
+                    rgba_b64: bg_b64,
+                    file_path: None,
+                    source_layer_id: None,
+                },
+                ..Track::default()
+            },
+            motes,
+            Track {
+                id: "hero".into(),
+                name: "Hero".into(),
+                z_index: 10,
+                content: TrackKind::Puppet25D { puppet: Box::new(rig) },
+                ..Track::default()
+            },
+        ],
+        markers: vec![],
+        transitions: vec![],
+        post_process: PostProcess::default(),
+        post_process_keyframes: vec![],
+        variables: Default::default(),
+    };
+    let mut eng_sharp = AnimationEngine::new(proj_dof.clone());
+    let f_sharp = eng_sharp.render_frame(0);
+    proj_dof.post_process.dof_strength = 16.0;
+    let mut eng_blur = AnimationEngine::new(proj_dof.clone());
+    let f_blur = eng_blur.render_frame(0);
+    assert_ne!(f_sharp, f_blur, "开启 Auto DoF 后 depth=-0.5 的背景层应当被自动景深虚化");
+
+    // 验证 collect_qa_key_frames & export_qa_contact_sheet 自动捕获眨眼峰值帧 24
+    let qa_frames = collect_qa_key_frames(&proj_dof, 6);
+    assert!(qa_frames.contains(&24), "QA 抽帧必须自动包含眨眼闭合峰值帧 24，实际: {:?}", qa_frames);
+    let qa_png = std::env::temp_dir().join("yanshi_test_auto_qa_sheet.png");
+    let exported = export_qa_contact_sheet(&proj_dof, &qa_png, 3, 2, 160).expect("export qa sheet");
+    assert_eq!(exported.len(), 6);
+    assert!(qa_png.exists());
+
+    // 3. 验证 glTF 动画通道旋转四元数插值采样
+    let clip = GltfAnimationClip {
+        name: "nod".into(),
+        duration_sec: 1.0,
+        channels: vec![GltfAnimChannel {
+            target_node: 0,
+            path: GltfAnimPath::Rotation,
+            times: vec![0.0, 1.0],
+            values: vec![[0.0, 0.0, 0.0, 1.0], [0.0, 0.70710677, 0.0, 0.70710677]],
+        }],
+    };
+    let mut rots = vec![[0.0f32, 0.0, 0.0, 1.0]];
+    sample_gltf_animation_rotations(&clip, 0.5, &mut rots);
+    assert!(rots[0][1] > 0.3 && rots[0][1] < 0.45, "0.5s 四元数插值结果异常: {:?}", rots[0]);
+}

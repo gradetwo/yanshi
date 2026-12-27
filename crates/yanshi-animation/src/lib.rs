@@ -10,6 +10,7 @@
 //! - 真物理水墨演化（接入 `yanshi-ink-physics` 渐进书写 + 实时湿墨晕染 + 宣纸锁屏防闪烁）；
 //! - 多格式交付（MP4 H.264 / WebM VP9 Alpha / ProRes 4444 Alpha / GIF / APNG / PNG 序列）。
 
+pub mod asset_prep;
 pub mod camera;
 pub mod compositor;
 pub mod export;
@@ -38,12 +39,13 @@ pub mod timeline;
 
 pub use camera::{Camera2D, CameraSample};
 pub use compositor::{audit_project_diagnostics, AnimationEngine, ProjectDiagnostics};
-pub use export::{build_jianying_draft_json, build_otio_timeline_json, export_animation, export_animation_with_audio, AudioClip, ExportError, ExportFormat, ExportOptions, ExportReport};
+pub use asset_prep::{auto_color_match_to_background, clean_enclosed_white_holes, slice_sprite_sheet_aligned, SpriteSliceOptions, SpriteSliceResult};
+pub use export::{build_jianying_draft_json, build_otio_timeline_json, collect_qa_key_frames, export_animation, export_animation_with_audio, export_qa_contact_sheet, AudioClip, ExportError, ExportFormat, ExportOptions, ExportReport};
 pub use pv_kit::{build_anime_blink_track, build_hair_sway_mesh_warp, build_pv_camera, BeatGrid, PvCameraPreset};
 pub use sakuga::{analyze_timing_from_frames, analyze_timing_from_video, apply_smear_frame, rasterize_cel_fx, rasterize_impact_frame, CelFxKind, CelFxParams, CelSpan, ExposureCadence, ImpactFrameParams, ImpactFrameStyle, SakugaTimingSheet, SmearConfig};
-pub use puppet25d::{ParamBinding, ParamTarget, PartMesh, PartTexture, Puppet25D, PuppetParam, PuppetPart, PuppetPhysics};
+pub use puppet25d::{AnimePortraitAssets, AnimePortraitRigBuilder, ParamBinding, ParamTarget, PartMesh, PartTexture, Puppet25D, PuppetParam, PuppetPart, PuppetPhysics};
 pub use inochi2d::{export_inochi2d_inp_bytes, import_inochi2d_file, import_inochi2d_inp_bytes, import_inochi2d_json, Inochi2DImportResult};
-pub use npr3d::{build_anime_girl_walk_twirl_meshes, import_glb_vrm_bytes, import_glb_vrm_file, import_npr3d_alpha_sequence, rasterize_npr3d_meshes, render_npr3d_clip_frame, MToonMaterial, Npr3DClipSpec, NprMesh3D, VrmGlbImportResult};
+pub use npr3d::{build_anime_girl_walk_twirl_meshes, import_glb_vrm_bytes, import_glb_vrm_file, import_npr3d_alpha_sequence, rasterize_npr3d_meshes, render_npr3d_clip_frame, sample_gltf_animation_rotations, GltfAnimChannel, GltfAnimPath, GltfAnimationClip, MToonMaterial, Npr3DClipSpec, NprMesh3D, VrmGlbImportResult, VrmSpringChain, VrmSpringJoint};
 pub use keyframe::{oklch_lerp_rgba, Affine2D, AnimTrack, Easing, Interpolate, Keyframe, Transform2D};
 pub use mesh_skinning::{
     build_auto_grid_mesh, compute_auto_bone_weights, deform_vertices_dqs, deform_vertices_lbs, rasterize_textured_mesh, subdivide_catmull_rom, SkinnedMeshData,
@@ -59,7 +61,7 @@ pub use sequencer::{export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSe
 pub use atmosphere_and_gauges::{CableParams, GaugeKind, GoboPattern, GoboShadowParams, PointLightParams, ProceduralGaugeParams, SmokeFlowParams};
 pub use warp_and_vfx::{apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays, render_custom_sprite_particles, MeshWarp, MeshWarpKeyframe, PerspectiveQuad, VolumetricRaysParams};
 pub use timeline::{
-    PostProcessKeyframe, SlotAsset, SlotCue,
+    ParticleTrackBuilder, PostProcessKeyframe, SlotAsset, SlotCue, WalkOnGroundPlane,
     decode_base64, encode_base64, AnimationProject, BlendMode, CelFrame, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, Oscillate2D, WindWarp, PostProcess, LoopMode, MorphKeyframe, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind,
     RevealMask, TimelineMarker, Track, TrackKind, TransitionClip, TransitionKind, VectorShape,
