@@ -928,6 +928,242 @@ pub fn rasterize_cable(
     draw_filled_circle(dst, w, h, p.x1, p.y1, jack_r, p.outline_color.unwrap_or(p.color));
 }
 
+
+/// 光学雨窗水珠与滑落水痕参数（用于 `TrackKind::RainGlass`）。
+#[derive(Debug, Clone, Copy)]
+pub struct RainGlassParams {
+    pub drop_count: u32,
+    pub speed: f32,
+    pub streak_length: f32,
+    pub refraction_tint: [u8; 4],
+    pub bokeh_tint: [u8; 4],
+    pub intensity: f32,
+    pub seed: u64,
+}
+
+/// 渲染附着在玻璃窗上的光学雨珠与重力蜿蜒滑落水痕（含内部折光高光、暗边与微距柔光拖尾）。
+pub fn rasterize_rain_glass(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    p: &RainGlassParams,
+    frame: f32,
+    fps: u32,
+) {
+    if w == 0 || h == 0 || p.intensity <= 0.005 || p.drop_count == 0 {
+        return;
+    }
+    let t = frame / fps.max(1) as f32;
+    let wi = w as usize;
+    let hi = h as usize;
+    let wf = w as f32;
+    let hf = h as f32;
+    let inten = p.intensity.clamp(0.0, 2.0);
+    let tr = p.refraction_tint[0] as f32 / 255.0;
+    let tg = p.refraction_tint[1] as f32 / 255.0;
+    let tb = p.refraction_tint[2] as f32 / 255.0;
+    let br = p.bokeh_tint[0] as f32 / 255.0;
+    let bg = p.bokeh_tint[1] as f32 / 255.0;
+    let bb = p.bokeh_tint[2] as f32 / 255.0;
+
+    let hash_f = |idx: u64, salt: u64| -> f32 {
+        let mut x = idx.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ p.seed ^ salt.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^= x >> 31;
+        ((x & 0xFFFF_FFFF) as f32) / (u32::MAX as f32)
+    };
+
+    let blend_px = |buf: &mut [u8], px: i32, py: i32, r: f32, g: f32, b: f32, a: f32| {
+        if px < 0 || py < 0 || px >= w as i32 || py >= h as i32 || a <= 0.004 {
+            return;
+        }
+        let off = (py as usize * wi + px as usize) * 4;
+        let sa = a.clamp(0.0, 1.0);
+        let da = buf[off + 3] as f32 / 255.0;
+        let out_a = sa + da * (1.0 - sa);
+        if out_a <= 1e-5 {
+            return;
+        }
+        let dr = buf[off] as f32 / 255.0;
+        let dg = buf[off + 1] as f32 / 255.0;
+        let db = buf[off + 2] as f32 / 255.0;
+        let nr = (r * sa + dr * da * (1.0 - sa)) / out_a;
+        let ng = (g * sa + dg * da * (1.0 - sa)) / out_a;
+        let nb = (b * sa + db * da * (1.0 - sa)) / out_a;
+        buf[off] = (nr.clamp(0.0, 1.0) * 255.0) as u8;
+        buf[off + 1] = (ng.clamp(0.0, 1.0) * 255.0) as u8;
+        buf[off + 2] = (nb.clamp(0.0, 1.0) * 255.0) as u8;
+        buf[off + 3] = (out_a.clamp(0.0, 1.0) * 255.0) as u8;
+    };
+
+    let count = p.drop_count.min(320);
+    for i in 0..count as u64 {
+        let is_runner = hash_f(i, 1) < 0.36;
+        let base_x = hash_f(i, 2) * wf;
+        let phase = hash_f(i, 3);
+        let radius = if is_runner {
+            3.6 + hash_f(i, 4) * 5.8
+        } else {
+            1.6 + hash_f(i, 4) * 4.4
+        };
+        let spd = if is_runner {
+            p.speed * (0.45 + hash_f(i, 5) * 1.15)
+        } else {
+            p.speed * 0.04 * hash_f(i, 5)
+        };
+        // 重力顿挫滑落（模拟玻璃表面张力停顿与突滑）
+        let raw_t = t * spd * 0.14 + phase * 10.0;
+        let jerk = raw_t + 0.18 * (raw_t * 3.2 + phase * 6.28).sin();
+        let cy = ((jerk * hf * 0.42) % (hf + 80.0)) - 40.0;
+        let wobble_freq = 0.018 + hash_f(i, 6) * 0.022;
+        let wobble_amp = if is_runner { 3.5 + hash_f(i, 7) * 7.5 } else { 0.8 };
+        let cx = base_x + (cy * wobble_freq + phase * 6.28).sin() * wobble_amp;
+
+        // 1. 滑落水珠上方的蜿蜒湿润水痕
+        if is_runner && p.streak_length > 2.0 {
+            let trail_len = p.streak_length * (0.55 + hash_f(i, 8) * 0.85);
+            let steps = (trail_len * 0.5).clamp(8.0, 72.0) as usize;
+            for s in 1..=steps {
+                let frac = s as f32 / steps as f32;
+                let ty = cy - frac * trail_len;
+                if ty < -8.0 || ty >= hf + 8.0 {
+                    continue;
+                }
+                let tx = base_x + (ty * wobble_freq + phase * 6.28).sin() * wobble_amp;
+                let tr_w = (radius * 0.42 * (1.0 - frac * 0.72)).max(0.8);
+                let fade = (1.0 - frac).powf(1.4) * 0.34 * inten;
+                let ix0 = (tx - tr_w).floor() as i32;
+                let ix1 = (tx + tr_w).ceil() as i32;
+                let iy = ty.round() as i32;
+                for px in ix0..=ix1 {
+                    let dx = (px as f32 - tx) / tr_w.max(0.5);
+                    let edge = (1.0 - dx * dx).max(0.0);
+                    blend_px(buf, px, iy, tr * 0.95, tg * 0.98, tb, fade * edge);
+                }
+            }
+        }
+
+        // 2. 光学水珠本体（椭圆水滴：暗色折射底边 + 内部柔光反色散景 + 顶部晶莹高光点）
+        let rx = radius;
+        let ry = radius * if is_runner { 1.38 } else { 1.15 };
+        let use_bokeh = hash_f(i, 9) < 0.45;
+        let (cr, cg, cb) = if use_bokeh { (br, bg, bb) } else { (tr, tg, tb) };
+        let x0 = (cx - rx - 1.0).floor().max(0.0) as i32;
+        let x1 = (cx + rx + 1.0).ceil().min(wf - 1.0) as i32;
+        let y0 = (cy - ry - 1.0).floor().max(0.0) as i32;
+        let y1 = (cy + ry + 1.0).ceil().min(hf - 1.0) as i32;
+
+        for py in y0..=y1 {
+            let ny = (py as f32 - cy) / ry;
+            for px in x0..=x1 {
+                let nx = (px as f32 - cx) / rx;
+                let r2 = nx * nx + ny * ny;
+                if r2 > 1.0 {
+                    continue;
+                }
+                let dist = r2.sqrt();
+                let aa = ((1.0 - dist) * radius * 0.85).clamp(0.0, 1.0);
+                // 上部晶莹高光点
+                let spec_d = ((nx + 0.30).powi(2) + (ny + 0.36).powi(2)).sqrt();
+                let spec = (1.0 - spec_d / 0.42).max(0.0).powi(2);
+                // 底部内折射月牙亮弧
+                let crescent = (ny - 0.15).max(0.0) * (1.0 - (dist - 0.72).abs() * 3.0).max(0.0);
+                // 外缘深色折射暗边
+                let rim = ((dist - 0.76) / 0.24).clamp(0.0, 1.0);
+
+                let r_col = (cr * (0.28 + 0.72 * crescent) + spec * 0.98) * (1.0 - rim * 0.65);
+                let g_col = (cg * (0.30 + 0.70 * crescent) + spec * 0.99) * (1.0 - rim * 0.65);
+                let b_col = (cb * (0.34 + 0.66 * crescent) + spec * 1.00) * (1.0 - rim * 0.60);
+                let alpha = (0.22 + 0.48 * rim + 0.55 * crescent + 0.88 * spec) * aa * inten * 0.82;
+                blend_px(buf, px, py, r_col, g_col, b_col, alpha);
+            }
+        }
+    }
+    let _ = hi;
+}
+
+/// 实时湿润路面/雨水河倒影参数（用于 `TrackKind::WaterReflection`）。
+#[derive(Debug, Clone, Copy)]
+pub struct WaterReflectionParams {
+    pub horizon_y: f32,
+    pub ripple_amp: f32,
+    pub ripple_freq: f32,
+    pub ripple_speed: f32,
+    pub tint: [u8; 4],
+    pub reflection_strength: f32,
+    pub sheen_strength: f32,
+}
+
+/// 从当前已合成画布 `scene_rgba` 实时生成 `horizon_y` 以下的雨夜水面/湿润柏油倒影（含透视波纹扰动与霓虹竖向光斑拉伸）。
+pub fn rasterize_water_reflection(
+    dst_buf: &mut [u8],
+    scene_rgba: &[u8],
+    w: u32,
+    h: u32,
+    p: &WaterReflectionParams,
+    frame: f32,
+    fps: u32,
+) {
+    if w == 0 || h == 0 || scene_rgba.len() < (w * h * 4) as usize {
+        return;
+    }
+    let t = frame / fps.max(1) as f32;
+    let wi = w as usize;
+    let hi = h as usize;
+    let hy = p.horizon_y.clamp(1.0, (h - 1) as f32);
+    let y_start = (hy.floor() as usize).min(hi);
+    let tr = p.tint[0] as f32 / 255.0;
+    let tg = p.tint[1] as f32 / 255.0;
+    let tb = p.tint[2] as f32 / 255.0;
+    let refl_str = p.reflection_strength.clamp(0.0, 1.0);
+    let sheen = p.sheen_strength.clamp(0.0, 1.5);
+
+    for y in y_start..hi {
+        let dy = (y as f32 - hy).max(0.0);
+        let depth_norm = (dy / (hi as f32 - hy).max(1.0)).clamp(0.0, 1.0);
+        // 透视拉伸：离地平线越近波纹越密，越近镜头波纹越宽阔
+        let wave_y = (dy * p.ripple_freq * (0.18 + 0.08 * (1.0 - depth_norm)) - t * p.ripple_speed * 3.8).sin();
+        let wave_y2 = (dy * p.ripple_freq * 0.41 + t * p.ripple_speed * 2.3).cos();
+        let base_src_y = (hy - dy * 0.92 + wave_y2 * p.ripple_amp * 0.35 * (0.25 + depth_norm)).clamp(0.0, (h - 1) as f32);
+        let sy = base_src_y as usize;
+        // 地平线柔和羽化 + 菲涅尔远暗近亮
+        let edge_feather = (dy / 14.0).clamp(0.0, 1.0);
+        let fresnel = 0.58 + 0.42 * depth_norm;
+
+        for x in 0..wi {
+            let xf = x as f32;
+            let wave_x = ((xf * 0.035 + dy * 0.14 - t * p.ripple_speed * 2.4).sin() * 0.6
+                + wave_y * 0.4)
+                * p.ripple_amp
+                * (0.3 + 1.2 * depth_norm);
+            let sx = ((xf + wave_x).round() as i32).clamp(0, w as i32 - 1) as usize;
+            let soff = (sy * wi + sx) * 4;
+            let sr = scene_rgba[soff] as f32 / 255.0;
+            let sg = scene_rgba[soff + 1] as f32 / 255.0;
+            let sb = scene_rgba[soff + 2] as f32 / 255.0;
+
+            let luma = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+            // 湿润柏油上的高光竖向拉丝闪烁
+            let shimmer = (0.5 + 0.5 * (xf * 0.09 + dy * 0.32 + t * 5.2).sin()).powi(2);
+            let glow = ((luma - 0.52).max(0.0) / 0.48) * sheen * (0.55 + 0.45 * shimmer);
+
+            let nr = (sr * (0.62 * fresnel) + tr * 0.18 + sr * glow).clamp(0.0, 1.0);
+            let ng = (sg * (0.64 * fresnel) + tg * 0.20 + sg * glow).clamp(0.0, 1.0);
+            let nb = (sb * (0.68 * fresnel) + tb * 0.24 + sb * glow).clamp(0.0, 1.0);
+            let out_a = (refl_str * edge_feather).clamp(0.0, 1.0);
+
+            let doff = (y * wi + x) * 4;
+            dst_buf[doff] = (nr * 255.0) as u8;
+            dst_buf[doff + 1] = (ng * 255.0) as u8;
+            dst_buf[doff + 2] = (nb * 255.0) as u8;
+            dst_buf[doff + 3] = (out_a * 255.0) as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1026,5 +1262,44 @@ mod tests {
 
         let disp = apply_turbulence_displace(&gbuf, w, h, 4.0, 24.0, 2.0, 4.0, 24);
         assert_ne!(disp, gbuf);
+
+        let mut rg = vec![0u8; (w * h * 4) as usize];
+        rasterize_rain_glass(
+            &mut rg,
+            w,
+            h,
+            &RainGlassParams {
+                drop_count: 40,
+                speed: 1.4,
+                streak_length: 36.0,
+                refraction_tint: [190, 225, 245, 255],
+                bokeh_tint: [255, 200, 130, 255],
+                intensity: 1.0,
+                seed: 7,
+            },
+            12.0,
+            24,
+        );
+        assert!(rg.chunks_exact(4).filter(|p| p[3] > 20).count() > 200);
+
+        let mut wr = vec![0u8; (w * h * 4) as usize];
+        rasterize_water_reflection(
+            &mut wr,
+            &gbuf,
+            w,
+            h,
+            &WaterReflectionParams {
+                horizon_y: 60.0,
+                ripple_amp: 4.5,
+                ripple_freq: 0.45,
+                ripple_speed: 1.2,
+                tint: [18, 34, 48, 255],
+                reflection_strength: 0.85,
+                sheen_strength: 0.6,
+            },
+            8.0,
+            24,
+        );
+        assert!(wr.chunks_exact(4).filter(|p| p[3] > 20).count() > 1000);
     }
 }

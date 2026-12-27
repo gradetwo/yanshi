@@ -553,6 +553,43 @@ pub enum TrackKind {
         #[serde(default = "default_particle_seed")]
         seed: u64,
     },
+    /// 光学雨窗水珠与滑落水痕轨（内部折光高光 + 暗边 + 重力蜿蜒滑落水痕）。
+    RainGlass {
+        canvas_w: u32,
+        canvas_h: u32,
+        #[serde(default = "default_rain_drop_count")]
+        drop_count: u32,
+        #[serde(default = "default_one_f32")]
+        speed: f32,
+        #[serde(default = "default_rain_streak_len")]
+        streak_length: f32,
+        #[serde(default = "default_rain_refraction")]
+        refraction_tint: [u8; 4],
+        #[serde(default = "default_rain_bokeh")]
+        bokeh_tint: [u8; 4],
+        #[serde(default = "default_one_f32")]
+        intensity: f32,
+        #[serde(default = "default_particle_seed")]
+        seed: u64,
+    },
+    /// 实时湿润路面/雨水河倒影轨（在当前 z_index 采样已合成画布，生成透视波纹与霓虹拉丝倒影）。
+    WaterReflection {
+        canvas_w: u32,
+        canvas_h: u32,
+        horizon_y: f32,
+        #[serde(default = "default_ripple_amp")]
+        ripple_amp: f32,
+        #[serde(default = "default_ripple_freq")]
+        ripple_freq: f32,
+        #[serde(default = "default_one_f32")]
+        ripple_speed: f32,
+        #[serde(default = "default_water_tint")]
+        tint: [u8; 4],
+        #[serde(default = "default_water_refl")]
+        reflection_strength: f32,
+        #[serde(default = "default_water_sheen")]
+        sheen_strength: f32,
+    },
     /// 原生 SRT / ASS 双语字幕轨。
     Subtitle {
         canvas_w: u32,
@@ -1126,7 +1163,24 @@ pub struct PostProcess {
     /// 复古丝网印/孔版印刷红青套色错位偏移（像素，0=关闭，推荐 1.0..3.0）。
     #[serde(default)]
     pub riso_misalign_px: f32,
+    /// 王家卫抽帧拖影强度（仅提取高光并按角度柔光拖尾，0=关闭，推荐 0.2..0.9）。
+    #[serde(default)]
+    pub step_print_smear: f32,
+    /// 抽帧拖影方向角度（度，默认 -7.0）。
+    #[serde(default = "default_step_print_angle")]
+    pub step_print_angle_deg: f32,
 }
+
+fn default_step_print_angle() -> f32 { -7.0 }
+fn default_rain_drop_count() -> u32 { 85 }
+fn default_rain_streak_len() -> f32 { 48.0 }
+fn default_rain_refraction() -> [u8; 4] { [188, 224, 246, 255] }
+fn default_rain_bokeh() -> [u8; 4] { [252, 206, 138, 255] }
+fn default_ripple_amp() -> f32 { 5.0 }
+fn default_ripple_freq() -> f32 { 0.42 }
+fn default_water_tint() -> [u8; 4] { [16, 28, 42, 255] }
+fn default_water_refl() -> f32 { 0.82 }
+fn default_water_sheen() -> f32 { 0.55 }
 
 /// 后处理关键帧（允许震屏、闪白、色调、暗角、泛光等随时间或按镜头变化）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1189,6 +1243,8 @@ impl Default for PostProcess {
             letterbox_ratio: 0.0,
             scanline_strength: 0.0,
             riso_misalign_px: 0.0,
+            step_print_smear: 0.0,
+            step_print_angle_deg: -7.0,
         }
     }
 }
@@ -1214,6 +1270,7 @@ impl PostProcess {
             || self.letterbox_ratio > 0.01
             || self.scanline_strength > 0.002
             || self.riso_misalign_px > 0.1
+            || self.step_print_smear > 0.005
     }
 
     /// 在指定帧 `frame` 采样后处理状态（若 `keyframes` 为空则直接返回静态 `self`）。
@@ -1287,6 +1344,8 @@ impl PostProcess {
                     letterbox_ratio: lerp(va.letterbox_ratio, vb.letterbox_ratio),
                     scanline_strength: lerp(va.scanline_strength, vb.scanline_strength),
                     riso_misalign_px: lerp(va.riso_misalign_px, vb.riso_misalign_px),
+                    step_print_smear: lerp(va.step_print_smear, vb.step_print_smear),
+                    step_print_angle_deg: lerp(va.step_print_angle_deg, vb.step_print_angle_deg),
                 };
             }
         }

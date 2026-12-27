@@ -17,7 +17,7 @@ use crate::media::{
     extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles,
     resolve_sequence_paths, select_sequence_index, SubtitleCue,
 };
-use crate::atmosphere_and_gauges::{apply_turbulence_displace, rasterize_cable, rasterize_point_light, rasterize_procedural_gauge, rasterize_smoke_flow, CableParams, PointLightParams, ProceduralGaugeParams, SmokeFlowParams};
+use crate::atmosphere_and_gauges::{apply_turbulence_displace, rasterize_cable, rasterize_point_light, rasterize_procedural_gauge, rasterize_rain_glass, rasterize_smoke_flow, rasterize_water_reflection, CableParams, PointLightParams, ProceduralGaugeParams, RainGlassParams, SmokeFlowParams, WaterReflectionParams};
 use crate::warp_and_vfx::{
     apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays,
     render_custom_sprite_particles, VolumetricRaysParams,
@@ -295,7 +295,9 @@ impl AnimationEngine {
                 | TrackKind::SmokeFlow { .. }
                 | TrackKind::ProceduralGauge { .. }
                 | TrackKind::Cable { .. }
-                | TrackKind::VolumetricRays { .. } => {}
+                | TrackKind::VolumetricRays { .. }
+                | TrackKind::RainGlass { .. }
+                | TrackKind::WaterReflection { .. } => {}
             }
         }
 
@@ -1387,6 +1389,69 @@ impl AnimationEngine {
                             shimmer_hz: *shimmer_hz,
                             dust_strength: *dust_strength,
                             seed: *seed,
+                        },
+                        q_frame_f,
+                        self.project.fps,
+                    );
+                    scratch_dirty = None;
+                    (*canvas_w, *canvas_h, Cow::Borrowed(scratch_buf.as_slice()), (0.0, 0.0), None)
+                }
+                TrackKind::RainGlass {
+                    canvas_w,
+                    canvas_h,
+                    drop_count,
+                    speed,
+                    streak_length,
+                    refraction_tint,
+                    bokeh_tint,
+                    intensity,
+                    seed,
+                } => {
+                    prepare_scratch_buf(&mut scratch_buf, &mut scratch_dirty, *canvas_w, *canvas_h);
+                    rasterize_rain_glass(
+                        &mut scratch_buf,
+                        *canvas_w,
+                        *canvas_h,
+                        &RainGlassParams {
+                            drop_count: *drop_count,
+                            speed: *speed,
+                            streak_length: *streak_length,
+                            refraction_tint: *refraction_tint,
+                            bokeh_tint: *bokeh_tint,
+                            intensity: *intensity,
+                            seed: *seed,
+                        },
+                        q_frame_f,
+                        self.project.fps,
+                    );
+                    scratch_dirty = None;
+                    (*canvas_w, *canvas_h, Cow::Borrowed(scratch_buf.as_slice()), (0.0, 0.0), None)
+                }
+                TrackKind::WaterReflection {
+                    canvas_w,
+                    canvas_h,
+                    horizon_y,
+                    ripple_amp,
+                    ripple_freq,
+                    ripple_speed,
+                    tint,
+                    reflection_strength,
+                    sheen_strength,
+                } => {
+                    prepare_scratch_buf(&mut scratch_buf, &mut scratch_dirty, *canvas_w, *canvas_h);
+                    rasterize_water_reflection(
+                        &mut scratch_buf,
+                        &out,
+                        *canvas_w,
+                        *canvas_h,
+                        &WaterReflectionParams {
+                            horizon_y: *horizon_y,
+                            ripple_amp: *ripple_amp,
+                            ripple_freq: *ripple_freq,
+                            ripple_speed: *ripple_speed,
+                            tint: *tint,
+                            reflection_strength: *reflection_strength,
+                            sheen_strength: *sheen_strength,
                         },
                         q_frame_f,
                         self.project.fps,
@@ -4306,6 +4371,62 @@ fn apply_post_process_in_place(
             }
         }
     }
+    // 王家卫式抽帧高光定向拖影（仅提取亮部做 Screen 叠加，无 RGB 彩虹色边）
+    if pp.step_print_smear > 0.005 {
+        let strength = pp.step_print_smear.clamp(0.0, 1.2);
+        let rad = pp.step_print_angle_deg.to_radians();
+        let dx_dir = rad.cos();
+        let dy_dir = rad.sin();
+        let snap = buf.to_vec();
+        let wi = w as i32;
+        let hi = h as i32;
+        let wu = w as usize;
+        let max_dist = 14.0 + strength * 26.0;
+        let taps = 6usize;
+        for y in active_y0..active_y1 {
+            let dst_row = (y as usize) * wu * 4;
+            for x in 0..w {
+                let mut acc_r = 0.0f32;
+                let mut acc_g = 0.0f32;
+                let mut acc_b = 0.0f32;
+                let mut w_sum = 0.0f32;
+                for s in 1..=taps {
+                    let frac = s as f32 / taps as f32;
+                    let dist = frac * max_dist;
+                    let sx = (x as f32 - dx_dir * dist).round().clamp(0.0, (wi - 1) as f32) as usize;
+                    let sy = (y as f32 - dy_dir * dist).round().clamp(0.0, (hi - 1) as f32) as usize;
+                    let si = (sy * wu + sx) * 4;
+                    let sr = snap[si] as f32 / 255.0;
+                    let sg = snap[si + 1] as f32 / 255.0;
+                    let sb = snap[si + 2] as f32 / 255.0;
+                    let luma = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+                    let hl = ((luma - 0.56) / 0.44).clamp(0.0, 1.0);
+                    let wt = (1.0 - frac * 0.72) * hl;
+                    acc_r += sr * wt;
+                    acc_g += sg * wt;
+                    acc_b += sb * wt;
+                    w_sum += 1.0 - frac * 0.72;
+                }
+                if w_sum > 1e-4 {
+                    let k = (strength * 0.68) / w_sum;
+                    let mr = (acc_r * k).clamp(0.0, 0.85);
+                    let mg = (acc_g * k).clamp(0.0, 0.85);
+                    let mb = (acc_b * k).clamp(0.0, 0.85);
+                    let di = dst_row + (x as usize) * 4;
+                    let dr = buf[di] as f32 / 255.0;
+                    let dg = buf[di + 1] as f32 / 255.0;
+                    let db = buf[di + 2] as f32 / 255.0;
+                    // Screen 混合避免高光过曝死白
+                    let nr = 1.0 - (1.0 - dr) * (1.0 - mr);
+                    let ng = 1.0 - (1.0 - dg) * (1.0 - mg);
+                    let nb = 1.0 - (1.0 - db) * (1.0 - mb);
+                    buf[di] = (nr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    buf[di + 1] = (ng.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    buf[di + 2] = (nb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                }
+            }
+        }
+    }
     if pp.radial_blur_strength > 0.002 {
         let strength = pp.radial_blur_strength.clamp(0.0, 1.0) * 0.14;
         let cx = pp.radial_blur_center[0].clamp(0.0, 1.0) * w as f32;
@@ -5073,6 +5194,8 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
             | TrackKind::PointLight { .. }
             | TrackKind::ProceduralGauge { .. }
             | TrackKind::Cable { .. }
+            | TrackKind::RainGlass { .. }
+            | TrackKind::WaterReflection { .. }
             | TrackKind::Subtitle { .. } => {
                 dynamic_tracks += 1;
             }
