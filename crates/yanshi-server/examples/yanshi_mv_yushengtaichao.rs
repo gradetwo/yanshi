@@ -1,14 +1,15 @@
 #![recursion_limit = "512"]
 //! 通过 `yanshi-server` 真实 MCP 工具链（`ToolRegistry::full()`）制作《雨声太吵 (THE RAIN IS TOO LOUD)》
-//! 完整 4 分 24 秒（264.21s / 6341 帧 @ 24fps）手绘动画电影级 MV。
+//! 完整 4 分 24 秒（264.21s / 6341 帧 @ 24fps）剧场版动画电影级 MV。
 //!
 //! 视觉与叙事架构：
-//! - 统一采用新海诚《言叶之庭》× 王家卫《堕落天使》手绘水彩/水粉动画电影美学，
-//!   以 17 组连续角色与场景原画讲述完整五章情感故事：
-//!   「失眠旧窗与她留下的红围巾」->「冲破天台铁门与暴雨嘶吼」->「暖金梧桐回忆与人海失散」->
-//!   「深夜青绿隧道与雨窗轻抵独白」->「暴风云层撕裂与破晓天台和解」。
-//! - 底层接入 24fps 电影光学帧序列（`bitmap_sequence`）：变形宽银幕辉光、半透明多景深柔光雨丝、
-//!   光学水波折射、真实风暴闪电曝光抬升与暖金胶片光晕，彻底摒弃色散故障与生硬贴图。
+//! - 融合新海诚《言叶之庭》、loundraw 与王家卫《堕落天使》的剧场版动画电影美学：
+//!   无粗黑漫画勾线，以极致明暗对比（大面积深邃暗部与单光源染色 / 刺眼逆光白金光晕）、
+//!   前景遮挡构图、大留白负空间与极端景别切换，通过 18 组人物与场景连贯的电影画稿讲述完整五章故事：
+//!   「暗夜雨窗与枯枝新芽」->「高空雨河与指尖烟灰」->「雨亭长椅疏离与人海红围巾」->
+//!   「夜班列车车窗、翠绿隧道狂奔与逆光白金回忆」->「天台巨云破晓与晨光湿润窗台」。
+//! - 底层接入 24fps 电影光学帧序列（`bitmap_sequence`）：光学移焦、王家卫式单亮度高光拖影与抽帧残影、
+//!   多层视差雨丝、35mm 变形宽银幕光晕与有机胶片颗粒，严格贴合全曲 24fps FFT 声学动态与 4:21.5 骤停留白。
 //! - 上层由 `yanshi-server` MCP 原生合成 2.35:1 电影遮幅、柔和景深托底与诗意衬线电影字幕（`text`），
 //!   封装 Rec.709 (`bt709`) 标准母版。
 
@@ -36,19 +37,19 @@ struct ActSpec {
 
 const ACTS: &[ActSpec] = &[
     ActSpec { num: 1,  start_f: 0,    end_f: 357,  id: "act_01_midnight_window" },
-    ActSpec { num: 2,  start_f: 357,  end_f: 1080, id: "act_02_verse1_magnolia" },
-    ActSpec { num: 3,  start_f: 1080, end_f: 1524, id: "act_03_rooftop_surge" },
-    ActSpec { num: 4,  start_f: 1524, end_f: 1884, id: "act_04_chorus1_river" },
-    ActSpec { num: 5,  start_f: 1884, end_f: 2148, id: "act_05_golden_memory" },
-    ActSpec { num: 6,  start_f: 2148, end_f: 2239, id: "act_06_breath_glass" },
-    ActSpec { num: 7,  start_f: 2239, end_f: 2856, id: "act_07_verse2_parting" },
-    ActSpec { num: 8,  start_f: 2856, end_f: 3288, id: "act_08_bridge1_spring" },
-    ActSpec { num: 9,  start_f: 3288, end_f: 3564, id: "act_09_storm_montage" },
-    ActSpec { num: 10, start_f: 3564, end_f: 4284, id: "act_10_tunnel_solitude" },
-    ActSpec { num: 11, start_f: 4284, end_f: 4728, id: "act_11_ghost_confession" },
-    ActSpec { num: 12, start_f: 4728, end_f: 5004, id: "act_12_spoken_stillness" },
+    ActSpec { num: 2,  start_f: 357,  end_f: 1080, id: "act_02_verse1_bud_and_smoke" },
+    ActSpec { num: 3,  start_f: 1080, end_f: 1524, id: "act_03_howl_crescendo" },
+    ActSpec { num: 4,  start_f: 1524, end_f: 1884, id: "act_04_chorus1_rain_river" },
+    ActSpec { num: 5,  start_f: 1884, end_f: 2148, id: "act_05_memory_flash_drop" },
+    ActSpec { num: 6,  start_f: 2148, end_f: 2239, id: "act_06_breath_eyes" },
+    ActSpec { num: 7,  start_f: 2239, end_f: 2856, id: "act_07_verse2_pavilion_crowd" },
+    ActSpec { num: 8,  start_f: 2856, end_f: 3288, id: "act_08_bridge1_train_clouds" },
+    ActSpec { num: 9,  start_f: 3288, end_f: 3564, id: "act_09_step_print_sprint" },
+    ActSpec { num: 10, start_f: 3564, end_f: 4284, id: "act_10_alley_tunnel_buildup" },
+    ActSpec { num: 11, start_f: 4284, end_f: 4728, id: "act_11_ghost_backlight" },
+    ActSpec { num: 12, start_f: 4728, end_f: 5004, id: "act_12_whisper_stillness" },
     ActSpec { num: 13, start_f: 5004, end_f: 5784, id: "act_13_climax_skybreak" },
-    ActSpec { num: 14, start_f: 5784, end_f: 6341, id: "act_14_dawn_reconcile" },
+    ActSpec { num: 14, start_f: 5784, end_f: 6341, id: "act_14_dawn_windowsill" },
 ];
 
 fn mcp(registry: &ToolRegistry, ctx: &mut ToolContext<'_>, tool: &str, args: Value) -> Value {
@@ -65,7 +66,7 @@ fn sec_to_local(sec: f64, act_start_f: usize, act_dur: usize) -> usize {
     rel as usize
 }
 
-/// 雅致院线级电影衬线字幕（带柔和深色投影，确保在夜雨与晨光中皆通透清雅）
+/// 院线级衬线电影字幕（柔和深色投影，确保在极暗夜雨与刺眼逆光晨曦中皆清雅可读）
 fn push_cinema_sub(
     tracks: &mut Vec<Value>,
     id: &str,
@@ -82,8 +83,8 @@ fn push_cinema_sub(
 ) {
     let f0 = sec_to_local(start_sec, act_start_f, act_dur);
     let f1 = sec_to_local(end_sec, act_start_f, act_dur).max(f0 + 12);
-    let f_in = (f0 + 10).min(f1);
-    let f_out = f1.saturating_sub(10).max(f_in);
+    let f_in = (f0 + 9).min(f1);
+    let f_out = f1.saturating_sub(9).max(f_in);
     let font = if bold { FONT_CJK_BOLD } else { FONT_CJK_REG };
 
     tracks.push(json!({
@@ -93,12 +94,12 @@ fn push_cinema_sub(
         "text": text,
         "x": "50%", "y": y + 2,
         "font_size": font_size, "font_path": font,
-        "color": [8, 10, 16, 215], "align": "center", "letter_spacing": spacing,
+        "color": [6, 8, 14, 220], "align": "center", "letter_spacing": spacing,
         "keyframes": [
-            { "frame": f0, "ty": 6.0, "opacity": 0.0 },
-            { "frame": f_in, "ty": 0.0, "opacity": 0.88, "easing": "apple_ease" },
-            { "frame": f_out, "ty": 0.0, "opacity": 0.88, "easing": "linear" },
-            { "frame": f1, "ty": -3.0, "opacity": 0.0, "easing": "ease_in_cubic" }
+            { "frame": f0, "ty": 5.0, "opacity": 0.0 },
+            { "frame": f_in, "ty": 0.0, "opacity": 0.90, "easing": "apple_ease" },
+            { "frame": f_out, "ty": 0.0, "opacity": 0.90, "easing": "linear" },
+            { "frame": f1, "ty": -2.0, "opacity": 0.0, "easing": "ease_in_cubic" }
         ]
     }));
 
@@ -111,10 +112,10 @@ fn push_cinema_sub(
         "font_size": font_size, "font_path": font,
         "color": color, "align": "center", "letter_spacing": spacing,
         "keyframes": [
-            { "frame": f0, "ty": 6.0, "opacity": 0.0 },
+            { "frame": f0, "ty": 5.0, "opacity": 0.0 },
             { "frame": f_in, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
             { "frame": f_out, "ty": 0.0, "opacity": 1.0, "easing": "linear" },
-            { "frame": f1, "ty": -3.0, "opacity": 0.0, "easing": "ease_in_cubic" }
+            { "frame": f1, "ty": -2.0, "opacity": 0.0, "easing": "ease_in_cubic" }
         ]
     }));
 }
@@ -132,7 +133,7 @@ fn render_single_act(act_num: usize, frames_dir: &str, out_mp4: &str) {
 
     let mut tracks: Vec<Value> = Vec::new();
 
-    // 1. 底层 24fps 手绘动画电影帧序列
+    // 1. 底层 24fps 剧场版动画电影光学帧序列
     tracks.push(json!({
         "track_id": format!("{}_cinema_seq", spec.id),
         "kind": "bitmap_sequence", "z_index": 10,
@@ -141,17 +142,17 @@ fn render_single_act(act_num: usize, frames_dir: &str, out_mp4: &str) {
         "hold": 1, "loop_mode": "hold_last"
     }));
 
-    // 2. 极轻柔底部电影景深渐变（确保象牙白字幕清雅可读，绝不压暗主体美感）
-    if !matches!(act_num, 6 | 12) {
+    // 2. 极克制的底部景深托底（仅托衬字幕区，完全保留主体画面光影与暗部张力）
+    if !matches!(act_num, 6) {
         tracks.push(json!({
             "track_id": format!("{}_soft_scrim", spec.id),
             "kind": "gradient", "z_index": 18,
             "in_frame": 0, "out_frame": dur,
             "gradient_kind": "linear", "angle_deg": 90.0,
             "stops": [
-                { "pos": 0.00, "color": [8, 10, 16, 0] },
-                { "pos": 0.74, "color": [8, 10, 16, 0] },
-                { "pos": 1.00, "color": [8, 10, 16, 155] }
+                { "pos": 0.00, "color": [6, 8, 14, 0] },
+                { "pos": 0.76, "color": [6, 8, 14, 0] },
+                { "pos": 1.00, "color": [6, 8, 14, 150] }
             ]
         }));
     }
@@ -163,22 +164,22 @@ fn render_single_act(act_num: usize, frames_dir: &str, out_mp4: &str) {
     match act_num {
         // Act 01: Opening Poetic Film Title
         1 => {
-            push_cinema_sub(&mut tracks, "title_cn", spec.start_f, dur, 3.2, 8.8,
+            push_cinema_sub(&mut tracks, "title_cn", spec.start_f, dur, 3.0, 7.6,
                 "雨 声 太 吵", 342, 62, ivory, true, 16.0);
             tracks.push(json!({
                 "track_id": "title_en",
                 "kind": "text", "z_index": 34,
-                "in_frame": sec_to_local(3.8, spec.start_f, dur),
-                "out_frame": sec_to_local(8.8, spec.start_f, dur),
+                "in_frame": sec_to_local(3.6, spec.start_f, dur),
+                "out_frame": sec_to_local(7.6, spec.start_f, dur),
                 "text": "THE RAIN IS TOO LOUD",
                 "x": "50%", "y": 402,
                 "font_size": 15, "font_path": FONT_SANS_BOLD,
                 "color": [238, 210, 180, 210], "align": "center", "letter_spacing": 6.0,
                 "keyframes": [
-                    { "frame": sec_to_local(3.8, spec.start_f, dur), "opacity": 0.0 },
-                    { "frame": sec_to_local(4.8, spec.start_f, dur), "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": sec_to_local(8.0, spec.start_f, dur), "opacity": 1.0, "easing": "linear" },
-                    { "frame": sec_to_local(8.8, spec.start_f, dur), "opacity": 0.0, "easing": "linear" }
+                    { "frame": sec_to_local(3.6, spec.start_f, dur), "opacity": 0.0 },
+                    { "frame": sec_to_local(4.6, spec.start_f, dur), "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": sec_to_local(6.8, spec.start_f, dur), "opacity": 1.0, "easing": "linear" },
+                    { "frame": sec_to_local(7.6, spec.start_f, dur), "opacity": 0.0, "easing": "linear" }
                 ]
             }));
         }
@@ -195,7 +196,7 @@ fn render_single_act(act_num: usize, frames_dir: &str, out_mp4: &str) {
             push_cinema_sub(&mut tracks, "v1_8", spec.start_f, dur, 40.93, 44.80, "香烟的烟雾弥漫，思绪也模糊", 626, 34, warm_gold, true, 6.0);
         }
 
-        // Act 03: Pre-Chorus Rooftop Surge (pure visual storytelling)
+        // Act 03: Wordless Vocal Howl & Drum Crescendo
         3 => {}
 
         // Act 04: Chorus 1
@@ -206,7 +207,7 @@ fn render_single_act(act_num: usize, frames_dir: &str, out_mp4: &str) {
             push_cinema_sub(&mut tracks, "c1_4", spec.start_f, dur, 75.09, 78.40, "思绪也飘远，没有了归宿", 620, 40, soft_red, true, 8.0);
         }
 
-        // Act 05 & 06: Golden Memory Flashback & Breath Vacuum (untouched cinema)
+        // Act 05 & 06: Memory Flashback & Breath Vacuum (pure cinema, zero text distraction)
         5 | 6 => {}
 
         // Act 07: Verse 2
@@ -228,7 +229,7 @@ fn render_single_act(act_num: usize, frames_dir: &str, out_mp4: &str) {
             push_cinema_sub(&mut tracks, "b1_4", spec.start_f, dur, 133.40, 136.90, "窗台还没干，风把云吹散", 620, 38, ivory, true, 7.0);
         }
 
-        // Act 09 & 10: Storm Montage & Tunnel Solitude
+        // Act 09 & 10: Step-Print Sprint Montage & Alley/Tunnel Buildup
         9 | 10 => {}
 
         // Act 11: Ghost Confession Chorus (-22.4 dB)
@@ -240,12 +241,12 @@ fn render_single_act(act_num: usize, frames_dir: &str, out_mp4: &str) {
             push_cinema_sub(&mut tracks, "gc_4", spec.start_f, dur, 194.00, 196.95, "思绪也飘远，没有了归宿", 626, 32, ivory, false, 7.0);
         }
 
-        // Act 12: Whispered Spoken Word over Poetic Stillness Frames
+        // Act 12: Whispered Spoken Word (lower-third placement so eyes & bud remain unobstructed)
         12 => {
-            push_cinema_sub(&mut tracks, "sp_1", spec.start_f, dur, 197.00, 198.75, "冬天过去了", 360, 46, ivory, true, 14.0);
-            push_cinema_sub(&mut tracks, "sp_2", spec.start_f, dur, 198.80, 200.55, "春天到来了", 360, 46, warm_gold, true, 14.0);
-            push_cinema_sub(&mut tracks, "sp_3", spec.start_f, dur, 200.60, 202.25, "窗台还没干", 360, 46, ivory, true, 14.0);
-            push_cinema_sub(&mut tracks, "sp_4", spec.start_f, dur, 202.30, 204.15, "风把云吹散", 360, 48, soft_red, true, 16.0);
+            push_cinema_sub(&mut tracks, "sp_1", spec.start_f, dur, 197.00, 198.75, "冬天过去了", 616, 40, ivory, true, 12.0);
+            push_cinema_sub(&mut tracks, "sp_2", spec.start_f, dur, 198.80, 200.55, "春天到来了", 616, 40, warm_gold, true, 12.0);
+            push_cinema_sub(&mut tracks, "sp_3", spec.start_f, dur, 200.60, 202.25, "窗台还没干", 616, 40, ivory, true, 12.0);
+            push_cinema_sub(&mut tracks, "sp_4", spec.start_f, dur, 202.30, 204.15, "风把云吹散", 616, 42, soft_red, true, 14.0);
         }
 
         // Act 13: Final Climax (-9.4 dB)
@@ -256,7 +257,7 @@ fn render_single_act(act_num: usize, frames_dir: &str, out_mp4: &str) {
             push_cinema_sub(&mut tracks, "fc_4", spec.start_f, dur, 223.53, 227.60, "思绪也飘远，没有了归宿", 620, 42, warm_gold, true, 9.0);
         }
 
-        // Act 14: Dawn Reconciliation & Serene Ending Title
+        // Act 14: Dawn Reconciliation & Serene Ending Title on Abrupt Silence
         14 => {
             push_cinema_sub(&mut tracks, "dw_1", spec.start_f, dur, 241.13, 244.35, "冬天过去了，春天它来了", 626, 34, ivory, false, 6.0);
             push_cinema_sub(&mut tracks, "dw_2", spec.start_f, dur, 244.43, 248.35, "窗台还没干，风把云吹散", 626, 34, warm_gold, false, 6.0);
@@ -348,7 +349,7 @@ fn main() {
             .windows(2)
             .find(|w| w[0] == "--acts-dir")
             .map(|w| PathBuf::from(&w[1]))
-            .unwrap_or_else(|| PathBuf::from("/tmp/mv_v5/acts"));
+            .unwrap_or_else(|| PathBuf::from("/tmp/mv_v6/acts"));
         let audio_mp3 = PathBuf::from("/tmp/mv_v2/05-yushengtaichao.mp3");
         let final_mp4 = PathBuf::from(
             "/working_dir/c_ecf0249697babe20/artifacts/file_generation/ttl=63d/output/yushengtaichao_mv.mp4",
@@ -380,7 +381,7 @@ fn main() {
     }
 
     let num = act_num.expect("Usage: --act <1..14> --frames-dir <dir> --out-mp4 <path> OR --concat");
-    let fdir = frames_dir.unwrap_or_else(|| format!("/tmp/mv_v5/frames/act_{num:02}"));
-    let omp4 = out_mp4.unwrap_or_else(|| format!("/tmp/mv_v5/acts/act_{num:02}.mp4"));
+    let fdir = frames_dir.unwrap_or_else(|| format!("/tmp/mv_v6/frames/act_{num:02}"));
+    let omp4 = out_mp4.unwrap_or_else(|| format!("/tmp/mv_v6/acts/act_{num:02}.mp4"));
     render_single_act(num, &fdir, &omp4);
 }
