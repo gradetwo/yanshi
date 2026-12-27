@@ -2527,10 +2527,47 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                         canvas_h: proj_h,
                         rig,
                     }
+                } else if let Some(spine_path) = args.get("spine_json_path").and_then(Value::as_str) {
+                    let spine_json = std::fs::read_to_string(spine_path).map_err(|e| {
+                        err_detail!(InvalidArgument, format!("读取 Spine JSON 失败: {e}"))
+                    })?;
+                    let anim_name = args.get("spine_animation").and_then(Value::as_str);
+                    let images_dir = args
+                        .get("spine_images_dir")
+                        .and_then(Value::as_str)
+                        .map(std::path::PathBuf::from)
+                        .or_else(|| {
+                            std::path::Path::new(spine_path)
+                                .parent()
+                                .map(|d| d.join("images"))
+                        });
+                    let fps = args.get("spine_fps").and_then(Value::as_f64).unwrap_or(24.0) as f32;
+                    let origin_x = args.get("spine_origin_x").and_then(Value::as_f64).unwrap_or(proj_w as f64 * 0.5) as f32;
+                    let origin_y = args.get("spine_origin_y").and_then(Value::as_f64).unwrap_or(proj_h as f64 * 0.85) as f32;
+                    let scale = args.get("spine_scale").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                    let images_dir_str = images_dir
+                        .as_ref()
+                        .map(|d| d.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let rig = yanshi_animation::import_spine_json_scaled(
+                        &spine_json,
+                        &images_dir_str,
+                        anim_name,
+                        fps,
+                        origin_x,
+                        origin_y,
+                        scale,
+                    )
+                    .map_err(|e| err_detail!(InvalidArgument, format!("解析 Spine JSON 失败: {e}")))?;
+                    TrackKind::Rigged {
+                        canvas_w: proj_w,
+                        canvas_h: proj_h,
+                        rig,
+                    }
                 } else {
                 let rig_val = args
                     .get("rig")
-                    .ok_or_else(|| err_detail!(InvalidArgument, "kind=rigged 需要提供 rig 定义或 skelform_json_path"))?;
+                    .ok_or_else(|| err_detail!(InvalidArgument, "kind=rigged 需要提供 rig 定义、skelform_json_path 或 spine_json_path"))?;
                 fn normalize_rig_json(v: &mut Value) {
                     match v {
                         Value::Object(map) => {
