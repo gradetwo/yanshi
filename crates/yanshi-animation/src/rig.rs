@@ -202,10 +202,24 @@ fn default_foot_blend() -> f32 {
 pub struct FootLockConstraint {
     pub upper_bone_id: String,
     pub lower_bone_id: String,
+    /// 可选脚踝/脚掌骨骼 ID（`parent == lower_bone_id`）：
+    /// 启用后，落地区间自动将脚掌保持与地面平行（消除“木棍脚/跷脚”假动作），离地瞬间自动做脚尖蹬地滚转（Toe-Roll）。
+    #[serde(default)]
+    pub foot_bone_id: Option<String>,
+    /// 脚掌平贴地面时的目标世界角度（度，默认 `0.0` = 水平朝右）。
+    #[serde(default)]
+    pub ground_world_angle_deg: f32,
+    /// 离地蹬脚瞬间的脚尖滚转角度（度，默认 `22.0`）。
+    #[serde(default = "default_toe_roll")]
+    pub toe_roll_deg: f32,
     #[serde(default = "default_bend_dir")]
     pub bend_dir: f32,
     #[serde(default)]
     pub plants: Vec<FootPlantSpan>,
+}
+
+fn default_toe_roll() -> f32 {
+    22.0
 }
 
 /// 挂载在骨骼上的可视化部件（卡通胶囊、圆形头部、多边形服装、刚体贴图、丝带或 2D 位图三角网格蒙皮）。
@@ -1012,14 +1026,33 @@ impl Rig2D {
                     orig_upper_local + shortest_angle_delta_deg(orig_upper_local, target_upper_local) * w;
                 let blended_lower =
                     orig_lower_local + shortest_angle_delta_deg(orig_lower_local, ik_lower_rel) * w;
-                local_angles.insert(
-                    fl.upper_bone_id.clone(),
-                    upper_def.clamp_local_angle(blended_upper),
-                );
-                local_angles.insert(
-                    fl.lower_bone_id.clone(),
-                    lower_def.clamp_local_angle(blended_lower),
-                );
+                let final_upper = upper_def.clamp_local_angle(blended_upper);
+                let final_lower = lower_def.clamp_local_angle(blended_lower);
+                local_angles.insert(fl.upper_bone_id.clone(), final_upper);
+                local_angles.insert(fl.lower_bone_id.clone(), final_lower);
+                // 若绑定了脚掌骨骼，自动解算“着地平贴 + 离地蹬脚尖滚转（Heel-Flat-Toe Roll）”
+                if let Some(foot_id) = fl.foot_bone_id.as_deref() {
+                    if let Some(foot_def) = self.bones.iter().find(|b| b.id == foot_id) {
+                        let shin_world = parent_world_angle + final_upper + final_lower;
+                        let span_len = (span.end_frame - span.start_frame).max(1.0);
+                        let prog = ((frame - span.start_frame) / span_len).clamp(0.0, 1.2);
+                        // 前 15% 脚跟轻触微抬 -> 中段 15%..78% 脚掌完全平贴地面 -> 末段 78%..100%+ 脚尖蹬地滚转
+                        let roll_offset = if prog < 0.15 {
+                            -10.0 * (1.0 - prog / 0.15)
+                        } else if prog <= 0.78 {
+                            0.0
+                        } else {
+                            let t = ((prog - 0.78) / 0.28).clamp(0.0, 1.0);
+                            fl.toe_roll_deg * t
+                        };
+                        let target_foot_world = fl.ground_world_angle_deg + roll_offset;
+                        let target_foot_local = target_foot_world - shin_world;
+                        let orig_foot_local = local_angles.get(foot_id).copied().unwrap_or(0.0);
+                        let blended_foot = orig_foot_local
+                            + shortest_angle_delta_deg(orig_foot_local, target_foot_local) * w;
+                        local_angles.insert(foot_id.to_owned(), foot_def.clamp_local_angle(blended_foot));
+                    }
+                }
                 solved = self.solve_fk(&local_angles, Some(frame), xform_ref);
             }
         }
@@ -1343,6 +1376,9 @@ mod tests {
             foot_locks: vec![FootLockConstraint {
                 upper_bone_id: "thigh".into(),
                 lower_bone_id: "shin".into(),
+                foot_bone_id: None,
+                ground_world_angle_deg: 0.0,
+                toe_roll_deg: 22.0,
                 bend_dir: 1.0,
                 plants: vec![FootPlantSpan {
                     start_frame: 0.0,

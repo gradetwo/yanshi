@@ -13,6 +13,7 @@
 pub mod camera;
 pub mod compositor;
 pub mod export;
+pub mod gait_library;
 pub mod ink_motion;
 pub mod keyframe;
 pub mod media;
@@ -39,6 +40,7 @@ pub use mesh_skinning::{
 pub use rig::{
     BoneAttachment, BoneAttachmentShape, BoneDef, BonePose, FabrikIkConstraint, FootLockConstraint, FootPlantSpan, PoseCue, PoseLayer, PoseSnapshot, Rig2D, SolvedBone, SpringBoneConfig, TwoBoneIkConstraint,
 };
+pub use gait_library::{build_biped_gait_poses, import_bvh_2d_sagittal, BipedBoneMap, Bvh2DImportResult, GaitStyle};
 pub use skelform::{convert_skelform_armature, import_skelform_armature_json, SkelFormArmature};
 pub use media::{extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles, parse_ass, parse_srt, LoadedRgba, SubtitleCue};
 pub use sequencer::{export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSequence, ShotSequenceReport};

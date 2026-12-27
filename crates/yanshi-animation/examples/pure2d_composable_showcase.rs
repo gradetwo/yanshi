@@ -792,12 +792,18 @@ fn build_decoupled_girl_rig(parts_dir: &str) -> Rig2D {
         FootLockConstraint {
             upper_bone_id: "r_thigh".into(),
             lower_bone_id: "r_shin".into(),
+            foot_bone_id: None,
+            ground_world_angle_deg: 0.0,
+            toe_roll_deg: 22.0,
             bend_dir: 1.0,
             plants: r_plants,
         },
         FootLockConstraint {
             upper_bone_id: "l_thigh".into(),
             lower_bone_id: "l_shin".into(),
+            foot_bone_id: None,
+            ground_world_angle_deg: 0.0,
+            toe_roll_deg: 22.0,
             bend_dir: 1.0,
             plants: l_plants,
         },
