@@ -5,7 +5,9 @@
 //! - 内置确定性 3D 软件三渲二光栅器（透视投影、Z-Buffer、MToon 双阶赛璐璐明暗、菲涅尔边缘光、反面膨胀墨线描边），输出带 Alpha 通道的 RGBA 画布直接融入 `yanshi-animation` 2D 合成管线；
 //! - 同时提供 `import_npr3d_alpha_sequence` 桥接函数，可将 Blender / Three.js 离线渲染的 VRM 透明 PNG 序列一键接入 `BitmapSequence` 并自动配置地面接触阴影与边缘光。
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,14 +45,74 @@ impl Default for MToonMaterial {
     }
 }
 
-/// 单个 3D 三角网格子件。
+/// 解码后的 2D RGBA8 贴图（供 VRM/GLB2 的 baseColorTexture 使用）。
+#[derive(Debug, Clone)]
+pub struct Texture2D {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl Texture2D {
+    #[inline]
+    pub fn sample_bilinear(&self, u: f32, v: f32) -> [f32; 4] {
+        if self.width == 0 || self.height == 0 || self.rgba.len() < (self.width * self.height * 4) as usize {
+            return [255.0, 255.0, 255.0, 255.0];
+        }
+        let u = u.rem_euclid(1.0);
+        let v = v.rem_euclid(1.0);
+        let fx = u * (self.width.saturating_sub(1)) as f32;
+        let fy = v * (self.height.saturating_sub(1)) as f32;
+        let x0 = fx.floor() as u32;
+        let y0 = fy.floor() as u32;
+        let x1 = (x0 + 1).min(self.width - 1);
+        let y1 = (y0 + 1).min(self.height - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+
+        let fetch = |x: u32, y: u32| -> [f32; 4] {
+            let idx = ((y * self.width + x) * 4) as usize;
+            [
+                self.rgba[idx] as f32,
+                self.rgba[idx + 1] as f32,
+                self.rgba[idx + 2] as f32,
+                self.rgba[idx + 3] as f32,
+            ]
+        };
+        let c00 = fetch(x0, y0);
+        let c10 = fetch(x1, y0);
+        let c01 = fetch(x0, y1);
+        let c11 = fetch(x1, y1);
+        let mut out = [0.0f32; 4];
+        for k in 0..4 {
+            let top = c00[k] * (1.0 - tx) + c10[k] * tx;
+            let bot = c01[k] * (1.0 - tx) + c11[k] * tx;
+            out[k] = top * (1.0 - ty) + bot * ty;
+        }
+        out
+    }
+}
+
+/// 单个 3D 三角网格子件（支持 UV 贴图、双面材质与平滑顶点法线）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NprMesh3D {
     pub name: String,
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<[u32; 3]>,
     pub material: MToonMaterial,
+    #[serde(skip)]
+    pub texture: Option<Arc<Texture2D>>,
+    #[serde(default)]
+    pub double_sided: bool,
+    #[serde(default = "default_alpha_cutoff")]
+    pub alpha_cutoff: f32,
+}
+
+fn default_alpha_cutoff() -> f32 {
+    0.35
 }
 
 /// VRM / GLB2 解析结果。
@@ -158,6 +220,22 @@ pub fn import_glb_vrm_file(path: impl AsRef<Path>) -> Result<VrmGlbImportResult,
     import_glb_vrm_bytes(&bytes)
 }
 
+fn load_vrm_cached(path: &str) -> Option<Arc<VrmGlbImportResult>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<VrmGlbImportResult>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(path) {
+            return Some(Arc::clone(hit));
+        }
+    }
+    let loaded = import_glb_vrm_file(path).ok()?;
+    let arc = Arc::new(loaded);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(path.to_string(), Arc::clone(&arc));
+    }
+    Some(arc)
+}
+
 /// 解析标准 GLB2 / VRM 字节流（零额外依赖）。
 pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
     if data.len() < 20 {
@@ -252,6 +330,38 @@ pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
     let accessors = root.get("accessors").and_then(|v| v.as_array());
     let buffer_views = root.get("bufferViews").and_then(|v| v.as_array());
     let materials = root.get("materials").and_then(|v| v.as_array());
+    let textures_json = root.get("textures").and_then(|v| v.as_array());
+    let images_json = root.get("images").and_then(|v| v.as_array());
+
+    // 预解码 GLB/VRM 内嵌 PNG/JPEG 贴图（零额外依赖，直接复用 yanshi-render 解码器）
+    let mut decoded_images: Vec<Option<Arc<Texture2D>>> = Vec::new();
+    if let (Some(imgs), Some(bvs)) = (images_json, buffer_views) {
+        decoded_images.reserve(imgs.len());
+        for img_val in imgs {
+            let decoded = img_val
+                .get("bufferView")
+                .and_then(|v| v.as_u64())
+                .and_then(|bv_i| bvs.get(bv_i as usize))
+                .and_then(|bv| {
+                    let off = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    let len = bv.get("byteLength").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    if off + len > bin.len() {
+                        return None;
+                    }
+                    let slice = &bin[off..off + len];
+                    let mime = img_val.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+                    let res = if mime.contains("jpeg") || mime.contains("jpg") {
+                        yanshi_render::jpeg::decode_jpeg(slice)
+                    } else {
+                        yanshi_render::png::decode_png(slice)
+                            .or_else(|| yanshi_render::jpeg::decode_jpeg(slice))
+                    };
+                    res.map(|(w, h, rgba)| Arc::new(Texture2D { width: w, height: h, rgba }))
+                });
+            decoded_images.push(decoded);
+        }
+    }
+
     let mut meshes = Vec::new();
 
     if let (Some(mesh_arr), Some(accs), Some(bvs)) = (
@@ -287,6 +397,13 @@ pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
                     .map(|idx| read_accessor_vec3(accs, bvs, bin, idx as usize))
                     .unwrap_or_default();
 
+                let uvs = prim
+                    .get("attributes")
+                    .and_then(|a| a.get("TEXCOORD_0"))
+                    .and_then(|v| v.as_u64())
+                    .map(|idx| read_accessor_vec2(accs, bvs, bin, idx as usize))
+                    .unwrap_or_default();
+
                 let indices = if let Some(idx_acc) = prim.get("indices").and_then(|v| v.as_u64()) {
                     read_accessor_indices(accs, bvs, bin, idx_acc as usize)
                 } else {
@@ -299,29 +416,98 @@ pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
                     normals = compute_smooth_normals(&positions, &indices);
                 }
 
-                let mut mat = MToonMaterial::default();
+                let mut mat = MToonMaterial {
+                    lit_color: [255, 255, 255, 255],
+                    shade_color: [204, 188, 214, 255],
+                    shade_shift: 0.08,
+                    outline_color: [44, 28, 36],
+                    outline_width: 0.0,
+                    rim_strength: 0.42,
+                };
+                let mut texture: Option<Arc<Texture2D>> = None;
+                let mut double_sided = false;
+                let mut alpha_cutoff = 0.35f32;
+
                 if let (Some(mat_idx), Some(mats)) = (
                     prim.get("material").and_then(|v| v.as_u64()),
                     materials,
                 ) {
                     if let Some(m) = mats.get(mat_idx as usize) {
-                        if let Some(c) = m
-                            .get("pbrMetallicRoughness")
-                            .and_then(|p| p.get("baseColorFactor"))
-                            .and_then(|v| v.as_array())
-                        {
-                            if c.len() >= 3 {
-                                let r = (c[0].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0) as u8;
-                                let g = (c[1].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0) as u8;
-                                let b = (c[2].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0) as u8;
-                                mat.lit_color = [r, g, b, 255];
-                                mat.shade_color = [
-                                    (r as f32 * 0.72) as u8,
-                                    (g as f32 * 0.68) as u8,
-                                    (b as f32 * 0.78) as u8,
-                                    255,
-                                ];
+                        double_sided = m.get("doubleSided").and_then(|v| v.as_bool()).unwrap_or(false);
+                        alpha_cutoff = m.get("alphaCutoff").and_then(|v| v.as_f64()).unwrap_or(0.35) as f32;
+
+                        if let Some(pbr) = m.get("pbrMetallicRoughness") {
+                            if let Some(c) = pbr.get("baseColorFactor").and_then(|v| v.as_array()) {
+                                if c.len() >= 3 {
+                                    let r = (c[0].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0) as u8;
+                                    let g = (c[1].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0) as u8;
+                                    let b = (c[2].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0) as u8;
+                                    mat.lit_color = [r, g, b, 255];
+                                    mat.shade_color = [
+                                        (r as f32 * 0.78) as u8,
+                                        (g as f32 * 0.74) as u8,
+                                        (b as f32 * 0.84) as u8,
+                                        255,
+                                    ];
+                                }
                             }
+                            if let Some(tex_idx) = pbr
+                                .get("baseColorTexture")
+                                .and_then(|t| t.get("index"))
+                                .and_then(|v| v.as_u64())
+                            {
+                                if let Some(src_idx) = textures_json
+                                    .and_then(|ts| ts.get(tex_idx as usize))
+                                    .and_then(|t| t.get("source"))
+                                    .and_then(|v| v.as_u64())
+                                {
+                                    if let Some(Some(img_arc)) = decoded_images.get(src_idx as usize) {
+                                        texture = Some(Arc::clone(img_arc));
+                                    }
+                                }
+                            }
+                        }
+
+                        // 解析 VRM 1.0 `VRMC_materials_mtoon` 阴影色与描边参数
+                        if let Some(mtoon) = m
+                            .get("extensions")
+                            .and_then(|e| e.get("VRMC_materials_mtoon"))
+                        {
+                            if let Some(sc) = mtoon.get("shadeColorFactor").and_then(|v| v.as_array()) {
+                                if sc.len() >= 3 {
+                                    // 线性空间近似转 sRGB 系数，避免暗面发灰
+                                    let to_u8 = |x: f64| -> u8 {
+                                        (x.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8
+                                    };
+                                    mat.shade_color = [
+                                        to_u8(sc[0].as_f64().unwrap_or(0.8)),
+                                        to_u8(sc[1].as_f64().unwrap_or(0.75)),
+                                        to_u8(sc[2].as_f64().unwrap_or(0.85)),
+                                        255,
+                                    ];
+                                }
+                            }
+                            if let Some(ow) = mtoon.get("outlineWidthFactor").and_then(|v| v.as_f64()) {
+                                // 柔和限制描边宽度，防止人脸/眼线被反面膨胀糊黑
+                                mat.outline_width = (ow as f32 * 1.8).clamp(0.0, 0.0035);
+                            }
+                            if let Some(oc) = mtoon.get("outlineColorFactor").and_then(|v| v.as_array()) {
+                                if oc.len() >= 3 {
+                                    mat.outline_color = [
+                                        (oc[0].as_f64().unwrap_or(0.15).clamp(0.0, 1.0) * 255.0) as u8,
+                                        (oc[1].as_f64().unwrap_or(0.10).clamp(0.0, 1.0) * 255.0) as u8,
+                                        (oc[2].as_f64().unwrap_or(0.14).clamp(0.0, 1.0) * 255.0) as u8,
+                                    ];
+                                }
+                            }
+                        }
+
+                        // 眼线/眉毛/眼白/瞳孔/高光不加外扩描边且降低边缘光
+                        let mat_name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        if mat_name.contains("Eye") || mat_name.contains("Brow") || mat_name.contains("Mouth") {
+                            mat.outline_width = 0.0;
+                            mat.rim_strength = 0.08;
+                            mat.shade_shift = -0.35;
                         }
                     }
                 }
@@ -330,8 +516,12 @@ pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
                     name: m_name.clone(),
                     positions,
                     normals,
+                    uvs,
                     indices,
                     material: mat,
+                    texture,
+                    double_sided,
+                    alpha_cutoff,
                 });
             }
         }
@@ -360,23 +550,62 @@ pub fn render_npr3d_clip_frame(spec: &Npr3DClipSpec, frame: u32, fps: f32) -> Ve
     // 若提供了外部 .vrm/.glb 文件且可读，则渲染外部 VRM 模型的 360° 旋转；
     // 否则渲染内置的完整 3D 二次元少女角色（含步态、360°转身露背包、离心飞扬百褶裙与双麻花辫）。
     if let Some(path) = &spec.vrm_path {
-        if let Ok(loaded) = import_glb_vrm_file(path) {
+        if let Some(loaded) = load_vrm_cached(path) {
             if !loaded.meshes.is_empty() {
-                let yaw = u * std::f32::consts::TAU;
+                // 计算 VRM 包围盒实现自适应取景（任何身高/原点的 VRM 都能居中满幅）
+                let mut min_y = f32::INFINITY;
+                let mut max_y = f32::NEG_INFINITY;
+                for m in &loaded.meshes {
+                    for p in &m.positions {
+                        min_y = min_y.min(p[1]);
+                        max_y = max_y.max(p[1]);
+                    }
+                }
+                let height = (max_y - min_y).max(0.5);
+                let center_y = 0.5 * (min_y + max_y);
+
+                // VRM 1.0 默认面朝 +Z，VRM 0.x 默认面朝 -Z
+                let base_yaw = if loaded.vrm_version.contains("0.") {
+                    std::f32::consts::PI
+                } else {
+                    0.0
+                };
+                // 动作预设：优雅 360° 转身（前 15% 正面微笑停顿 -> 平滑转身 -> 尾段定格）或半身特写慢转
+                let (yaw, cam_y, target_y, cam_dist, bob_y) = if spec.action_preset == "portrait_turn" {
+                    let swing = (u * std::f32::consts::TAU).sin() * 0.42;
+                    (
+                        base_yaw + swing,
+                        min_y + height * 0.78,
+                        min_y + height * 0.77,
+                        height * 0.78,
+                        (t_sec * 2.2).sin() * 0.008,
+                    )
+                } else {
+                    let smooth_u = u * u * (3.0 - 2.0 * u);
+                    (
+                        base_yaw + smooth_u * std::f32::consts::TAU,
+                        center_y + height * 0.05,
+                        center_y + height * 0.02,
+                        height * 1.92,
+                        (t_sec * 4.5).sin().abs() * 0.015,
+                    )
+                };
+
                 let rotated: Vec<NprMesh3D> = loaded
                     .meshes
-                    .into_iter()
-                    .map(|mut m| {
-                        transform_mesh(&mut m, [0.0, 0.0, 0.0], [0.0, yaw, 0.0], [1.0, 1.0, 1.0]);
-                        m
+                    .iter()
+                    .map(|m| {
+                        let mut c = m.clone();
+                        transform_mesh(&mut c, [0.0, bob_y, 0.0], [0.0, yaw, 0.0], [1.0, 1.0, 1.0]);
+                        c
                     })
                     .collect();
                 return rasterize_npr3d_meshes(
                     cw,
                     ch,
                     &rotated,
-                    [0.0, 0.95, 3.2],
-                    [0.0, 0.85, 0.0],
+                    [0.0, cam_y, cam_dist],
+                    [0.0, target_y, 0.0],
                     spec.fov_deg,
                     normalize3(spec.light_dir),
                     spec.rim_color,
@@ -655,32 +884,88 @@ pub fn rasterize_npr3d_meshes(
     light_dir: [f32; 3],
     rim_color: [u8; 3],
 ) -> Vec<u8> {
-    let mut rgba = vec![0u8; (canvas_w as usize) * (canvas_h as usize) * 4];
-    let mut zbuf = vec![f32::INFINITY; (canvas_w as usize) * (canvas_h as usize)];
+    if canvas_w == 0 || canvas_h == 0 {
+        return Vec::new();
+    }
+    // 2×2 超采样抗锯齿（画幅 <= 1280 时自动开启，彻底消除轮廓锯齿与像素块感）
+    let ss: u32 = if canvas_w <= 1280 && canvas_h <= 720 { 2 } else { 1 };
+    let rw = canvas_w * ss;
+    let rh = canvas_h * ss;
+    let hi_rgba = rasterize_npr3d_internal(rw, rh, meshes, cam_pos, cam_target, fov_deg, light_dir, rim_color);
+    if ss == 1 {
+        return hi_rgba;
+    }
+
+    // 预乘 Alpha 2×2 盒式降采样
+    let mut out = vec![0u8; (canvas_w * canvas_h * 4) as usize];
+    for y in 0..canvas_h {
+        for x in 0..canvas_w {
+            let mut pr = 0.0f32;
+            let mut pg = 0.0f32;
+            let mut pb = 0.0f32;
+            let mut pa = 0.0f32;
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let idx = (((y * 2 + dy) * rw + (x * 2 + dx)) * 4) as usize;
+                    let a = hi_rgba[idx + 3] as f32 / 255.0;
+                    pr += hi_rgba[idx] as f32 * a;
+                    pg += hi_rgba[idx + 1] as f32 * a;
+                    pb += hi_rgba[idx + 2] as f32 * a;
+                    pa += a;
+                }
+            }
+            let out_idx = ((y * canvas_w + x) * 4) as usize;
+            let avg_a = pa * 0.25;
+            if avg_a > 1e-4 {
+                out[out_idx] = (pr / pa).clamp(0.0, 255.0) as u8;
+                out[out_idx + 1] = (pg / pa).clamp(0.0, 255.0) as u8;
+                out[out_idx + 2] = (pb / pa).clamp(0.0, 255.0) as u8;
+                out[out_idx + 3] = (avg_a * 255.0).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_npr3d_internal(
+    canvas_w: u32,
+    canvas_h: u32,
+    meshes: &[NprMesh3D],
+    cam_pos: [f32; 3],
+    cam_target: [f32; 3],
+    fov_deg: f32,
+    light_dir: [f32; 3],
+    rim_color: [u8; 3],
+) -> Vec<u8> {
+    let n_px = (canvas_w * canvas_h) as usize;
+    let mut rgba = vec![0u8; n_px * 4];
+    let mut zbuf = vec![f32::INFINITY; n_px];
 
     let forward = normalize3(sub3(cam_target, cam_pos));
     let right = normalize3(cross3(forward, [0.0, 1.0, 0.0]));
     let up = cross3(right, forward);
-
-    let aspect = canvas_w as f32 / canvas_h.max(1) as f32;
     let f = 1.0 / (fov_deg.to_radians() * 0.5).tan();
+    let aspect = canvas_w as f32 / canvas_h.max(1) as f32;
+    let half_w = canvas_w as f32 * 0.5;
+    let half_h = canvas_h as f32 * 0.5;
 
     let project = |p: [f32; 3]| -> Option<[f32; 3]> {
         let rel = sub3(p, cam_pos);
-        let cx = dot3(rel, right);
-        let cy = dot3(rel, up);
         let cz = dot3(rel, forward);
-        if cz <= 0.15 {
+        if cz <= 0.08 {
             return None;
         }
-        let ndc_x = (cx * f / aspect) / cz;
-        let ndc_y = (cy * f) / cz;
-        let sx = (ndc_x * 0.5 + 0.5) * canvas_w as f32;
-        let sy = (0.5 - ndc_y * 0.5) * canvas_h as f32;
+        let cx = dot3(rel, right);
+        let cy = dot3(rel, up);
+        let ndc_x = (cx / cz) * (f / aspect);
+        let ndc_y = (cy / cz) * f;
+        let sx = (ndc_x + 1.0) * half_w;
+        let sy = (1.0 - ndc_y) * half_h;
         Some([sx, sy, cz])
     };
 
-    // Pass 1: 反面膨胀墨线描边（Inverted-Hull Outline，仅绘制背面三角形，天然勾勒干净外轮廓）
+    // Pass 1: 反面法线膨胀墨线描边（仅对 outline_width > 0 的材质）
     for mesh in meshes {
         let ow = mesh.material.outline_width;
         if ow <= 1e-5 {
@@ -710,7 +995,6 @@ pub fn rasterize_npr3d_meshes(
                 continue;
             };
             let area = (s1[0] - s0[0]) * (s2[1] - s0[1]) - (s1[1] - s0[1]) * (s2[0] - s0[0]);
-            // 仅渲染背面（屏幕空间反转），稍微往深处推 0.004 避免与正面 Z-fight
             if area >= 0.0 {
                 continue;
             }
@@ -727,9 +1011,13 @@ pub fn rasterize_npr3d_meshes(
         }
     }
 
-    // Pass 2: 正面 MToon 双阶赛璐璐着色 + 菲涅尔日落边缘光
+    // Pass 2: 逐像素平滑顶点法线 + 透视校正 UV 贴图 + MToon 双阶赛璐璐着色 + 菲涅尔边缘光
     for mesh in meshes {
         let mat = mesh.material;
+        let tex = mesh.texture.as_deref();
+        let has_uv = mesh.uvs.len() == mesh.positions.len();
+        let cutoff = (mesh.alpha_cutoff.clamp(0.05, 0.95) * 255.0) as f32;
+
         for &[i0, i1, i2] in &mesh.indices {
             let (Some(&p0), Some(&p1), Some(&p2)) = (
                 mesh.positions.get(i0 as usize),
@@ -742,37 +1030,150 @@ pub fn rasterize_npr3d_meshes(
                 continue;
             };
             let area = (s1[0] - s0[0]) * (s2[1] - s0[1]) - (s1[1] - s0[1]) * (s2[0] - s0[0]);
-            if area <= 0.0 {
-                continue; // 剔除背面
+            let flip = if area < 0.0 {
+                if !mesh.double_sided {
+                    continue;
+                }
+                true
+            } else if area.abs() < 1e-4 {
+                continue;
+            } else {
+                false
+            };
+
+            let (v0, v1, v2, wp0, wp1, wp2, n0, n1, n2, uv0, uv1, uv2) = if !flip {
+                (
+                    s0, s1, s2, p0, p1, p2,
+                    mesh.normals.get(i0 as usize).copied().unwrap_or([0.0, 1.0, 0.0]),
+                    mesh.normals.get(i1 as usize).copied().unwrap_or([0.0, 1.0, 0.0]),
+                    mesh.normals.get(i2 as usize).copied().unwrap_or([0.0, 1.0, 0.0]),
+                    if has_uv { mesh.uvs[i0 as usize] } else { [0.0, 0.0] },
+                    if has_uv { mesh.uvs[i1 as usize] } else { [0.0, 0.0] },
+                    if has_uv { mesh.uvs[i2 as usize] } else { [0.0, 0.0] },
+                )
+            } else {
+                (
+                    s0, s2, s1, p0, p2, p1,
+                    mul3(mesh.normals.get(i0 as usize).copied().unwrap_or([0.0, 1.0, 0.0]), -1.0),
+                    mul3(mesh.normals.get(i2 as usize).copied().unwrap_or([0.0, 1.0, 0.0]), -1.0),
+                    mul3(mesh.normals.get(i1 as usize).copied().unwrap_or([0.0, 1.0, 0.0]), -1.0),
+                    if has_uv { mesh.uvs[i0 as usize] } else { [0.0, 0.0] },
+                    if has_uv { mesh.uvs[i2 as usize] } else { [0.0, 0.0] },
+                    if has_uv { mesh.uvs[i1 as usize] } else { [0.0, 0.0] },
+                )
+            };
+
+            let tri_area = (v1[0] - v0[0]) * (v2[1] - v0[1]) - (v1[1] - v0[1]) * (v2[0] - v0[0]);
+            if tri_area.abs() < 1e-4 {
+                continue;
+            }
+            let inv_area = 1.0 / tri_area;
+            let min_x = v0[0].min(v1[0]).min(v2[0]).floor().max(0.0) as i32;
+            let max_x = v0[0].max(v1[0]).max(v2[0]).ceil().min((canvas_w.saturating_sub(1)) as f32) as i32;
+            let min_y = v0[1].min(v1[1]).min(v2[1]).floor().max(0.0) as i32;
+            let max_y = v0[1].max(v1[1]).max(v2[1]).ceil().min((canvas_h.saturating_sub(1)) as f32) as i32;
+            if min_x > max_x || min_y > max_y {
+                continue;
             }
 
-            let face_n = normalize3(cross3(sub3(p1, p0), sub3(p2, p0)));
-            let center = mul3(add3(add3(p0, p1), p2), 1.0 / 3.0);
-            let view_dir = normalize3(sub3(cam_pos, center));
+            let inv_z0 = 1.0 / v0[2];
+            let inv_z1 = 1.0 / v1[2];
+            let inv_z2 = 1.0 / v2[2];
 
-            let ndl = dot3(face_n, light_dir);
-            // MToon 锐利双阶切分（带极窄抗锯齿过渡带）
-            let toon = ((ndl - mat.shade_shift) / 0.08 + 0.5).clamp(0.0, 1.0);
-            let mut r = mat.shade_color[0] as f32 * (1.0 - toon) + mat.lit_color[0] as f32 * toon;
-            let mut g = mat.shade_color[1] as f32 * (1.0 - toon) + mat.lit_color[1] as f32 * toon;
-            let mut b = mat.shade_color[2] as f32 * (1.0 - toon) + mat.lit_color[2] as f32 * toon;
+            for y in min_y..=max_y {
+                let py = y as f32 + 0.5;
+                for x in min_x..=max_x {
+                    let px = x as f32 + 0.5;
+                    let w0 = ((v1[0] - px) * (v2[1] - py) - (v1[1] - py) * (v2[0] - px)) * inv_area;
+                    let w1 = ((v2[0] - px) * (v0[1] - py) - (v2[1] - py) * (v0[0] - px)) * inv_area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                        continue;
+                    }
+                    let inv_z = w0 * inv_z0 + w1 * inv_z1 + w2 * inv_z2;
+                    let z = 1.0 / inv_z;
+                    let idx = (y as usize) * (canvas_w as usize) + (x as usize);
+                    if z >= zbuf[idx] {
+                        continue;
+                    }
 
-            // 菲涅尔边缘光（仅在受光侧轮廓亮起）
-            if mat.rim_strength > 1e-3 {
-                let fresnel = (1.0 - dot3(face_n, view_dir).max(0.0)).powf(2.6);
-                let rim_mask = ((ndl + 0.35).clamp(0.0, 1.0) * fresnel * mat.rim_strength).clamp(0.0, 0.85);
-                r = r * (1.0 - rim_mask) + rim_color[0] as f32 * rim_mask;
-                g = g * (1.0 - rim_mask) + rim_color[1] as f32 * rim_mask;
-                b = b * (1.0 - rim_mask) + rim_color[2] as f32 * rim_mask;
+                    // 透视校正重心权重
+                    let pw0 = w0 * inv_z0 * z;
+                    let pw1 = w1 * inv_z1 * z;
+                    let pw2 = w2 * inv_z2 * z;
+
+                    // 采样贴图（含 Alpha 裁切：睫毛/眉毛/眼高光清晰不留黑框）
+                    let (base_r, base_g, base_b, tex_a) = if let Some(t) = tex {
+                        let u = uv0[0] * pw0 + uv1[0] * pw1 + uv2[0] * pw2;
+                        let v = uv0[1] * pw0 + uv1[1] * pw1 + uv2[1] * pw2;
+                        let s = t.sample_bilinear(u, v);
+                        if s[3] < cutoff {
+                            continue;
+                        }
+                        (
+                            s[0] * (mat.lit_color[0] as f32 / 255.0),
+                            s[1] * (mat.lit_color[1] as f32 / 255.0),
+                            s[2] * (mat.lit_color[2] as f32 / 255.0),
+                            s[3],
+                        )
+                    } else {
+                        (
+                            mat.lit_color[0] as f32,
+                            mat.lit_color[1] as f32,
+                            mat.lit_color[2] as f32,
+                            mat.lit_color[3] as f32,
+                        )
+                    };
+
+                    // 逐像素平滑法线插值（彻底消除低面数块状感）
+                    let n = normalize3([
+                        n0[0] * pw0 + n1[0] * pw1 + n2[0] * pw2,
+                        n0[1] * pw0 + n1[1] * pw1 + n2[1] * pw2,
+                        n0[2] * pw0 + n1[2] * pw1 + n2[2] * pw2,
+                    ]);
+                    let ndl = dot3(n, light_dir);
+                    let toon = ((ndl - mat.shade_shift) / 0.12 + 0.5).clamp(0.0, 1.0);
+
+                    let (mut r, mut g, mut b) = if tex.is_some() {
+                        // 贴图模式：暗面乘以 MToon shade_color 系数（冷紫/暖粉阴影而非死灰）
+                        let sr = base_r * (mat.shade_color[0] as f32 / 255.0);
+                        let sg = base_g * (mat.shade_color[1] as f32 / 255.0);
+                        let sb = base_b * (mat.shade_color[2] as f32 / 255.0);
+                        (
+                            sr * (1.0 - toon) + base_r * toon,
+                            sg * (1.0 - toon) + base_g * toon,
+                            sb * (1.0 - toon) + base_b * toon,
+                        )
+                    } else {
+                        (
+                            mat.shade_color[0] as f32 * (1.0 - toon) + base_r * toon,
+                            mat.shade_color[1] as f32 * (1.0 - toon) + base_g * toon,
+                            mat.shade_color[2] as f32 * (1.0 - toon) + base_b * toon,
+                        )
+                    };
+
+                    if mat.rim_strength > 1e-3 {
+                        let wp = [
+                            wp0[0] * pw0 + wp1[0] * pw1 + wp2[0] * pw2,
+                            wp0[1] * pw0 + wp1[1] * pw1 + wp2[1] * pw2,
+                            wp0[2] * pw0 + wp1[2] * pw1 + wp2[2] * pw2,
+                        ];
+                        let view_dir = normalize3(sub3(cam_pos, wp));
+                        let fresnel = (1.0 - dot3(n, view_dir).max(0.0)).powf(2.8);
+                        let rim_mask = ((ndl + 0.35).clamp(0.0, 1.0) * fresnel * mat.rim_strength).clamp(0.0, 0.72);
+                        r = r * (1.0 - rim_mask) + rim_color[0] as f32 * rim_mask;
+                        g = g * (1.0 - rim_mask) + rim_color[1] as f32 * rim_mask;
+                        b = b * (1.0 - rim_mask) + rim_color[2] as f32 * rim_mask;
+                    }
+
+                    zbuf[idx] = z;
+                    let p = idx * 4;
+                    rgba[p] = r.clamp(0.0, 255.0) as u8;
+                    rgba[p + 1] = g.clamp(0.0, 255.0) as u8;
+                    rgba[p + 2] = b.clamp(0.0, 255.0) as u8;
+                    rgba[p + 3] = tex_a.clamp(0.0, 255.0) as u8;
+                }
             }
-
-            let color = [
-                r.clamp(0.0, 255.0) as u8,
-                g.clamp(0.0, 255.0) as u8,
-                b.clamp(0.0, 255.0) as u8,
-                mat.lit_color[3],
-            ];
-            rasterize_flat_tri(&mut rgba, &mut zbuf, canvas_w, canvas_h, s0, s1, s2, color);
         }
     }
 
@@ -865,8 +1266,12 @@ fn make_uv_sphere(name: &str, r: f32, segs: usize, rings: usize, mat: MToonMater
         name: name.into(),
         positions,
         normals,
+        uvs: Vec::new(),
         indices,
         material: mat,
+        texture: None,
+        double_sided: false,
+        alpha_cutoff: 0.35,
     }
 }
 
@@ -908,8 +1313,12 @@ fn make_tapered_cylinder(
         name: name.into(),
         positions,
         normals,
+        uvs: Vec::new(),
         indices,
         material: mat,
+        texture: None,
+        double_sided: false,
+        alpha_cutoff: 0.35,
     }
 }
 
@@ -951,8 +1360,12 @@ fn make_pleated_skirt(
         name: name.into(),
         positions,
         normals,
+        uvs: Vec::new(),
         indices,
         material: mat,
+        texture: None,
+        double_sided: false,
+        alpha_cutoff: 0.35,
     }
 }
 
@@ -975,8 +1388,12 @@ fn make_box(name: &str, w: f32, h: f32, d: f32, mat: MToonMaterial) -> NprMesh3D
         name: name.into(),
         positions,
         normals,
+        uvs: Vec::new(),
         indices,
         material: mat,
+        texture: None,
+        double_sided: false,
+        alpha_cutoff: 0.35,
     }
 }
 
@@ -1025,6 +1442,36 @@ fn compute_smooth_normals(positions: &[[f32; 3]], indices: &[[u32; 3]]) -> Vec<[
         }
     }
     acc.into_iter().map(normalize3).collect()
+}
+
+fn read_accessor_vec2(accs: &[Value], bvs: &[Value], bin: &[u8], acc_idx: usize) -> Vec<[f32; 2]> {
+    let Some(acc) = accs.get(acc_idx) else {
+        return Vec::new();
+    };
+    let count = acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let Some(bv_idx) = acc.get("bufferView").and_then(|v| v.as_u64()) else {
+        return Vec::new();
+    };
+    let Some(bv) = bvs.get(bv_idx as usize) else {
+        return Vec::new();
+    };
+    let base = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
+        + acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let stride = bv
+        .get("byteStride")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(8) as usize;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let off = base + i * stride;
+        if off + 8 > bin.len() {
+            break;
+        }
+        let u = f32::from_le_bytes([bin[off], bin[off + 1], bin[off + 2], bin[off + 3]]);
+        let v = f32::from_le_bytes([bin[off + 4], bin[off + 5], bin[off + 6], bin[off + 7]]);
+        out.push([u, v]);
+    }
+    out
 }
 
 fn read_accessor_vec3(accs: &[Value], bvs: &[Value], bin: &[u8], acc_idx: usize) -> Vec<[f32; 3]> {

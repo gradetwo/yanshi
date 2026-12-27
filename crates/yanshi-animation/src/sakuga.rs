@@ -459,34 +459,79 @@ pub fn rasterize_cel_fx(buf: &mut [u8], params: &CelFxParams, frame: u32) {
 
     match params.kind {
         CelFxKind::CelSmoke => {
-            // 赛璐璐烟团：1) 先全部画外扩墨线；2) 画阴影暗面；3) 画偏移的亮面形成硬边新月阴影！
-            let n = params.count.clamp(4, 48);
+            // 有机整体剪影赛璐璐云烟（Metaball 融合场）：
+            // 彻底消除“一堆孤立圆形贴纸”，只在外轮廓勾勒一条干净的墨线，内部形成翻涌的新月明暗二阶赛璐璐体积！
+            let n = params.count.clamp(5, 36);
             let mut puffs = Vec::with_capacity(n as usize);
+            let mut min_x = w as f32;
+            let mut max_x = 0.0f32;
+            let mut min_y = h as f32;
+            let mut max_y = 0.0f32;
             for i in 0..n {
                 let r1 = hash_u32(i.wrapping_mul(747796405).wrapping_add(params.seed as u32));
                 let r2 = hash_u32(i.wrapping_mul(2891336453).wrapping_add(params.seed as u32 + 13));
                 let r3 = hash_u32(i.wrapping_mul(1103515245).wrapping_add(params.seed as u32 + 29));
-                let ang = r1 * std::f32::consts::TAU;
-                // 爆发初速快、后段急减速（典型 Sakuga 烟尘节奏：1 - (1-u)^3）
+                // 偏向连贯翻滚的烟团簇而非四处乱散的圆点
+                let ang = -std::f32::consts::PI * (0.10 + r1 * 0.80) + (r2 - 0.5) * 0.45;
                 let ease = 1.0 - (1.0 - u).powi(3);
-                let dist = (18.0 + r2 * 175.0) * ease * sc;
+                let dist = (8.0 + r2 * 96.0) * ease * sc;
                 let px = ox + ang.cos() * dist;
-                let py = oy + ang.sin() * dist * 0.68 - u * 26.0 * sc;
-                let grow = (u * 5.0).min(1.0);
-                let shrink = (1.0 - ((u - 0.62).max(0.0) / 0.38)).clamp(0.0, 1.0);
-                let rad = (14.0 + r3 * 28.0) * grow * shrink.powf(0.65) * sc;
-                if rad > 1.5 {
-                    puffs.push((px, py, rad));
+                let py = oy + ang.sin() * dist * 0.62 - u * 28.0 * sc;
+                let grow = (u * 4.5).min(1.0);
+                let shrink = (1.0 - ((u - 0.65).max(0.0) / 0.35)).clamp(0.0, 1.0);
+                let rad = (18.0 + r3 * 26.0) * grow * shrink.powf(0.6) * sc;
+                if rad > 2.0 {
+                    // 紧支集 Wyvill 势函数半径 = rad * 1.45，绝不截断成方框且外轮廓饱满如手绘云团
+                    let supp = rad * 1.45;
+                    min_x = min_x.min(px - supp - 10.0 * sc);
+                    max_x = max_x.max(px + supp + 10.0 * sc);
+                    min_y = min_y.min(py - supp - 10.0 * sc);
+                    max_y = max_y.max(py + supp + 10.0 * sc);
+                    puffs.push((px, py, supp * supp));
                 }
             }
-            for &(px, py, r) in &puffs {
-                draw_hard_disc(buf, w, h, px, py, r + 3.2 * sc, params.outline_color);
-            }
-            for &(px, py, r) in &puffs {
-                draw_hard_disc(buf, w, h, px, py, r, params.shade_color);
-            }
-            for &(px, py, r) in &puffs {
-                draw_hard_disc(buf, w, h, px - r * 0.22, py - r * 0.24, r * 0.84, params.lit_color);
+            if !puffs.is_empty() {
+                let x0 = min_x.floor().max(0.0) as u32;
+                let x1 = max_x.ceil().min(w.saturating_sub(1) as f32) as u32;
+                let y0 = min_y.floor().max(0.0) as u32;
+                let y1 = max_y.ceil().min(h.saturating_sub(1) as f32) as u32;
+                let light_shift_x = -8.0 * sc;
+                let light_shift_y = -9.0 * sc;
+                for py in y0..=y1 {
+                    let yf = py as f32 + 0.5;
+                    for px in x0..=x1 {
+                        let xf = px as f32 + 0.5;
+                        let mut f_main = 0.0f32;
+                        let mut f_lit = 0.0f32;
+                        for &(cx, cy, s2) in &puffs {
+                            let dx = xf - cx;
+                            let dy = yf - cy;
+                            let d2 = dx * dx + dy * dy;
+                            if d2 < s2 {
+                                let t = 1.0 - d2 / s2;
+                                f_main += t * t * t;
+                            }
+                            let lx = xf - (cx + light_shift_x);
+                            let ly = yf - (cy + light_shift_y);
+                            let ld2 = lx * lx + ly * ly;
+                            if ld2 < s2 {
+                                let lt = 1.0 - ld2 / s2;
+                                f_lit += lt * lt * lt;
+                            }
+                        }
+                        if f_main < 0.24 {
+                            continue;
+                        }
+                        let col = if f_main < 0.34 {
+                            params.outline_color
+                        } else if f_lit >= 0.42 {
+                            params.lit_color
+                        } else {
+                            params.shade_color
+                        };
+                        blend_px(buf, w, px, py, col);
+                    }
+                }
             }
         }
         CelFxKind::CelLightning => {
@@ -517,18 +562,25 @@ pub fn rasterize_cel_fx(buf: &mut [u8], params: &CelFxParams, frame: u32) {
             }
         }
         CelFxKind::CelSparks => {
+            // 锐利渐细针状火花（头亮尾尖，沿速度抛物线自然拉细，彻底告别僵硬等宽火柴棍）
             let n = params.count.clamp(6, 64);
+            let fade = (1.0 - u).powf(0.55);
             for i in 0..n {
                 let s0 = i.wrapping_mul(2246822519).wrapping_add(params.seed as u32);
                 let ang = hash_u32(s0) * std::f32::consts::TAU;
-                let spd = (140.0 + hash_u32(s0 + 5) * 260.0) * sc;
+                let spd = (110.0 + hash_u32(s0 + 5) * 260.0) * sc;
                 let ease = 1.0 - (1.0 - u).powi(2);
+                let vx = ang.cos() * spd * (1.0 - u).max(0.15);
+                let vy = ang.sin() * spd * (1.0 - u).max(0.15) + 110.0 * sc * u;
+                let vlen = (vx * vx + vy * vy).sqrt().max(1.0);
+                let dx = vx / vlen;
+                let dy = vy / vlen;
                 let head = [ox + ang.cos() * spd * ease, oy + ang.sin() * spd * ease + u * u * 55.0 * sc];
-                let streak_len = (24.0 + hash_u32(s0 + 11) * 36.0) * (1.0 - u * 0.85) * sc;
-                let tail = [head[0] - ang.cos() * streak_len, head[1] - ang.sin() * streak_len];
-                if streak_len > 2.0 {
-                    draw_hard_capsule(buf, w, h, tail, head, 3.6 * sc, params.outline_color);
-                    draw_hard_capsule(buf, w, h, tail, head, 2.0 * sc, params.lit_color);
+                let streak_len = (16.0 + hash_u32(s0 + 11) * 34.0) * (1.0 - u * 0.82) * sc;
+                let tail = [head[0] - dx * streak_len, head[1] - dy * streak_len];
+                let head_r = (1.8 + hash_u32(s0 + 19) * 2.2) * sc * fade;
+                if streak_len > 2.5 && head_r > 0.4 {
+                    draw_tapered_spark(buf, w, h, tail, head, head_r, params.shade_color, params.lit_color);
                 }
             }
         }
@@ -711,6 +763,7 @@ fn blend_over_pixel(dst: &mut [u8], sr: f32, sg: f32, sb: f32, sa: f32) {
     dst[3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
 }
 
+#[allow(dead_code)]
 fn draw_hard_disc(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, r: f32, col: [u8; 4]) {
     let min_x = (cx - r - 1.0).floor().max(0.0) as i32;
     let max_x = (cx + r + 1.0).ceil().min(w.saturating_sub(1) as f32) as i32;
@@ -756,6 +809,80 @@ fn draw_hard_capsule(buf: &mut [u8], w: u32, h: u32, a: [f32; 2], b: [f32; 2], r
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline]
+fn blend_px(buf: &mut [u8], w: u32, x: u32, y: u32, col: [u8; 4]) {
+    let a = col[3] as f32 / 255.0;
+    if a <= 0.0 {
+        return;
+    }
+    let idx = ((y * w + x) * 4) as usize;
+    if idx + 3 >= buf.len() {
+        return;
+    }
+    let da = buf[idx + 3] as f32 / 255.0;
+    let out_a = a + da * (1.0 - a);
+    if out_a <= 1e-5 {
+        return;
+    }
+    for k in 0..3 {
+        let sc = col[k] as f32;
+        let dc = buf[idx + k] as f32;
+        buf[idx + k] = ((sc * a + dc * da * (1.0 - a)) / out_a).clamp(0.0, 255.0) as u8;
+    }
+    buf[idx + 3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
+}
+
+fn draw_tapered_spark(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    tail: [f32; 2],
+    head: [f32; 2],
+    head_r: f32,
+    halo_col: [u8; 4],
+    core_col: [u8; 4],
+) {
+    let abx = head[0] - tail[0];
+    let aby = head[1] - tail[1];
+    let ab_len2 = (abx * abx + aby * aby).max(1e-4);
+    let pad = head_r * 2.2 + 2.0;
+    let x0 = tail[0].min(head[0]).sub_pad(pad).max(0.0) as u32;
+    let x1 = (tail[0].max(head[0]) + pad).ceil().min(w.saturating_sub(1) as f32) as u32;
+    let y0 = tail[1].min(head[1]).sub_pad(pad).max(0.0) as u32;
+    let y1 = (tail[1].max(head[1]) + pad).ceil().min(h.saturating_sub(1) as f32) as u32;
+    for py in y0..=y1 {
+        let yf = py as f32 + 0.5;
+        for px in x0..=x1 {
+            let xf = px as f32 + 0.5;
+            let t = (((xf - tail[0]) * abx + (yf - tail[1]) * aby) / ab_len2).clamp(0.0, 1.0);
+            let cx = tail[0] + abx * t;
+            let cy = tail[1] + aby * t;
+            let dist = ((xf - cx) * (xf - cx) + (yf - cy) * (yf - cy)).sqrt();
+            // 尾尖头圆的菱形/水滴包络：t=0 时宽度为 0，t=0.85 最宽，t=1.0 圆润收头
+            let profile = if t < 0.85 { (t / 0.85).powf(0.75) } else { ((1.0 - t) / 0.15).sqrt() };
+            let r_local = head_r * profile;
+            if dist <= r_local {
+                blend_px(buf, w, px, py, core_col);
+            } else if dist <= r_local * 1.9 + 0.8 {
+                let fall = (1.0 - (dist - r_local) / (r_local * 0.9 + 0.8)).clamp(0.0, 1.0);
+                let a = (halo_col[3] as f32 * fall * fall * 0.72) as u8;
+                if a > 2 {
+                    blend_px(buf, w, px, py, [halo_col[0], halo_col[1], halo_col[2], a]);
+                }
+            }
+        }
+    }
+}
+
+trait SubPad {
+    fn sub_pad(self, pad: f32) -> f32;
+}
+impl SubPad for f32 {
+    fn sub_pad(self, pad: f32) -> f32 {
+        (self - pad).floor()
+    }
+}
+
 fn draw_yutapon_cube(
     buf: &mut [u8],
     w: u32,

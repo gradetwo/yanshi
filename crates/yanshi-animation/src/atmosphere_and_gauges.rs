@@ -1216,30 +1216,41 @@ pub fn rasterize_gobo_shadow(buf: &mut [u8], w: u32, h: u32, p: GoboShadowParams
         t * t * (3.0 - 2.0 * t)
     };
 
+    let wf = wi as f32;
+    let hf = hi as f32;
     for y in 0..hi {
         let yf = y as f32;
+        let ny = yf / hf.max(1.0);
+        // 透视深度：画面下方近景大、上方远景自然收束；同时在顶部天空区域平滑淡出，绝不把网格死糊到云层上
+        let persp_scale = 0.68 + 0.64 * ny;
+        let sky_fade = smoothstep(0.06, 0.32, ny);
+        let local_soft = (soft * (0.75 + 0.85 * (1.0 - ny))).clamp(1.0, 48.0);
         let row = y * wi * 4;
         for x in 0..wi {
             let xf = x as f32;
-            let u = xf * cos_a + yf * sin_a + drift;
-            let v = -xf * sin_a + yf * cos_a + drift * 0.35;
+            let nx = (xf / wf.max(1.0)) - 0.5;
+            // 带斜向透视收敛的世界投影坐标（模拟斜射夕阳穿过护栏/铁丝网投射在墙面与人物上）
+            let px = (nx * wf) / persp_scale + wf * 0.5;
+            let py = yf / (0.82 + 0.36 * ny);
+            let u = px * cos_a + py * sin_a + drift;
+            let v = -px * sin_a + py * cos_a + drift * 0.35;
 
             let mask = match p.pattern {
                 GoboPattern::ChainLinkFence => {
-                    // 双向交叉菱形铁丝网阴影
+                    // 双向交叉菱形铁丝网阴影（带透视近大远小与柔和半影）
                     let d1 = ((u.rem_euclid(spacing)) - spacing * 0.5).abs();
                     let d2 = ((v.rem_euclid(spacing)) - spacing * 0.5).abs();
-                    let m1 = 1.0 - smoothstep(half_bar, half_bar + soft, d1);
-                    let m2 = 1.0 - smoothstep(half_bar, half_bar + soft, d2);
+                    let m1 = 1.0 - smoothstep(half_bar, half_bar + local_soft, d1);
+                    let m2 = 1.0 - smoothstep(half_bar, half_bar + local_soft, d2);
                     m1.max(m2)
                 }
                 GoboPattern::WindowBlinds => {
                     let d = ((v.rem_euclid(spacing)) - spacing * 0.5).abs();
-                    1.0 - smoothstep(half_bar, half_bar + soft, d)
+                    1.0 - smoothstep(half_bar, half_bar + local_soft, d)
                 }
                 GoboPattern::DiagonalBars => {
                     let d = ((u.rem_euclid(spacing)) - spacing * 0.5).abs();
-                    1.0 - smoothstep(half_bar, half_bar + soft, d)
+                    1.0 - smoothstep(half_bar, half_bar + local_soft, d)
                 }
                 GoboPattern::TreeCanopy => {
                     let k = std::f32::consts::TAU / spacing;
@@ -1248,12 +1259,12 @@ pub fn rasterize_gobo_shadow(buf: &mut [u8], w: u32, h: u32, p: GoboShadowParams
                     let w3 = ((u + v) * k * 0.72 + p.time_sec * 0.5).sin();
                     let val = (w1 * 0.45 + w2 * 0.35 + w3 * 0.20 + 1.0) * 0.5;
                     let thresh = (half_bar / spacing).clamp(0.15, 0.75);
-                    let s_norm = (soft / spacing).clamp(0.04, 0.35);
+                    let s_norm = (local_soft / spacing).clamp(0.04, 0.35);
                     1.0 - smoothstep(thresh, thresh + s_norm, val)
                 }
             };
 
-            let w_sh = (mask * alpha_scale).clamp(0.0, 1.0);
+            let w_sh = (mask * alpha_scale * sky_fade).clamp(0.0, 1.0);
             let off = row + x * 4;
             buf[off] = (255.0 * (1.0 - w_sh) + sr * w_sh).clamp(0.0, 255.0) as u8;
             buf[off + 1] = (255.0 * (1.0 - w_sh) + sg * w_sh).clamp(0.0, 255.0) as u8;
