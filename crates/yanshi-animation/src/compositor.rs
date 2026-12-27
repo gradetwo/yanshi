@@ -50,6 +50,8 @@ pub struct AnimationEngine {
     subtitle_cues: BTreeMap<String, Vec<SubtitleCue>>,
     /// 嵌套预合成子引擎：`track_id -> AnimationEngine`。
     precomp_engines: BTreeMap<String, AnimationEngine>,
+    /// 可复用元件子引擎库：`symbol_id -> (duration_frames, AnimationEngine)`。
+    symbol_engines: BTreeMap<String, (u32, AnimationEngine)>,
     /// 静态底层预合并缓存（连续的纯静态底层轨道 + 背景预烘焙为一张画布，逐帧 memcpy 零合成开销）。
     flattened_base: Option<Vec<u8>>,
     /// 已并入 `flattened_base` 的轨道 ID 集合。
@@ -68,6 +70,7 @@ impl AnimationEngine {
         let mut sequence_paths = BTreeMap::new();
         let mut subtitle_cues = BTreeMap::new();
         let mut precomp_engines = BTreeMap::new();
+        let mut symbol_engines = BTreeMap::new();
 
         for track in &project.tracks {
             match &track.content {
@@ -135,6 +138,34 @@ impl AnimationEngine {
                 }
                 TrackKind::Precomp { project: sub_proj, .. } => {
                     precomp_engines.insert(track.id.clone(), AnimationEngine::new((**sub_proj).clone()));
+                }
+                TrackKind::SymbolDef {
+                    canvas_w,
+                    canvas_h,
+                    duration_frames,
+                    tracks: sym_tracks,
+                } => {
+                    let sym_proj = AnimationProject {
+                        title: format!("symbol:{}", track.id),
+                        width: (*canvas_w).max(1),
+                        height: (*canvas_h).max(1),
+                        fps: project.fps,
+                        total_frames: (*duration_frames).max(1),
+                        background_rgba: [0, 0, 0, 0],
+                        paper_lock: PaperLockMode::None,
+                        paper_grain_strength: 0.0,
+                        camera: crate::camera::Camera2D::centered((*canvas_w).max(1), (*canvas_h).max(1)),
+                        tracks: sym_tracks.clone(),
+                        markers: Vec::new(),
+                        post_process: crate::timeline::PostProcess::default(),
+                        post_process_keyframes: Vec::new(),
+                        transitions: Vec::new(),
+                        variables: project.variables.clone(),
+                    };
+                    symbol_engines.insert(
+                        track.id.clone(),
+                        ((*duration_frames).max(1), AnimationEngine::new(sym_proj)),
+                    );
                 }
                 TrackKind::StaticShapes {
                     canvas_w,
@@ -287,6 +318,7 @@ impl AnimationEngine {
                 | TrackKind::CelSequence { .. }
                 | TrackKind::VectorMorph { .. }
                 | TrackKind::Rigged { .. }
+            | TrackKind::SymbolInstance { .. }
                 | TrackKind::Text { .. }
                 | TrackKind::StaticShapes { .. }
                 | TrackKind::Particles { .. }
@@ -324,6 +356,7 @@ impl AnimationEngine {
             sequence_paths,
             subtitle_cues,
             precomp_engines,
+            symbol_engines,
             flattened_base: None,
             flattened_track_ids: BTreeSet::new(),
         };
@@ -439,7 +472,7 @@ impl AnimationEngine {
         let mut eligible_indices = Vec::new();
         for idx in order {
             let track = &self.project.tracks[idx];
-            if matches!(track.content, TrackKind::Group) {
+            if matches!(track.content, TrackKind::Group | TrackKind::SymbolDef { .. }) {
                 continue;
             }
             if is_track_static_eligible(track) {
@@ -701,7 +734,7 @@ impl AnimationEngine {
 
         for idx in order {
             let track = &self.project.tracks[idx];
-            if matches!(track.content, TrackKind::Group)
+            if matches!(track.content, TrackKind::Group | TrackKind::SymbolDef { .. })
                 || self.flattened_track_ids.contains(&track.id)
             {
                 continue;
@@ -806,7 +839,7 @@ impl AnimationEngine {
             }
 
             let (src_w, src_h, mut layer_buf, extra_offset, cached_bbox) = match &track.content {
-                TrackKind::Group => continue,
+                TrackKind::Group | TrackKind::SymbolDef { .. } => continue,
                 TrackKind::StaticShapes {
                     canvas_w,
                     canvas_h,
@@ -1194,6 +1227,40 @@ impl AnimationEngine {
                     }
                     scratch_dirty = None;
                     (*canvas_w, *canvas_h, Cow::Borrowed(scratch_buf.as_slice()), (0.0, 0.0), None)
+                }
+                TrackKind::SymbolInstance {
+                    symbol_id,
+                    time_offset,
+                    speed_scale,
+                    loop_mode,
+                    frame_override,
+                } => {
+                    let Some((dur, sym_eng)) = self.symbol_engines.get(symbol_id) else {
+                        continue;
+                    };
+                    let dur_f = (*dur).max(1) as f32;
+                    let raw_f = if let Some(ov) = frame_override {
+                        ov.sample(q_frame_f)
+                    } else {
+                        (q_frame_f - *time_offset) * *speed_scale
+                    };
+                    let mapped_f = match loop_mode {
+                        LoopMode::HoldLast => raw_f.clamp(0.0, (dur_f - 1.0).max(0.0)),
+                        LoopMode::Loop => raw_f.rem_euclid(dur_f),
+                        LoopMode::PingPong => {
+                            let span = (dur_f - 1.0).max(1.0);
+                            let cyc = raw_f.rem_euclid(span * 2.0);
+                            if cyc <= span {
+                                cyc
+                            } else {
+                                span * 2.0 - cyc
+                            }
+                        }
+                    };
+                    let sw = sym_eng.project().width;
+                    let sh = sym_eng.project().height;
+                    let sym_rgba = sym_eng.render_frame_at_readonly(mapped_f);
+                    (sw, sh, Cow::Owned(sym_rgba), (0.0, 0.0), None)
                 }
                 TrackKind::PointLight {
                     canvas_w,
@@ -2545,11 +2612,13 @@ fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
 
 fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32, fps: f32) {
     let pose = rig.evaluate_at_fps(frame, fps.round().max(1.0) as u32);
-    let has_textured_mesh = rig
-        .attachments
-        .iter()
-        .any(|a| matches!(a.visual, BoneAttachmentShape::TexturedMesh { .. }));
-    let bind_pose = if has_textured_mesh {
+    let needs_bind_pose = rig.attachments.iter().any(|a| {
+        matches!(
+            a.visual,
+            BoneAttachmentShape::TexturedMesh { .. } | BoneAttachmentShape::SkinnedVector { .. }
+        )
+    });
+    let bind_pose = if needs_bind_pose {
         Some(rig.evaluate_bind_pose())
     } else {
         None
@@ -2574,6 +2643,7 @@ fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32, fps: f
             weight_falloff,
             max_influences,
             custom_mesh,
+            preserve_volume,
         } = &att.visual
         {
             if let (Some(bp), Some(img)) = (
@@ -2607,8 +2677,11 @@ fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32, fps: f
                         *max_influences,
                     )
                 };
-                let deformed =
-                    crate::mesh_skinning::deform_vertices_lbs(&mesh.vertices, &weights, bp, &pose);
+                let deformed = if *preserve_volume {
+                    crate::mesh_skinning::deform_vertices_dqs(&mesh.vertices, &weights, bp, &pose)
+                } else {
+                    crate::mesh_skinning::deform_vertices_lbs(&mesh.vertices, &weights, bp, &pose)
+                };
                 crate::mesh_skinning::rasterize_textured_mesh(
                     buf,
                     w,
@@ -2621,6 +2694,56 @@ fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32, fps: f
                     img.height,
                     1.0,
                 );
+            }
+            continue;
+        }
+        if let BoneAttachmentShape::SkinnedVector {
+            points,
+            closed,
+            bone_ids,
+            weight_falloff,
+            max_influences,
+            subdivisions,
+            preserve_volume,
+            fill,
+            stroke,
+            stroke_width,
+        } = &att.visual
+        {
+            if let Some(bp) = bind_pose.as_ref() {
+                if points.len() >= 2 {
+                    let weights = crate::mesh_skinning::compute_auto_bone_weights(
+                        points,
+                        bp,
+                        bone_ids,
+                        *weight_falloff,
+                        *max_influences,
+                    );
+                    let deformed = if *preserve_volume {
+                        crate::mesh_skinning::deform_vertices_dqs(points, &weights, bp, &pose)
+                    } else {
+                        crate::mesh_skinning::deform_vertices_lbs(points, &weights, bp, &pose)
+                    };
+                    let curve = crate::mesh_skinning::subdivide_catmull_rom(
+                        &deformed,
+                        *closed,
+                        *subdivisions,
+                    );
+                    if *closed {
+                        let fill_rgba = fill.unwrap_or([0, 0, 0, 0]);
+                        rasterize_polygon(buf, w, h, &curve, fill_rgba, *stroke, *stroke_width);
+                    } else if let Some(sc) = stroke {
+                        if *stroke_width > 0.0 && sc[3] > 0 && curve.len() >= 2 {
+                            let r = *stroke_width * 0.5;
+                            for seg in curve.windows(2) {
+                                rasterize_capsule(
+                                    buf, w, h, seg[0][0], seg[0][1], seg[1][0], seg[1][1], r, r,
+                                    *sc,
+                                );
+                            }
+                        }
+                    }
+                }
             }
             continue;
         }
@@ -2651,7 +2774,107 @@ fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32, fps: f
             continue;
         };
         match &att.visual {
-            BoneAttachmentShape::SkinnedRibbon { .. } | BoneAttachmentShape::TexturedMesh { .. } => {}
+            BoneAttachmentShape::SkinnedRibbon { .. }
+            | BoneAttachmentShape::TexturedMesh { .. }
+            | BoneAttachmentShape::SkinnedVector { .. } => {}
+            BoneAttachmentShape::JointPatch {
+                offset_x,
+                offset_y,
+                radius,
+                color,
+                feather,
+            } => {
+                let (cx, cy) = bone.world_affine.transform_point(*offset_x, *offset_y);
+                let r = radius.max(0.5);
+                let f = feather.clamp(0.0, r);
+                let x0 = ((cx - r - 1.5).floor() as i32).clamp(0, w as i32) as u32;
+                let x1 = ((cx + r + 1.5).ceil() as i32).clamp(0, w as i32) as u32;
+                let y0 = ((cy - r - 1.5).floor() as i32).clamp(0, h as i32) as u32;
+                let y1 = ((cy + r + 1.5).ceil() as i32).clamp(0, h as i32) as u32;
+                let inner_r = (r - f).max(0.0);
+                for py in y0..y1 {
+                    let dy = py as f32 + 0.5 - cy;
+                    for px in x0..x1 {
+                        let dx = px as f32 + 0.5 - cx;
+                        let dist = (dx * dx + dy * dy).sqrt();
+                        if dist <= r {
+                            let cov = if f > 1e-3 && dist > inner_r {
+                                ((r - dist) / f).clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            };
+                            blend_pixel_src_over(buf, w, px, py, *color, cov);
+                        }
+                    }
+                }
+            }
+            BoneAttachmentShape::SmearArc {
+                trail_frames,
+                min_speed_px,
+                bone_t,
+                width,
+                color,
+            } => {
+                if frame >= 0.5 && *trail_frames > 0.25 && color[3] > 0 {
+                    let fps_u = fps.round().max(1.0) as u32;
+                    let t_bone = bone_t.clamp(0.0, 1.0);
+                    let cur_x = bone.start_x + (bone.end_x - bone.start_x) * t_bone;
+                    let cur_y = bone.start_y + (bone.end_y - bone.start_y) * t_bone;
+                    let prev_pose = rig.evaluate_at_fps((frame - 1.0).max(0.0), fps_u);
+                    if let Some(pb) = prev_pose.get(&att.bone_id) {
+                        let px = pb.start_x + (pb.end_x - pb.start_x) * t_bone;
+                        let py = pb.start_y + (pb.end_y - pb.start_y) * t_bone;
+                        let speed = ((cur_x - px).powi(2) + (cur_y - py).powi(2)).sqrt();
+                        if speed >= *min_speed_px {
+                            let steps = 5usize;
+                            let mut pts = Vec::with_capacity(steps + 1);
+                            for s in 0..=steps {
+                                let back = *trail_frames * (s as f32 / steps as f32);
+                                let sf = (frame - back).max(0.0);
+                                let sp = if s == 0 {
+                                    [cur_x, cur_y]
+                                } else {
+                                    let p_map = rig.evaluate_at_fps(sf, fps_u);
+                                    if let Some(sb) = p_map.get(&att.bone_id) {
+                                        [
+                                            sb.start_x + (sb.end_x - sb.start_x) * t_bone,
+                                            sb.start_y + (sb.end_y - sb.start_y) * t_bone,
+                                        ]
+                                    } else {
+                                        [cur_x, cur_y]
+                                    }
+                                };
+                                pts.push(sp);
+                            }
+                            let speed_boost = ((speed - *min_speed_px) / (*min_speed_px + 12.0))
+                                .clamp(0.25, 1.0);
+                            for s in 0..steps {
+                                let fade = 1.0 - (s as f32 / steps as f32);
+                                let r0 = (*width * 0.5 * fade).max(1.5);
+                                let r1 = (*width * 0.5 * (1.0 - ((s + 1) as f32 / steps as f32)))
+                                    .max(0.8);
+                                let mut c = *color;
+                                c[3] = ((color[3] as f32) * fade * speed_boost)
+                                    .clamp(0.0, 255.0) as u8;
+                                if c[3] > 2 {
+                                    rasterize_capsule(
+                                        buf,
+                                        w,
+                                        h,
+                                        pts[s][0],
+                                        pts[s][1],
+                                        pts[s + 1][0],
+                                        pts[s + 1][1],
+                                        r0,
+                                        r1,
+                                        c,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             BoneAttachmentShape::Capsule {
                 radius_start,
                 radius_end,
@@ -2746,11 +2969,14 @@ fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32, fps: f
                 anchor_y,
                 rot_offset_deg,
             } => {
-                let active_key = cues
-                    .iter()
-                    .filter(|(cf, _)| *cf <= frame + 1e-4)
-                    .max_by(|a, b| a.0.total_cmp(&b.0))
-                    .map(|(_, k)| k.as_str())
+                let active_key = rig
+                    .active_pose_slot(&att.bone_id, frame)
+                    .or_else(|| {
+                        cues.iter()
+                            .filter(|(cf, _)| *cf <= frame + 1e-4)
+                            .max_by(|a, b| a.0.total_cmp(&b.0))
+                            .map(|(_, k)| k.as_str())
+                    })
                     .or(default_slot.as_deref());
                 if let Some(path) = active_key.and_then(|k| slots.get(k)) {
                     if let Some(img) = load_bitmap_source(Some(path.as_str()), None, 0, 0) {
@@ -5210,7 +5436,7 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
         order.sort_by_key(|&i| (project.tracks[i].z_index, i));
         for idx in order {
             let t = &project.tracks[idx];
-            if matches!(t.content, TrackKind::Group) {
+            if matches!(t.content, TrackKind::Group | TrackKind::SymbolDef { .. }) {
                 continue;
             }
             let is_cached_kind = matches!(
@@ -5251,7 +5477,7 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
         let in_f = t.in_frame.unwrap_or(0);
         let out_f = t.out_frame.unwrap_or(project.total_frames.saturating_sub(1));
         match &t.content {
-            TrackKind::Group => {}
+            TrackKind::Group | TrackKind::SymbolDef { .. } => {}
             TrackKind::StaticShapes { shapes, .. } => {
                 if t.effects.has_trim_path() {
                     dynamic_tracks += 1;
@@ -5324,6 +5550,7 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
             TrackKind::CelSequence { .. }
             | TrackKind::VectorMorph { .. }
             | TrackKind::Rigged { .. }
+            | TrackKind::SymbolInstance { .. }
             | TrackKind::BitmapSequence { .. }
             | TrackKind::VideoClip { .. }
             | TrackKind::SlotSwitch { .. }

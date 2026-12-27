@@ -1395,6 +1395,8 @@ pub fn recipe_indie_selective_rain(w: u32, h: u32, fps: u32, total_frames: u32) 
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
         foot_locks: Vec::new(),
+        pose_library: std::collections::BTreeMap::new(),
+        pose_layers: Vec::new(),
         attachments: vec![
             BoneAttachment {
                 bone_id: "neck".into(),

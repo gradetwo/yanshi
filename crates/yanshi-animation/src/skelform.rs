@@ -298,6 +298,8 @@ where
             offset_y,
             scale_x,
             scale_y,
+            min_angle_deg: None,
+            max_angle_deg: None,
             spring: None,
         });
 
@@ -353,6 +355,7 @@ where
                                 indices,
                                 weights,
                             }),
+                            preserve_volume: true,
                         },
                     });
                 } else {
@@ -385,6 +388,8 @@ where
         fabrik_constraints: Vec::new(),
         foot_locks: Vec::new(),
         attachments,
+        pose_library: BTreeMap::new(),
+        pose_layers: Vec::new(),
     }
 }
 

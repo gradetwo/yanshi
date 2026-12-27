@@ -241,6 +241,245 @@ pub fn deform_vertices_lbs(
     deformed
 }
 
+/// 2D 体积保持双四元数蒙皮（2D Dual-Quaternion / Planar SE(2) Rigid Blending）：
+/// 彻底消除传统 LBS 在膝盖、手肘 90°~140° 大角度弯曲时出现的“糖果纸/塌陷变细”伪影，
+/// 同时完整保留骨骼挤压拉伸（Squash & Stretch）缩放能力。
+#[must_use]
+pub fn deform_vertices_dqs(
+    vertices: &[[f32; 2]],
+    weights: &[Vec<(String, f32)>],
+    bind_pose: &BTreeMap<String, SolvedBone>,
+    current_pose: &BTreeMap<String, SolvedBone>,
+) -> Vec<[f32; 2]> {
+    // 预计算每根骨骼的绑定/当前位姿与局部缩放（使用主导骨骼局部原点消除大位移平移过冲伪影）
+    struct BoneXform {
+        bind_start: [f32; 2],
+        cur_start: [f32; 2],
+        qr: [f32; 2], // (cos(dtheta/2), sin(dtheta/2))
+        cos_t: f32,
+        sin_t: f32,
+        has_scale: bool,
+        scale_in_bind: Affine2D,
+    }
+
+    let mut xforms: BTreeMap<&str, BoneXform> = BTreeMap::new();
+    for (id, bind_bone) in bind_pose {
+        let Some(cur_bone) = current_pose.get(id) else {
+            continue;
+        };
+        let Some(inv_bind) = bind_bone.world_affine.invert() else {
+            continue;
+        };
+        let ca = cur_bone.world_affine;
+        let sx = (ca.a * ca.a + ca.b * ca.b).sqrt();
+        let sy = (ca.c * ca.c + ca.d * ca.d).sqrt();
+        let has_scale = (sx - 1.0).abs() > 1e-3 || (sy - 1.0).abs() > 1e-3;
+
+        let dtheta = (cur_bone.world_angle_deg - bind_bone.world_angle_deg).to_radians();
+        let half = dtheta * 0.5;
+        let qr = [libm::cosf(half), libm::sinf(half)];
+        let cos_t = libm::cosf(dtheta);
+        let sin_t = libm::sinf(dtheta);
+
+        let scale_in_bind = if has_scale {
+            bind_bone
+                .world_affine
+                .then_after(Affine2D::scale(sx, sy))
+                .then_after(inv_bind)
+        } else {
+            Affine2D::identity()
+        };
+
+        xforms.insert(
+            id.as_str(),
+            BoneXform {
+                bind_start: [bind_bone.start_x, bind_bone.start_y],
+                cur_start: [cur_bone.start_x, cur_bone.start_y],
+                qr,
+                cos_t,
+                sin_t,
+                has_scale,
+                scale_in_bind,
+            },
+        );
+    }
+
+    let mut deformed = Vec::with_capacity(vertices.len());
+    for (i, &v) in vertices.iter().enumerate() {
+        let Some(infs) = weights.get(i) else {
+            deformed.push(v);
+            continue;
+        };
+        if infs.is_empty() {
+            deformed.push(v);
+            continue;
+        }
+
+        // 1) 若任一影响骨骼带挤压拉伸缩放，先在绑定空间按权重应用局部缩放
+        let any_scale = infs
+            .iter()
+            .any(|(bid, w)| *w > 0.0 && xforms.get(bid.as_str()).is_some_and(|d| d.has_scale));
+        let v_work = if any_scale {
+            let mut sx = 0.0f32;
+            let mut sy = 0.0f32;
+            let mut tw = 0.0f32;
+            for (bid, w) in infs {
+                if *w <= 0.0 {
+                    continue;
+                }
+                if let Some(d) = xforms.get(bid.as_str()) {
+                    let (px, py) = if d.has_scale {
+                        d.scale_in_bind.transform_point(v[0], v[1])
+                    } else {
+                        (v[0], v[1])
+                    };
+                    sx += px * *w;
+                    sy += py * *w;
+                    tw += *w;
+                }
+            }
+            if tw > 1e-6 {
+                [sx / tw, sy / tw]
+            } else {
+                v
+            }
+        } else {
+            v
+        };
+
+        // 2) 选择最大权重骨骼作为局部平移参考系，保证大范围行走（如 +800px）时零平移过冲尖刺
+        let Some((dom_bid, _)) = infs
+            .iter()
+            .filter(|(bid, w)| *w > 0.0 && xforms.contains_key(bid.as_str()))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+        else {
+            deformed.push(v_work);
+            continue;
+        };
+        let dom = &xforms[dom_bid.as_str()];
+        let ref_bind = dom.bind_start;
+        let ref_cur = dom.cur_start;
+        let v_loc = [v_work[0] - ref_bind[0], v_work[1] - ref_bind[1]];
+
+        // 3) 在局部参考系中执行 2D 对偶复数刚体混合（带半球对齐）
+        let mut ref_qr: Option<[f32; 2]> = None;
+        let mut qr_sum = [0.0f32; 2];
+        let mut qd_sum = [0.0f32; 2];
+        let mut total_w = 0.0f32;
+
+        for (bid, w) in infs {
+            if *w <= 0.0 {
+                continue;
+            }
+            let Some(d) = xforms.get(bid.as_str()) else {
+                continue;
+            };
+            let b_loc = [d.bind_start[0] - ref_bind[0], d.bind_start[1] - ref_bind[1]];
+            let c_loc = [d.cur_start[0] - ref_cur[0], d.cur_start[1] - ref_cur[1]];
+            let rbx = d.cos_t * b_loc[0] - d.sin_t * b_loc[1];
+            let rby = d.sin_t * b_loc[0] + d.cos_t * b_loc[1];
+            let tx = c_loc[0] - rbx;
+            let ty = c_loc[1] - rby;
+            let qd = [
+                0.5 * (tx * d.qr[0] - ty * d.qr[1]),
+                0.5 * (tx * d.qr[1] + ty * d.qr[0]),
+            ];
+
+            let sign = match ref_qr {
+                None => {
+                    ref_qr = Some(d.qr);
+                    1.0f32
+                }
+                Some(r0) => {
+                    if r0[0] * d.qr[0] + r0[1] * d.qr[1] < 0.0 {
+                        -1.0f32
+                    } else {
+                        1.0f32
+                    }
+                }
+            };
+            let sw = *w * sign;
+            qr_sum[0] += d.qr[0] * sw;
+            qr_sum[1] += d.qr[1] * sw;
+            qd_sum[0] += qd[0] * sw;
+            qd_sum[1] += qd[1] * sw;
+            total_w += *w;
+        }
+
+        let norm = (qr_sum[0] * qr_sum[0] + qr_sum[1] * qr_sum[1]).sqrt();
+        if total_w <= 1e-6 || norm <= 1e-6 {
+            deformed.push(v_work);
+            continue;
+        }
+        let inv_n = 1.0 / norm;
+        let c = qr_sum[0] * inv_n;
+        let s = qr_sum[1] * inv_n;
+        let dx = qd_sum[0] * inv_n;
+        let dy = qd_sum[1] * inv_n;
+
+        let cos_t = c * c - s * s;
+        let sin_t = 2.0 * c * s;
+        let tx = 2.0 * (dx * c + dy * s);
+        let ty = 2.0 * (dy * c - dx * s);
+
+        let rx = cos_t * v_loc[0] - sin_t * v_loc[1] + tx + ref_cur[0];
+        let ry = sin_t * v_loc[0] + cos_t * v_loc[1] + ty + ref_cur[1];
+        deformed.push([rx, ry]);
+    }
+
+    deformed
+}
+
+/// Catmull-Rom 样条平滑细分（用于 `SkinnedVector` 矢量蒙皮轮廓，使关节弯曲呈顺滑手绘弧线）。
+#[must_use]
+pub fn subdivide_catmull_rom(points: &[[f32; 2]], closed: bool, subdivisions: u8) -> Vec<[f32; 2]> {
+    let n = points.len();
+    if n < 3 || subdivisions == 0 {
+        return points.to_vec();
+    }
+    let steps = (subdivisions as usize).clamp(1, 16);
+    let seg_count = if closed { n } else { n - 1 };
+    let mut out = Vec::with_capacity(seg_count * steps + 1);
+
+    let get_pt = |idx: isize| -> [f32; 2] {
+        if closed {
+            let m = ((idx % n as isize) + n as isize) as usize % n;
+            points[m]
+        } else {
+            let m = idx.clamp(0, (n - 1) as isize) as usize;
+            points[m]
+        }
+    };
+
+    for i in 0..seg_count {
+        let p0 = get_pt(i as isize - 1);
+        let p1 = get_pt(i as isize);
+        let p2 = get_pt(i as isize + 1);
+        let p3 = get_pt(i as isize + 2);
+
+        for s in 0..steps {
+            let t = s as f32 / steps as f32;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let x = 0.5
+                * ((2.0 * p1[0])
+                    + (-p0[0] + p2[0]) * t
+                    + (2.0 * p0[0] - 5.0 * p1[0] + 4.0 * p2[0] - p3[0]) * t2
+                    + (-p0[0] + 3.0 * p1[0] - 3.0 * p2[0] + p3[0]) * t3);
+            let y = 0.5
+                * ((2.0 * p1[1])
+                    + (-p0[1] + p2[1]) * t
+                    + (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * t2
+                    + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * t3);
+            out.push([x, y]);
+        }
+    }
+    if !closed {
+        out.push(points[n - 1]);
+    }
+    out
+}
+
 #[inline]
 fn edge_fn(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
     (c[0] - a[0]) * (b[1] - a[1]) - (c[1] - a[1]) * (b[0] - a[0])
@@ -507,5 +746,94 @@ mod tests {
         let tip_idx = (90 * 128 + 64) * 4;
         assert_eq!(buf_bind[tip_idx + 3], 0, "bind pose should not cover (64, 90)");
         assert!(buf_bent[tip_idx + 3] > 200, "bent pose should deform mesh onto (64, 90)");
+    }
+
+    #[test]
+    fn dqs_preserves_joint_volume_better_than_lbs_at_sharp_bend() {
+        let rig = Rig2D {
+            bones: vec![
+                BoneDef {
+                    id: "upper".into(),
+                    local_x: 0.0,
+                    local_y: 0.0,
+                    length: 50.0,
+                    angle_deg: AnimTrack::constant(0.0),
+                    ..Default::default()
+                },
+                BoneDef {
+                    id: "lower".into(),
+                    parent: Some("upper".into()),
+                    local_x: 50.0,
+                    local_y: 0.0,
+                    length: 50.0,
+                    angle_deg: AnimTrack::constant(120.0),
+                    rest_angle_deg: Some(0.0),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let bind = rig.evaluate_bind_pose();
+        let bent = rig.evaluate(0.0);
+        // Two opposite knee-thickness vertices at x=50, y=-10 and y=+10 (initial thickness = 20px)
+        let verts = vec![[50.0, -10.0], [50.0, 10.0]];
+        let weights = vec![
+            vec![("upper".into(), 0.5), ("lower".into(), 0.5)],
+            vec![("upper".into(), 0.5), ("lower".into(), 0.5)],
+        ];
+        let v_lbs = deform_vertices_lbs(&verts, &weights, &bind, &bent);
+        let v_dqs = deform_vertices_dqs(&verts, &weights, &bind, &bent);
+        let dist = |a: [f32; 2], b: [f32; 2]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+        let thick_lbs = dist(v_lbs[0], v_lbs[1]);
+        let thick_dqs = dist(v_dqs[0], v_dqs[1]);
+        assert!(thick_lbs < 11.0, "LBS pinches at 120deg: {thick_lbs}");
+        assert!((thick_dqs - 20.0).abs() < 0.2, "DQS preserves full 20px thickness: {thick_dqs}");
+    }
+
+    #[test]
+    fn catmull_rom_subdivision_smooths_closed_contour() {
+        let sq = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let smooth = subdivide_catmull_rom(&sq, true, 4);
+        assert_eq!(smooth.len(), 16);
+        assert!((smooth[0][0] - 0.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn dqs_has_zero_spike_after_large_world_translation() {
+        let rig = Rig2D {
+            bones: vec![
+                BoneDef {
+                    id: "upper".into(),
+                    local_x: 100.0,
+                    local_y: 200.0,
+                    length: 50.0,
+                    angle_deg: AnimTrack::constant(90.0),
+                    offset_x: Some(AnimTrack::constant(700.0)), // walked +700px right!
+                    ..Default::default()
+                },
+                BoneDef {
+                    id: "lower".into(),
+                    parent: Some("upper".into()),
+                    local_x: 50.0,
+                    local_y: 0.0,
+                    length: 50.0,
+                    angle_deg: AnimTrack::constant(110.0),
+                    rest_angle_deg: Some(0.0),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let bind = rig.evaluate_bind_pose();
+        let posed = rig.evaluate(0.0);
+        // Knee center at bind pose is (100, 250); after +700px walk it MUST stay at (800, 250)!
+        let verts = vec![[100.0, 250.0]];
+        let weights = vec![vec![("upper".into(), 0.5), ("lower".into(), 0.5)]];
+        let v_dqs = deform_vertices_dqs(&verts, &weights, &bind, &posed);
+        assert!(
+            (v_dqs[0][0] - 800.0).abs() < 0.5 && (v_dqs[0][1] - 250.0).abs() < 0.5,
+            "knee center spiked after +700px walk: {:?}",
+            v_dqs[0]
+        );
     }
 }

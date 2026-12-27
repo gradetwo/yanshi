@@ -1512,6 +1512,8 @@ fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bo
                 TrackKind::RainGlass { .. } => "rain_glass",
                 TrackKind::WaterReflection { .. } => "water_reflection",
                 TrackKind::Subtitle { .. } => "subtitle",
+                TrackKind::SymbolDef { .. } => "symbol_def",
+                TrackKind::SymbolInstance { .. } => "symbol_instance",
             };
             json!({
                 "id": t.id,

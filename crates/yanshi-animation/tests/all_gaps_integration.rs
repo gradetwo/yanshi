@@ -254,6 +254,8 @@ fn test_all_new_tracks_and_vfx_render_distinct_frames() {
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
         foot_locks: Vec::new(),
+        pose_library: std::collections::BTreeMap::new(),
+        pose_layers: Vec::new(),
         attachments: vec![BoneAttachment {
             bone_id: "root".to_owned(),
             z_order: 1,

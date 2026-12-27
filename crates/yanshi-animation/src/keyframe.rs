@@ -266,6 +266,115 @@ impl<T: Interpolate> AnimTrack<T> {
         }
         last.value.clone()
     }
+
+    /// 复制 `[src_start, src_end]` 区间内的所有关键帧并粘贴到 `dst_start`（实现关键帧一键复用）。
+    pub fn copy_range_to(&mut self, src_start: f32, src_end: f32, dst_start: f32) {
+        let (lo, hi) = if src_start <= src_end {
+            (src_start, src_end)
+        } else {
+            (src_end, src_start)
+        };
+        let copied: Vec<Keyframe<T>> = self
+            .keyframes
+            .iter()
+            .filter(|k| k.frame >= lo - 1e-4 && k.frame <= hi + 1e-4)
+            .map(|k| Keyframe {
+                frame: dst_start + (k.frame - lo),
+                value: k.value.clone(),
+                easing: k.easing,
+            })
+            .collect();
+        for k in copied {
+            self.set_keyframe(k.frame, k.value, k.easing);
+        }
+    }
+
+    /// 将 `[src_start, src_end]` 区间内的关键帧时间倒序镜像复制到 `dst_start`（适合对称回弹与动作还原）。
+    pub fn mirror_range(&mut self, src_start: f32, src_end: f32, dst_start: f32) {
+        let (lo, hi) = if src_start <= src_end {
+            (src_start, src_end)
+        } else {
+            (src_end, src_start)
+        };
+        let span = hi - lo;
+        let mirrored: Vec<Keyframe<T>> = self
+            .keyframes
+            .iter()
+            .filter(|k| k.frame >= lo - 1e-4 && k.frame <= hi + 1e-4)
+            .map(|k| Keyframe {
+                frame: dst_start + (span - (k.frame - lo)),
+                value: k.value.clone(),
+                easing: k.easing,
+            })
+            .collect();
+        for k in mirrored {
+            self.set_keyframe(k.frame, k.value, k.easing);
+        }
+    }
+
+    /// 将 `[src_start, src_end]` 区间内的动作循环复用 `repeats` 次（`ping_pong = true` 时自动往返镜像）。
+    pub fn repeat_cycle(&mut self, src_start: f32, src_end: f32, repeats: usize, ping_pong: bool) {
+        let (lo, hi) = if src_start <= src_end {
+            (src_start, src_end)
+        } else {
+            (src_end, src_start)
+        };
+        let span = hi - lo;
+        if span <= 1e-4 || repeats == 0 {
+            return;
+        }
+        let base: Vec<Keyframe<T>> = self
+            .keyframes
+            .iter()
+            .filter(|k| k.frame >= lo - 1e-4 && k.frame <= hi + 1e-4)
+            .cloned()
+            .collect();
+        if base.is_empty() {
+            return;
+        }
+        for r in 1..=repeats {
+            let dst = lo + span * r as f32;
+            let reverse = ping_pong && (r % 2 == 1);
+            for k in &base {
+                let rel = if reverse {
+                    span - (k.frame - lo)
+                } else {
+                    k.frame - lo
+                };
+                self.set_keyframe(dst + rel, k.value.clone(), k.easing);
+            }
+        }
+    }
+
+    /// 将 `[src_start, src_end]` 区间内的关键帧等比变速缩放为 `new_duration` 帧（后续关键帧自动顺延）。
+    pub fn remap_time_range(&mut self, src_start: f32, src_end: f32, new_duration: f32) {
+        let (lo, hi) = if src_start <= src_end {
+            (src_start, src_end)
+        } else {
+            (src_end, src_start)
+        };
+        let old_span = hi - lo;
+        if old_span <= 1e-4 || new_duration <= 1e-4 {
+            return;
+        }
+        let scale = new_duration / old_span;
+        let delta_after = new_duration - old_span;
+        for k in &mut self.keyframes {
+            if k.frame > hi + 1e-4 {
+                k.frame += delta_after;
+            } else if k.frame >= lo - 1e-4 {
+                k.frame = lo + (k.frame - lo) * scale;
+            }
+        }
+        self.keyframes.sort_by(|a, b| a.frame.total_cmp(&b.frame));
+    }
+
+    /// 整体偏移轨道所有关键帧的时间（用于动作错拍 Stagger / 延迟跟随）。
+    pub fn shift_frames(&mut self, delta_frames: f32) {
+        for k in &mut self.keyframes {
+            k.frame += delta_frames;
+        }
+    }
 }
 
 /// 2D 变换参数（位置、缩放、旋转、轴心与不透明度）。

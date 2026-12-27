@@ -34,10 +34,10 @@ pub use compositor::{audit_project_diagnostics, AnimationEngine, ProjectDiagnost
 pub use export::{build_jianying_draft_json, build_otio_timeline_json, export_animation, ExportError, ExportFormat, ExportOptions, ExportReport};
 pub use keyframe::{oklch_lerp_rgba, Affine2D, AnimTrack, Easing, Interpolate, Keyframe, Transform2D};
 pub use mesh_skinning::{
-    build_auto_grid_mesh, compute_auto_bone_weights, deform_vertices_lbs, rasterize_textured_mesh, SkinnedMeshData,
+    build_auto_grid_mesh, compute_auto_bone_weights, deform_vertices_dqs, deform_vertices_lbs, rasterize_textured_mesh, subdivide_catmull_rom, SkinnedMeshData,
 };
 pub use rig::{
-    BoneAttachment, BoneAttachmentShape, BoneDef, FabrikIkConstraint, FootLockConstraint, FootPlantSpan, Rig2D, SolvedBone, SpringBoneConfig, TwoBoneIkConstraint,
+    BoneAttachment, BoneAttachmentShape, BoneDef, BonePose, FabrikIkConstraint, FootLockConstraint, FootPlantSpan, PoseCue, PoseLayer, PoseSnapshot, Rig2D, SolvedBone, SpringBoneConfig, TwoBoneIkConstraint,
 };
 pub use skelform::{convert_skelform_armature, import_skelform_armature_json, SkelFormArmature};
 pub use media::{extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles, parse_ass, parse_srt, LoadedRgba, SubtitleCue};
@@ -1138,5 +1138,136 @@ mod integration_tests {
         let pf0 = p_eng.render_frame(0);
         let pf80 = p_eng.render_frame(80);
         assert_ne!(pf0, pf80, "painterly trim paths must paint strokes over time");
+    }
+
+    #[test]
+    fn keyframe_reuse_combinators_copy_repeat_mirror_and_remap() {
+        let mut tr = AnimTrack::from_keyframes(
+            0.0f32,
+            vec![
+                Keyframe { frame: 0.0, value: 0.0, easing: Easing::Linear },
+                Keyframe { frame: 6.0, value: 100.0, easing: Easing::Linear },
+            ],
+        );
+        tr.repeat_cycle(0.0, 6.0, 2, true);
+        // Ping-pong: 0->0, 6->100, 12->0, 18->100
+        assert!((tr.sample(0.0) - 0.0).abs() < 0.1);
+        assert!((tr.sample(6.0) - 100.0).abs() < 0.1);
+        assert!((tr.sample(12.0) - 0.0).abs() < 0.1);
+        assert!((tr.sample(18.0) - 100.0).abs() < 0.1);
+
+        tr.copy_range_to(0.0, 6.0, 30.0);
+        assert!((tr.sample(36.0) - 100.0).abs() < 0.1);
+
+        tr.remap_time_range(30.0, 36.0, 12.0);
+        assert!((tr.sample(36.0) - 50.0).abs() < 0.5);
+        assert!((tr.sample(42.0) - 100.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn symbol_def_and_multi_instance_reuse_renders_independent_transforms_and_frame_override() {
+        let dot_track = Track {
+            id: "dot".into(),
+            name: "dot".into(),
+            z_index: 1,
+            transform: AnimTrack::from_keyframes(
+                Transform2D::default(),
+                vec![
+                    Keyframe {
+                        frame: 0.0,
+                        value: Transform2D { tx: 10.0, ty: 20.0, ..Default::default() },
+                        easing: Easing::Linear,
+                    },
+                    Keyframe {
+                        frame: 10.0,
+                        value: Transform2D { tx: 50.0, ty: 20.0, ..Default::default() },
+                        easing: Easing::Linear,
+                    },
+                ],
+            ),
+            content: TrackKind::StaticShapes {
+                canvas_w: 64,
+                canvas_h: 64,
+                shapes: vec![VectorShape::Circle {
+                    cx: 0.0,
+                    cy: 0.0,
+                    radius: 8.0,
+                    fill: [240, 60, 40, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                }],
+            },
+            ..Default::default()
+        };
+
+        let proj = AnimationProject {
+            title: "symbol_reuse_test".into(),
+            width: 160,
+            height: 96,
+            fps: 24,
+            total_frames: 24,
+            background_rgba: [255, 255, 255, 255],
+            paper_lock: PaperLockMode::None,
+            paper_grain_strength: 0.0,
+            camera: Camera2D::centered(160, 96),
+            tracks: vec![
+                Track {
+                    id: "sym_dot".into(),
+                    name: "sym_dot".into(),
+                    z_index: 0,
+                    content: TrackKind::SymbolDef {
+                        canvas_w: 64,
+                        canvas_h: 64,
+                        duration_frames: 10,
+                        tracks: vec![dot_track],
+                    },
+                    ..Default::default()
+                },
+                // Instance A: normal loop at top-left
+                Track {
+                    id: "inst_a".into(),
+                    name: "inst_a".into(),
+                    z_index: 1,
+                    transform: AnimTrack::constant(Transform2D { tx: 0.0, ty: 0.0, ..Default::default() }),
+                    content: TrackKind::SymbolInstance {
+                        symbol_id: "sym_dot".into(),
+                        time_offset: 0.0,
+                        speed_scale: 1.0,
+                        loop_mode: LoopMode::Loop,
+                        frame_override: None,
+                    },
+                    ..Default::default()
+                },
+                // Instance B: frozen on internal frame 10 (dot at x=50) placed at x=+80
+                Track {
+                    id: "inst_b".into(),
+                    name: "inst_b".into(),
+                    z_index: 2,
+                    transform: AnimTrack::constant(Transform2D { tx: 80.0, ty: 10.0, ..Default::default() }),
+                    content: TrackKind::SymbolInstance {
+                        symbol_id: "sym_dot".into(),
+                        time_offset: 0.0,
+                        speed_scale: 1.0,
+                        loop_mode: LoopMode::HoldLast,
+                        frame_override: Some(AnimTrack::constant(10.0)),
+                    },
+                    ..Default::default()
+                },
+            ],
+            markers: Vec::new(),
+            post_process: PostProcess::default(),
+            post_process_keyframes: Vec::new(),
+            transitions: Vec::new(),
+            variables: std::collections::HashMap::new(),
+        };
+
+        let mut engine = AnimationEngine::new(proj);
+        let f0 = engine.render_frame(0);
+        // Instance A at frame 0 -> red dot around (10, 20)
+        let pa = ((20 * 160 + 10) * 4) as usize;
+        assert!(f0[pa] > 200 && f0[pa + 1] < 100, "inst_a pixel={:?}", &f0[pa..pa+4]);
+        // Instance B frozen at internal frame 10 -> red dot around (80+50=130, 10+20=30)
+        let pb = ((30 * 160 + 130) * 4) as usize;
+        assert!(f0[pb] > 200 && f0[pb + 1] < 100, "inst_b pixel={:?}", &f0[pb..pb+4]);
     }
 }

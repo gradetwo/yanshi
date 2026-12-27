@@ -830,6 +830,8 @@ fn build_demo2(asset_dir: &Path) -> AnimationProject {
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
         foot_locks: Vec::new(),
+        pose_library: std::collections::BTreeMap::new(),
+        pose_layers: Vec::new(),
         attachments: vec![
             BoneAttachment {
                 bone_id: "torso".to_owned(),

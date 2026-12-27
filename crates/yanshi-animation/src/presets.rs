@@ -425,6 +425,8 @@ pub fn tadpoles_looking_for_mama(
         }],
         fabrik_constraints: Vec::new(),
         foot_locks: Vec::new(),
+        pose_library: std::collections::BTreeMap::new(),
+        pose_layers: Vec::new(),
         attachments: vec![
             BoneAttachment {
                 bone_id: "upper_leg".into(),
@@ -964,6 +966,8 @@ fn build_ink_tadpole_rig(
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
         foot_locks: Vec::new(),
+        pose_library: std::collections::BTreeMap::new(),
+        pose_layers: Vec::new(),
         attachments: vec![
             // 淡淡水墨晕边（柔和墨韵）
             BoneAttachment {
@@ -1621,6 +1625,8 @@ pub fn cartoon_rig_bounce(
         }],
         fabrik_constraints: Vec::new(),
         foot_locks: Vec::new(),
+        pose_library: std::collections::BTreeMap::new(),
+        pose_layers: Vec::new(),
         attachments: vec![
             BoneAttachment {
                 bone_id: "torso".into(),

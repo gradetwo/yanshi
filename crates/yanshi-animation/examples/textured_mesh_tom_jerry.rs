@@ -260,6 +260,8 @@ fn build_cat_rig(cat_png: &str, total_frames: u32) -> Rig2D {
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
         foot_locks: Vec::new(),
+        pose_library: std::collections::BTreeMap::new(),
+        pose_layers: Vec::new(),
         attachments: vec![BoneAttachment {
             bone_id: "spine".into(),
             z_order: 0,
@@ -279,6 +281,7 @@ fn build_cat_rig(cat_png: &str, total_frames: u32) -> Rig2D {
                 weight_falloff: 2.8,
                 max_influences: 4,
                 custom_mesh: None,
+                preserve_volume: true,
             },
         }],
     }
@@ -409,6 +412,8 @@ fn build_mouse_rig(mouse_png: &str, total_frames: u32) -> Rig2D {
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
         foot_locks: Vec::new(),
+        pose_library: std::collections::BTreeMap::new(),
+        pose_layers: Vec::new(),
         attachments: vec![BoneAttachment {
             bone_id: "body".into(),
             z_order: 0,
@@ -428,6 +433,7 @@ fn build_mouse_rig(mouse_png: &str, total_frames: u32) -> Rig2D {
                 weight_falloff: 2.6,
                 max_influences: 4,
                 custom_mesh: None,
+                preserve_volume: true,
             },
         }],
     }

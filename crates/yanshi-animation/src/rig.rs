@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::keyframe::{Affine2D, AnimTrack};
+use crate::keyframe::{Affine2D, AnimTrack, Easing};
 use crate::mesh_skinning::SkinnedMeshData;
 
 /// 骨骼弹簧链次级物理配置（Follow-Through / Overlap，适合广袖、披风、头发、猫尾与飘带）。
@@ -86,9 +86,33 @@ pub struct BoneDef {
     /// 可选骨骼 Y 方向挤压拉伸缩放轨道（默认 1.0）。
     #[serde(default)]
     pub scale_y: Option<AnimTrack<f32>>,
+    /// 可选关节局部最小旋转角限制（度，相对父骨骼；防止膝盖/手肘反弯或过伸）。
+    #[serde(default)]
+    pub min_angle_deg: Option<f32>,
+    /// 可选关节局部最大旋转角限制（度，相对父骨骼）。
+    #[serde(default)]
+    pub max_angle_deg: Option<f32>,
     /// 可选弹簧链次级物理（启用后自动随父骨骼运动与微风产生滞后与回弹）。
     #[serde(default)]
     pub spring: Option<SpringBoneConfig>,
+}
+
+impl BoneDef {
+    /// 将局部旋转角钳制在解剖学关节角度限位 `[min_angle_deg, max_angle_deg]` 内（自动处理 360° 环绕）。
+    #[must_use]
+    pub fn clamp_local_angle(&self, angle_deg: f32) -> f32 {
+        match (self.min_angle_deg, self.max_angle_deg) {
+            (Some(lo), Some(hi)) => {
+                let (min_a, max_a) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+                let mid = 0.5 * (min_a + max_a);
+                let norm = mid + shortest_angle_delta_deg(mid, angle_deg);
+                norm.clamp(min_a, max_a)
+            }
+            (Some(lo), None) => angle_deg.max(lo),
+            (None, Some(hi)) => angle_deg.min(hi),
+            (None, None) => angle_deg,
+        }
+    }
 }
 
 impl Default for BoneDef {
@@ -105,6 +129,8 @@ impl Default for BoneDef {
             offset_y: None,
             scale_x: None,
             scale_y: None,
+            min_angle_deg: None,
+            max_angle_deg: None,
             spring: None,
         }
     }
@@ -288,6 +314,72 @@ pub enum BoneAttachmentShape {
         /// 可选显式三角网格与权重（用于 SkelForm `.skf` 等专业工具导入）。
         #[serde(default)]
         custom_mesh: Option<SkinnedMeshData>,
+        /// 是否启用 2D 双四元数体积保持蒙皮（默认 `true`，彻底消除屈膝/屈肘时的关节塌陷变细）。
+        #[serde(default = "default_true")]
+        preserve_volume: bool,
+    },
+    /// 矢量路径骨骼蒙皮（借鉴 Moho / Toon Boom Harmony）：
+    /// 将闭合或开放的矢量轮廓控制点绑定到骨骼链，经体积保持蒙皮与 Catmull-Rom 平滑细分后光栅化，
+    /// 在 2x 挤压拉伸或 130° 屈膝时始终保持锐利矢量描边与无缝弯曲。
+    SkinnedVector {
+        /// 绑定姿态下的矢量轮廓控制点 `[x, y]`（骨架空间）。
+        points: Vec<[f32; 2]>,
+        /// 是否闭合路径（默认 `true`）。
+        #[serde(default = "default_true")]
+        closed: bool,
+        /// 参与蒙皮的骨骼 ID 列表（为空时自动绑定全部骨骼）。
+        #[serde(default)]
+        bone_ids: Vec<String>,
+        #[serde(default = "default_weight_falloff")]
+        weight_falloff: f32,
+        #[serde(default = "default_max_influences")]
+        max_influences: u8,
+        /// Catmull-Rom 曲线细分步数（0 = 折线，默认 4）。
+        #[serde(default = "default_vector_subdivisions")]
+        subdivisions: u8,
+        #[serde(default = "default_true")]
+        preserve_volume: bool,
+        #[serde(default)]
+        fill: Option<[u8; 4]>,
+        #[serde(default)]
+        stroke: Option<[u8; 4]>,
+        #[serde(default = "default_stroke_width")]
+        stroke_width: f32,
+    },
+    /// 关节自动补丁（借鉴 Toon Boom Harmony Auto-Patch）：
+    /// 在骨骼关节起点叠加无缝填充圆/胶囊补丁，遮盖分层切图肢体旋转时暴露的接缝或黑边。
+    JointPatch {
+        /// 相对骨骼起点的局部偏移。
+        #[serde(default)]
+        offset_x: f32,
+        #[serde(default)]
+        offset_y: f32,
+        /// 补丁半径（像素）。
+        radius: f32,
+        /// 补丁填充色（通常采样自衣袖/裤管/肤色主色）。
+        color: [u8; 4],
+        /// 可选外缘羽化宽度（像素，默认 1.5）。
+        #[serde(default = "default_patch_feather")]
+        feather: f32,
+    },
+    /// 速度门控 2D 赛璐璐运动残影弧（Smear Arc）：
+    /// 当挂载骨骼末端在相邻帧的瞬时位移速度超过 `min_speed_px` 时，自动绘制锥形半透明动态残影扇带，
+    /// 还原经典汤姆与杰瑞 / 手绘 2D 动画的高速出拳、甩尾与奔跑张力。
+    SmearArc {
+        /// 回溯残影帧数（默认 2.5 帧）。
+        #[serde(default = "default_smear_trail_frames")]
+        trail_frames: f32,
+        /// 触发残影的最低每帧像素位移阈值（默认 12.0 px/frame）。
+        #[serde(default = "default_smear_min_speed")]
+        min_speed_px: f32,
+        /// 残影采样点沿骨骼长度的比例（0.0 = 起点，1.0 = 末端，默认 1.0）。
+        #[serde(default = "default_one_f32")]
+        bone_t: f32,
+        /// 残影最宽处半径（像素，默认 14.0）。
+        #[serde(default = "default_smear_width")]
+        width: f32,
+        /// 残影颜色 RGBA。
+        color: [u8; 4],
     },
     /// 骨骼级表情/手势/部件槽位切换（按帧瞬切 PNG，如眨眼、张嘴、换手型）。
     SlotSprite {
@@ -330,6 +422,27 @@ fn default_weight_falloff() -> f32 {
 fn default_max_influences() -> u8 {
     4
 }
+fn default_true() -> bool {
+    true
+}
+fn default_vector_subdivisions() -> u8 {
+    4
+}
+fn default_stroke_width() -> f32 {
+    2.0
+}
+fn default_patch_feather() -> f32 {
+    1.5
+}
+fn default_smear_trail_frames() -> f32 {
+    2.5
+}
+fn default_smear_min_speed() -> f32 {
+    12.0
+}
+fn default_smear_width() -> f32 {
+    14.0
+}
 
 /// 骨骼挂载件（支持静态 `z_order` 与动态关键帧 `z_order_track` 遮挡顺序切换）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -352,6 +465,60 @@ impl BoneAttachment {
     }
 }
 
+
+/// 单根骨骼在命名姿态快照中的覆盖/叠加参数（仅填写该姿态关心的属性，其余保持解耦不变）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BonePose {
+    #[serde(default)]
+    pub angle_deg: Option<f32>,
+    #[serde(default)]
+    pub offset_x: Option<f32>,
+    #[serde(default)]
+    pub offset_y: Option<f32>,
+    #[serde(default)]
+    pub scale_x: Option<f32>,
+    #[serde(default)]
+    pub scale_y: Option<f32>,
+}
+
+/// 可复用命名姿态快照（借鉴 Moho Actions / Toon Boom Master Controllers）：
+/// 支持局部骨骼子集（如仅下肢跑步姿态、仅上肢挥爪姿态、仅表情切槽），实现身体部位彻底解耦。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PoseSnapshot {
+    #[serde(default)]
+    pub bones: BTreeMap<String, BonePose>,
+    /// 可选联动表情/手型槽位切换（`bone_id -> slot_name`）。
+    #[serde(default)]
+    pub slots: BTreeMap<String, String>,
+}
+
+/// 单个姿态关键帧事件：在 `frame` 帧引用 `Rig2D::pose_library` 中的命名姿态。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PoseCue {
+    pub frame: f32,
+    pub pose_name: String,
+    #[serde(default)]
+    pub easing: Easing,
+}
+
+/// 解耦姿态动画层（如 Layer 0 = 循环下肢步态、Layer 1 = 上肢挥手演技、Layer 2 = 挤压拉伸与表情）：
+/// 每层拥有独立循环周期、混合权重与叠加模式，修改某一部位动作完全不干扰其他部位。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PoseLayer {
+    pub name: String,
+    /// 非空时自动按 `frame.rem_euclid(period)` 无缝循环该部位动作。
+    #[serde(default)]
+    pub loop_period: Option<f32>,
+    /// 层混合权重（`0.0..=1.0`，默认 1.0）。
+    #[serde(default = "default_one_f32")]
+    pub weight: f32,
+    /// `false` = 覆盖混合（默认）；`true` = 叠加模式（Additive，将角度/偏移累加到低层结果上）。
+    #[serde(default)]
+    pub additive: bool,
+    #[serde(default)]
+    pub cues: Vec<PoseCue>,
+}
+
 /// 完整 2D 角色骨架定义。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rig2D {
@@ -364,6 +531,12 @@ pub struct Rig2D {
     pub foot_locks: Vec<FootLockConstraint>,
     #[serde(default)]
     pub attachments: Vec<BoneAttachment>,
+    /// 可复用命名姿态库（供多个 `PoseLayer` 在不同帧反复引用与插值混合）。
+    #[serde(default)]
+    pub pose_library: BTreeMap<String, PoseSnapshot>,
+    /// 解耦分层姿态轨道（如独立循环的下肢层 + 独立演技的上肢层 + 表情层）。
+    #[serde(default)]
+    pub pose_layers: Vec<PoseLayer>,
 }
 
 /// 解算后的单根骨骼世界位姿。
@@ -386,7 +559,7 @@ impl Rig2D {
             .iter()
             .map(|b| (b.id.clone(), b.rest_angle_deg.unwrap_or(b.angle_deg.default_value)))
             .collect();
-        self.solve_fk(&rest_angles, None)
+        self.solve_fk(&rest_angles, None, None)
     }
 
     /// 在指定帧 `frame` 执行 FK + 2-Bone IK + FABRIK IK + 弹簧链次级物理解算（默认 24fps）。
@@ -458,25 +631,228 @@ impl Rig2D {
         self.evaluate_fk_ik(frame, Some(&spring_offsets))
     }
 
+    /// 查询当前帧由 `pose_layers` 驱动的骨骼槽位覆盖名（供 `SlotSprite` 联动表情/手型）。
+    #[must_use]
+    pub fn active_pose_slot(&self, bone_id: &str, frame: f32) -> Option<&str> {
+        let mut out: Option<&str> = None;
+        for layer in &self.pose_layers {
+            if layer.weight <= 1e-4 || layer.cues.is_empty() {
+                continue;
+            }
+            let lf = match layer.loop_period {
+                Some(p) if p > 1e-4 => frame.rem_euclid(p),
+                _ => frame,
+            };
+            let active_cue = layer
+                .cues
+                .iter()
+                .filter(|c| c.frame <= lf + 1e-4)
+                .max_by(|a, b| a.frame.total_cmp(&b.frame))
+                .or_else(|| layer.cues.first());
+            if let Some(cue) = active_cue {
+                if let Some(snap) = self.pose_library.get(&cue.pose_name) {
+                    if let Some(slot_name) = snap.slots.get(bone_id) {
+                        out = Some(slot_name.as_str());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn sample_pose_layer_overrides(
+        &self,
+        frame: f32,
+    ) -> (
+        BTreeMap<String, f32>,
+        BTreeMap<String, (f32, f32, f32, f32)>,
+    ) {
+        let mut angles: BTreeMap<String, f32> = BTreeMap::new();
+        let mut xforms: BTreeMap<String, (f32, f32, f32, f32)> = BTreeMap::new();
+        for b in &self.bones {
+            angles.insert(b.id.clone(), b.angle_deg.sample(frame));
+            xforms.insert(
+                b.id.clone(),
+                (
+                    b.offset_x.as_ref().map(|t| t.sample(frame)).unwrap_or(0.0),
+                    b.offset_y.as_ref().map(|t| t.sample(frame)).unwrap_or(0.0),
+                    b.scale_x.as_ref().map(|t| t.sample(frame)).unwrap_or(1.0),
+                    b.scale_y.as_ref().map(|t| t.sample(frame)).unwrap_or(1.0),
+                ),
+            );
+        }
+
+        for layer in &self.pose_layers {
+            let w = layer.weight.clamp(0.0, 1.0);
+            if w <= 1e-4 || layer.cues.is_empty() {
+                continue;
+            }
+            let mut cues: Vec<&PoseCue> = layer.cues.iter().collect();
+            cues.sort_by(|a, b| a.frame.total_cmp(&b.frame));
+            let lf = match layer.loop_period {
+                Some(p) if p > 1e-4 => frame.rem_euclid(p),
+                _ => frame,
+            };
+
+            let (snap_a, snap_b, eased_t) = if cues.len() == 1 || lf <= cues[0].frame {
+                (self.pose_library.get(&cues[0].pose_name), None, 0.0f32)
+            } else if lf >= cues[cues.len() - 1].frame {
+                if let Some(period) = layer.loop_period.filter(|p| *p > 1e-4) {
+                    // 循环首尾平滑衔接：从最后一个 cue 过渡回首个 cue
+                    let last = cues[cues.len() - 1];
+                    let first = cues[0];
+                    let span = (period - last.frame + first.frame).max(1e-4);
+                    let raw_t = ((lf - last.frame) / span).clamp(0.0, 1.0);
+                    (
+                        self.pose_library.get(&last.pose_name),
+                        self.pose_library.get(&first.pose_name),
+                        last.easing.eval(raw_t),
+                    )
+                } else {
+                    (
+                        self.pose_library.get(&cues[cues.len() - 1].pose_name),
+                        None,
+                        0.0f32,
+                    )
+                }
+            } else {
+                let mut found = (
+                    self.pose_library.get(&cues[0].pose_name),
+                    None,
+                    0.0f32,
+                );
+                for pair in cues.windows(2) {
+                    let a = pair[0];
+                    let b = pair[1];
+                    if lf >= a.frame && lf <= b.frame {
+                        let span = (b.frame - a.frame).max(1e-5);
+                        let raw_t = ((lf - a.frame) / span).clamp(0.0, 1.0);
+                        found = (
+                            self.pose_library.get(&a.pose_name),
+                            self.pose_library.get(&b.pose_name),
+                            a.easing.eval(raw_t),
+                        );
+                        break;
+                    }
+                }
+                found
+            };
+
+            // 收集涉及到的骨骼 ID 集合（解耦：仅更新姿态中声明的骨骼）
+            let mut bone_keys: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+            if let Some(sa) = snap_a {
+                for k in sa.bones.keys() {
+                    bone_keys.insert(k.as_str());
+                }
+            }
+            if let Some(sb) = snap_b {
+                for k in sb.bones.keys() {
+                    bone_keys.insert(k.as_str());
+                }
+            }
+
+            for bid in bone_keys {
+                let pa = snap_a.and_then(|s| s.bones.get(bid));
+                let pb = snap_b.and_then(|s| s.bones.get(bid));
+                let base_ang = angles.get(bid).copied().unwrap_or(0.0);
+                let (bx, by, bsx, bsy) = xforms.get(bid).copied().unwrap_or((0.0, 0.0, 1.0, 1.0));
+
+                let lerp_opt = |va: Option<f32>, vb: Option<f32>, fallback: f32, is_angle: bool| -> Option<f32> {
+                    match (va, vb) {
+                        (Some(a), Some(b)) => {
+                            if is_angle {
+                                Some(a + shortest_angle_delta_deg(a, b) * eased_t)
+                            } else {
+                                Some(a + (b - a) * eased_t)
+                            }
+                        }
+                        (Some(a), None) => {
+                            if snap_b.is_some() {
+                                if is_angle {
+                                    Some(a + shortest_angle_delta_deg(a, fallback) * eased_t)
+                                } else {
+                                    Some(a + (fallback - a) * eased_t)
+                                }
+                            } else {
+                                Some(a)
+                            }
+                        }
+                        (None, Some(b)) => {
+                            if is_angle {
+                                Some(fallback + shortest_angle_delta_deg(fallback, b) * eased_t)
+                            } else {
+                                Some(fallback + (b - fallback) * eased_t)
+                            }
+                        }
+                        (None, None) => None,
+                    }
+                };
+
+                if let Some(val) = lerp_opt(pa.and_then(|p| p.angle_deg), pb.and_then(|p| p.angle_deg), base_ang, true) {
+                    let next = if layer.additive {
+                        base_ang + val * w
+                    } else {
+                        base_ang + shortest_angle_delta_deg(base_ang, val) * w
+                    };
+                    angles.insert(bid.to_owned(), next);
+                }
+
+                let mut nx = bx;
+                let mut ny = by;
+                let mut nsx = bsx;
+                let mut nsy = bsy;
+                if let Some(val) = lerp_opt(pa.and_then(|p| p.offset_x), pb.and_then(|p| p.offset_x), bx, false) {
+                    nx = if layer.additive { bx + val * w } else { bx + (val - bx) * w };
+                }
+                if let Some(val) = lerp_opt(pa.and_then(|p| p.offset_y), pb.and_then(|p| p.offset_y), by, false) {
+                    ny = if layer.additive { by + val * w } else { by + (val - by) * w };
+                }
+                if let Some(val) = lerp_opt(pa.and_then(|p| p.scale_x), pb.and_then(|p| p.scale_x), bsx, false) {
+                    nsx = if layer.additive { bsx * (1.0 + (val - 1.0) * w) } else { bsx + (val - bsx) * w };
+                }
+                if let Some(val) = lerp_opt(pa.and_then(|p| p.scale_y), pb.and_then(|p| p.scale_y), bsy, false) {
+                    nsy = if layer.additive { bsy * (1.0 + (val - 1.0) * w) } else { bsy + (val - bsy) * w };
+                }
+                xforms.insert(bid.to_owned(), (nx, ny, nsx, nsy));
+            }
+        }
+
+        (angles, xforms)
+    }
+
     fn evaluate_fk_ik(
         &self,
         frame: f32,
         spring_offsets: Option<&BTreeMap<String, f32>>,
     ) -> BTreeMap<String, SolvedBone> {
+        let (pose_angles, pose_xforms) = if self.pose_layers.is_empty() {
+            (BTreeMap::new(), BTreeMap::new())
+        } else {
+            self.sample_pose_layer_overrides(frame)
+        };
+        let xform_ref = if pose_xforms.is_empty() {
+            None
+        } else {
+            Some(&pose_xforms)
+        };
+
         let mut local_angles: BTreeMap<String, f32> = self
             .bones
             .iter()
             .map(|b| {
-                let base = b.angle_deg.sample(frame);
+                let base = pose_angles
+                    .get(&b.id)
+                    .copied()
+                    .unwrap_or_else(|| b.angle_deg.sample(frame));
                 let extra = spring_offsets
                     .and_then(|m| m.get(&b.id).copied())
                     .unwrap_or(0.0);
-                (b.id.clone(), base + extra)
+                (b.id.clone(), b.clamp_local_angle(base + extra))
             })
             .collect();
 
         // 第一遍：FK 计算初始世界位姿
-        let mut solved = self.solve_fk(&local_angles, Some(frame));
+        let mut solved = self.solve_fk(&local_angles, Some(frame), xform_ref);
 
         // 第二遍：应用 2-Bone Analytical IK 约束并重算 FK
         if !self.ik_constraints.is_empty() {
@@ -509,12 +885,11 @@ impl Rig2D {
                     ty,
                     ik.bend_dir,
                 );
-                local_angles.insert(
-                    ik.upper_bone_id.clone(),
-                    upper_world_deg - parent_world_angle,
-                );
-                local_angles.insert(ik.lower_bone_id.clone(), lower_rel_deg);
-                solved = self.solve_fk(&local_angles, Some(frame));
+                let clamped_upper = upper_def.clamp_local_angle(upper_world_deg - parent_world_angle);
+                let clamped_lower = lower_def.clamp_local_angle(lower_rel_deg);
+                local_angles.insert(ik.upper_bone_id.clone(), clamped_upper);
+                local_angles.insert(ik.lower_bone_id.clone(), clamped_lower);
+                solved = self.solve_fk(&local_angles, Some(frame), xform_ref);
             }
         }
 
@@ -567,10 +942,17 @@ impl Rig2D {
                     let solved_world = libm::atan2f(dy, dx).to_degrees();
                     let orig_world = solved.get(bid).map(|p| p.world_angle_deg).unwrap_or(solved_world);
                     let blended_world = orig_world + shortest_angle_delta_deg(orig_world, solved_world) * w;
-                    local_angles.insert(bid.clone(), blended_world - prev_world_deg);
-                    prev_world_deg = blended_world;
+                    let raw_local = blended_world - prev_world_deg;
+                    let clamped_local = self
+                        .bones
+                        .iter()
+                        .find(|b| b.id == *bid)
+                        .map(|b| b.clamp_local_angle(raw_local))
+                        .unwrap_or(raw_local);
+                    local_angles.insert(bid.clone(), clamped_local);
+                    prev_world_deg += clamped_local;
                 }
-                solved = self.solve_fk(&local_angles, Some(frame));
+                solved = self.solve_fk(&local_angles, Some(frame), xform_ref);
             }
         }
 
@@ -630,9 +1012,15 @@ impl Rig2D {
                     orig_upper_local + shortest_angle_delta_deg(orig_upper_local, target_upper_local) * w;
                 let blended_lower =
                     orig_lower_local + shortest_angle_delta_deg(orig_lower_local, ik_lower_rel) * w;
-                local_angles.insert(fl.upper_bone_id.clone(), blended_upper);
-                local_angles.insert(fl.lower_bone_id.clone(), blended_lower);
-                solved = self.solve_fk(&local_angles, Some(frame));
+                local_angles.insert(
+                    fl.upper_bone_id.clone(),
+                    upper_def.clamp_local_angle(blended_upper),
+                );
+                local_angles.insert(
+                    fl.lower_bone_id.clone(),
+                    lower_def.clamp_local_angle(blended_lower),
+                );
+                solved = self.solve_fk(&local_angles, Some(frame), xform_ref);
             }
         }
 
@@ -643,6 +1031,7 @@ impl Rig2D {
         &self,
         local_angles: &BTreeMap<String, f32>,
         frame: Option<f32>,
+        xform_overrides: Option<&BTreeMap<String, (f32, f32, f32, f32)>>,
     ) -> BTreeMap<String, SolvedBone> {
         let mut solved: BTreeMap<String, SolvedBone> = BTreeMap::new();
         for _ in 0..self.bones.len().max(1) {
@@ -660,12 +1049,18 @@ impl Rig2D {
                 };
                 let local_ang = local_angles.get(&b.id).copied().unwrap_or(0.0);
                 let (ox, oy, sx, sy) = match frame {
-                    Some(f) => (
-                        b.offset_x.as_ref().map(|t| t.sample(f)).unwrap_or(0.0),
-                        b.offset_y.as_ref().map(|t| t.sample(f)).unwrap_or(0.0),
-                        b.scale_x.as_ref().map(|t| t.sample(f)).unwrap_or(1.0),
-                        b.scale_y.as_ref().map(|t| t.sample(f)).unwrap_or(1.0),
-                    ),
+                    Some(f) => {
+                        if let Some(ov) = xform_overrides.and_then(|m| m.get(&b.id)).copied() {
+                            ov
+                        } else {
+                            (
+                                b.offset_x.as_ref().map(|t| t.sample(f)).unwrap_or(0.0),
+                                b.offset_y.as_ref().map(|t| t.sample(f)).unwrap_or(0.0),
+                                b.scale_x.as_ref().map(|t| t.sample(f)).unwrap_or(1.0),
+                                b.scale_y.as_ref().map(|t| t.sample(f)).unwrap_or(1.0),
+                            )
+                        }
+                    }
                     None => (0.0, 0.0, 1.0, 1.0),
                 };
                 let local_tf = Affine2D::translation(b.local_x + ox, b.local_y + oy)
@@ -1016,5 +1411,118 @@ mod tests {
         assert!((s10.world_angle_deg - s0.world_angle_deg).abs() > 5.0);
         let a10 = p10.get("arm").unwrap();
         assert!((s10.world_angle_deg - a10.world_angle_deg).abs() > 0.5);
+    }
+
+    #[test]
+    fn anatomical_joint_limits_prevent_backward_knee_in_ik_and_foot_lock() {
+        // Right-facing character: thigh points down (+90deg), shin bends backward (+0..+135deg)
+        // Even if bend_dir = -1.0 is mistakenly set, min_angle_deg = Some(0.0) blocks flamingo knee!
+        let rig = Rig2D {
+            bones: vec![
+                BoneDef {
+                    id: "thigh".into(),
+                    local_x: 100.0,
+                    local_y: 100.0,
+                    length: 50.0,
+                    angle_deg: AnimTrack::constant(90.0),
+                    min_angle_deg: Some(30.0),
+                    max_angle_deg: Some(150.0),
+                    ..Default::default()
+                },
+                BoneDef {
+                    id: "shin".into(),
+                    parent: Some("thigh".into()),
+                    local_x: 50.0,
+                    local_y: 0.0,
+                    length: 50.0,
+                    angle_deg: AnimTrack::constant(15.0),
+                    min_angle_deg: Some(0.0),
+                    max_angle_deg: Some(135.0),
+                    ..Default::default()
+                },
+            ],
+            ik_constraints: vec![TwoBoneIkConstraint {
+                upper_bone_id: "thigh".into(),
+                lower_bone_id: "shin".into(),
+                target_x: AnimTrack::constant(100.0),
+                target_y: AnimTrack::constant(165.0),
+                bend_dir: -1.0, // Deliberately wrong backward bend!
+            }],
+            ..Default::default()
+        };
+        let pose = rig.evaluate(0.0);
+        let thigh = pose.get("thigh").unwrap();
+        let shin = pose.get("shin").unwrap();
+        let rel_knee = shortest_angle_delta_deg(thigh.world_angle_deg, shin.world_angle_deg);
+        assert!(
+            rel_knee >= -1e-3 && rel_knee <= 135.0 + 1e-3,
+            "knee must NEVER bend backward (<0deg): rel_knee={rel_knee}"
+        );
+    }
+
+    #[test]
+    fn decoupled_pose_layers_drive_legs_and_arms_independently() {
+        let mut pose_library = BTreeMap::new();
+        pose_library.insert(
+            "leg_a".into(),
+            PoseSnapshot {
+                bones: BTreeMap::from([("leg".into(), BonePose { angle_deg: Some(60.0), ..Default::default() })]),
+                slots: BTreeMap::new(),
+            },
+        );
+        pose_library.insert(
+            "leg_b".into(),
+            PoseSnapshot {
+                bones: BTreeMap::from([("leg".into(), BonePose { angle_deg: Some(120.0), ..Default::default() })]),
+                slots: BTreeMap::new(),
+            },
+        );
+        pose_library.insert(
+            "arm_wave".into(),
+            PoseSnapshot {
+                bones: BTreeMap::from([("arm".into(), BonePose { angle_deg: Some(-45.0), ..Default::default() })]),
+                slots: BTreeMap::from([("head".into(), "smile".into())]),
+            },
+        );
+
+        let rig = Rig2D {
+            bones: vec![
+                BoneDef { id: "leg".into(), length: 40.0, angle_deg: AnimTrack::constant(90.0), ..Default::default() },
+                BoneDef { id: "arm".into(), length: 30.0, angle_deg: AnimTrack::constant(0.0), ..Default::default() },
+                BoneDef { id: "head".into(), length: 20.0, angle_deg: AnimTrack::constant(0.0), ..Default::default() },
+            ],
+            pose_library,
+            pose_layers: vec![
+                PoseLayer {
+                    name: "legs_cycle".into(),
+                    loop_period: Some(10.0),
+                    weight: 1.0,
+                    additive: false,
+                    cues: vec![
+                        PoseCue { frame: 0.0, pose_name: "leg_a".into(), easing: Easing::Linear },
+                        PoseCue { frame: 5.0, pose_name: "leg_b".into(), easing: Easing::Linear },
+                    ],
+                },
+                PoseLayer {
+                    name: "upper_acting".into(),
+                    loop_period: None,
+                    weight: 1.0,
+                    additive: false,
+                    cues: vec![
+                        PoseCue { frame: 0.0, pose_name: "arm_wave".into(), easing: Easing::Linear },
+                    ],
+                },
+            ],
+            ..Default::default()
+        };
+
+        let p0 = rig.evaluate(0.0);
+        let p5 = rig.evaluate(5.0);
+        let p15 = rig.evaluate(15.0); // loop wraps: 15 % 10 == 5
+        assert!((p0["leg"].world_angle_deg - 60.0).abs() < 0.2);
+        assert!((p5["leg"].world_angle_deg - 120.0).abs() < 0.2);
+        assert!((p15["leg"].world_angle_deg - 120.0).abs() < 0.2);
+        assert!((p5["arm"].world_angle_deg - (-45.0)).abs() < 0.2);
+        assert_eq!(rig.active_pose_slot("head", 5.0), Some("smile"));
     }
 }

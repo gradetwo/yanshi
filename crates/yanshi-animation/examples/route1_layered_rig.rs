@@ -340,6 +340,7 @@ fn build_layered_girl_rig(parts_dir: &str, total_frames: u32) -> Rig2D {
             },
         ],
         attachments,
+        ..Default::default()
     }
 }
 

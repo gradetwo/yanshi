@@ -442,6 +442,34 @@ pub enum TrackKind {
         #[serde(default)]
         clip_rect: Option<[f32; 4]>,
     },
+    /// 可复用动画元件定义（借鉴 Adobe Animate Symbol / Toon Boom Template）：
+    /// 本轨道不直接绘制，而是以 `track.id` 注册到元件库中，供任意数量的 `SymbolInstance` 轨道在任意帧、
+    /// 任意位置/缩放/旋转/错切/水平翻转、变速或关键帧点播（`frame_override`）下无限复用。
+    SymbolDef {
+        canvas_w: u32,
+        canvas_h: u32,
+        /// 元件内部循环周期（帧数）。
+        duration_frames: u32,
+        /// 元件内部轨道列表（支持 Group、Rigged、Vector、Bitmap、Particles 等任意组合）。
+        tracks: Vec<Track>,
+    },
+    /// 可复用元件实例：引用 `SymbolDef` 轨道的 `track.id`，独立控制变换、时间偏移、变速、循环或关键帧点播。
+    SymbolInstance {
+        /// 引用的 `SymbolDef` 轨道 ID。
+        symbol_id: String,
+        /// 实例在主时间轴上的起始时间偏移（帧，默认 0.0）。
+        #[serde(default)]
+        time_offset: f32,
+        /// 播放倍率（1.0 = 原速，2.0 = 两倍速，-1.0 = 倒放，默认 1.0）。
+        #[serde(default = "default_speed_scale")]
+        speed_scale: f32,
+        /// 循环模式（`Loop` / `PingPong` / `HoldLast`）。
+        #[serde(default)]
+        loop_mode: LoopMode,
+        /// 可选内部帧号关键帧覆盖轨道（类似 Flash Graphic Symbol 帧选择器，可在任意关键帧定格/抽帧/倒放）。
+        #[serde(default)]
+        frame_override: Option<AnimTrack<f32>>,
+    },
     /// 实景摇曳点光源轨（烛火、火盆、霓虹灯晕、LED 指示灯）。
     PointLight {
         canvas_w: u32,
@@ -1048,6 +1076,34 @@ pub struct Track {
     #[serde(default)]
     pub wind_warp: Option<WindWarp>,
     pub content: TrackKind,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            parent_id: None,
+            z_index: 0,
+            depth: 0.0,
+            parallax_factor: 1.0,
+            blend_mode: BlendMode::SrcOver,
+            exposure: ExposureMode::OnOnes,
+            transform: AnimTrack::constant(Transform2D::default()),
+            visible: true,
+            in_frame: None,
+            out_frame: None,
+            motion_path: None,
+            reveal_mask: None,
+            effects: LayerEffects::default(),
+            oscillate: None,
+            matte_track_id: None,
+            matte_inverted: false,
+            matte_feather_px: 0.0,
+            wind_warp: None,
+            content: TrackKind::Group,
+        }
+    }
 }
 
 /// 轨道程序化周期律动配置（叠加在关键帧变换之上，自动向下传递给子轨道）。
@@ -1764,4 +1820,8 @@ impl Default for WindWarp {
             anchor_mode: 0,
         }
     }
+}
+
+fn default_speed_scale() -> f32 {
+    1.0
 }
