@@ -115,14 +115,46 @@ fn default_alpha_cutoff() -> f32 {
     0.35
 }
 
-/// VRM / GLB2 解析结果。
+/// glTF 节点局部 TRS 与子层级。
+#[derive(Debug, Clone)]
+pub struct GltfNode {
+    pub name: String,
+    pub translation: [f32; 3],
+    pub rotation: [f32; 4], // xyzw
+    pub scale: [f32; 3],
+    pub children: Vec<usize>,
+    pub parent: Option<usize>,
+}
+
+/// glTF 蒙皮定义（关节节点索引 + 逆绑定矩阵）。
+#[derive(Debug, Clone)]
+pub struct GltfSkin {
+    pub joints: Vec<usize>,
+    pub inverse_bind_matrices: Vec<[f32; 16]>,
+}
+
+/// 单个网格的蒙皮与表情变形附加数据。
+#[derive(Debug, Clone, Default)]
+pub struct MeshSkinData {
+    pub skin_index: Option<usize>,
+    pub joints: Vec<[u16; 4]>,
+    pub weights: Vec<[f32; 4]>,
+    pub blink_deltas: Vec<[f32; 3]>,
+    pub happy_deltas: Vec<[f32; 3]>,
+}
+
+/// VRM / GLB2 解析结果（含完整骨骼层级、蒙皮权重、人形骨骼映射与眨眼/微笑表情变形目标）。
 #[derive(Debug, Clone)]
 pub struct VrmGlbImportResult {
     pub title: String,
     pub author: String,
     pub vrm_version: String,
     pub humanoid_bones: Vec<String>,
+    pub humanoid_node_map: HashMap<String, usize>,
+    pub nodes: Vec<GltfNode>,
+    pub skins: Vec<GltfSkin>,
     pub meshes: Vec<NprMesh3D>,
+    pub mesh_skin_data: Vec<MeshSkinData>,
 }
 
 /// 3D 三渲二镜头配置（嵌入 `TrackKind::Npr3DClip`）。
@@ -287,6 +319,9 @@ pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
     let mut author = String::new();
     let mut vrm_version = "glTF 2.0".to_string();
     let mut humanoid_bones = Vec::new();
+    let mut humanoid_node_map: HashMap<String, usize> = HashMap::new();
+    let mut blink_target_idx: Option<usize> = None;
+    let mut happy_target_idx: Option<usize> = None;
 
     if let Some(ext) = root.get("extensions") {
         if let Some(vrm0) = ext.get("VRM") {
@@ -307,6 +342,9 @@ pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
                 for b in bones {
                     if let Some(bn) = b.get("bone").and_then(|v| v.as_str()) {
                         humanoid_bones.push(bn.to_string());
+                        if let Some(ni) = b.get("node").and_then(|v| v.as_u64()) {
+                            humanoid_node_map.insert(bn.to_string(), ni as usize);
+                        }
                     }
                 }
             }
@@ -322,7 +360,30 @@ pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
                 .and_then(|h| h.get("humanBones"))
                 .and_then(|b| b.as_object())
             {
-                humanoid_bones.extend(bones.keys().cloned());
+                for (bk, bv) in bones {
+                    humanoid_bones.push(bk.clone());
+                    if let Some(ni) = bv.get("node").and_then(|v| v.as_u64()) {
+                        humanoid_node_map.insert(bk.clone(), ni as usize);
+                    }
+                }
+            }
+            if let Some(preset) = vrm1.get("expressions").and_then(|e| e.get("preset")) {
+                blink_target_idx = preset
+                    .get("blink")
+                    .and_then(|e| e.get("morphTargetBinds"))
+                    .and_then(|b| b.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|m| m.get("index"))
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize);
+                happy_target_idx = preset
+                    .get("happy")
+                    .and_then(|e| e.get("morphTargetBinds"))
+                    .and_then(|b| b.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|m| m.get("index"))
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize);
             }
         }
     }
@@ -362,7 +423,70 @@ pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
         }
     }
 
+    // 解析 glTF 节点树与 mesh->skin 归属
+    let mut nodes: Vec<GltfNode> = Vec::new();
+    let mut mesh_to_skin: HashMap<usize, usize> = HashMap::new();
+    if let Some(narr) = root.get("nodes").and_then(|v| v.as_array()) {
+        nodes.reserve(narr.len());
+        for nd in narr {
+            let name = nd.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let t = nd.get("translation").and_then(|v| v.as_array()).map(|a| [
+                a.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                a.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                a.get(2).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+            ]).unwrap_or([0.0, 0.0, 0.0]);
+            let r = nd.get("rotation").and_then(|v| v.as_array()).map(|a| [
+                a.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                a.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                a.get(2).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                a.get(3).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
+            ]).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            let s = nd.get("scale").and_then(|v| v.as_array()).map(|a| [
+                a.first().and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
+                a.get(1).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
+                a.get(2).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
+            ]).unwrap_or([1.0, 1.0, 1.0]);
+            let children: Vec<usize> = nd.get("children").and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_u64().map(|x| x as usize)).collect())
+                .unwrap_or_default();
+            if let (Some(mi), Some(si)) = (
+                nd.get("mesh").and_then(|v| v.as_u64()),
+                nd.get("skin").and_then(|v| v.as_u64()),
+            ) {
+                mesh_to_skin.insert(mi as usize, si as usize);
+            }
+            nodes.push(GltfNode { name, translation: t, rotation: r, scale: s, children, parent: None });
+        }
+        for pi in 0..nodes.len() {
+            let ch = nodes[pi].children.clone();
+            for ci in ch {
+                if ci < nodes.len() {
+                    nodes[ci].parent = Some(pi);
+                }
+            }
+        }
+    }
+
+    // 解析 glTF skins（joints + inverseBindMatrices）
+    let mut skins: Vec<GltfSkin> = Vec::new();
+    if let (Some(sarr), Some(accs), Some(bvs)) = (
+        root.get("skins").and_then(|v| v.as_array()),
+        accessors,
+        buffer_views,
+    ) {
+        for sk in sarr {
+            let joints: Vec<usize> = sk.get("joints").and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_u64().map(|x| x as usize)).collect())
+                .unwrap_or_default();
+            let ibm = sk.get("inverseBindMatrices").and_then(|v| v.as_u64())
+                .map(|acc_i| read_accessor_mat4(accs, bvs, bin, acc_i as usize))
+                .unwrap_or_default();
+            skins.push(GltfSkin { joints, inverse_bind_matrices: ibm });
+        }
+    }
+
     let mut meshes = Vec::new();
+    let mut mesh_skin_data: Vec<MeshSkinData> = Vec::new();
 
     if let (Some(mesh_arr), Some(accs), Some(bvs)) = (
         root.get("meshes").and_then(|v| v.as_array()),
@@ -512,6 +636,35 @@ pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
                     }
                 }
 
+                let joints = prim
+                    .get("attributes")
+                    .and_then(|a| a.get("JOINTS_0"))
+                    .and_then(|v| v.as_u64())
+                    .map(|idx| read_accessor_u16_vec4(accs, bvs, bin, idx as usize))
+                    .unwrap_or_default();
+                let weights = prim
+                    .get("attributes")
+                    .and_then(|a| a.get("WEIGHTS_0"))
+                    .and_then(|v| v.as_u64())
+                    .map(|idx| read_accessor_vec4(accs, bvs, bin, idx as usize))
+                    .unwrap_or_default();
+                let targets = prim.get("targets").and_then(|v| v.as_array());
+                let blink_deltas = blink_target_idx
+                    .and_then(|ti| targets.and_then(|ts| ts.get(ti)))
+                    .and_then(|t| t.get("POSITION"))
+                    .and_then(|v| v.as_u64())
+                    .map(|acc_i| read_accessor_vec3(accs, bvs, bin, acc_i as usize))
+                    .unwrap_or_default();
+                let happy_deltas = happy_target_idx
+                    .and_then(|ti| targets.and_then(|ts| ts.get(ti)))
+                    .and_then(|t| t.get("POSITION"))
+                    .and_then(|v| v.as_u64())
+                    .map(|acc_i| read_accessor_vec3(accs, bvs, bin, acc_i as usize))
+                    .unwrap_or_default();
+
+                // 外部 VRM 关闭粗糙的反面膨胀描边（避免腋下/发缝发黑），改用柔和屏幕空间边缘墨线！
+                mat.outline_width = 0.0;
+
                 meshes.push(NprMesh3D {
                     name: m_name.clone(),
                     positions,
@@ -523,6 +676,13 @@ pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
                     double_sided,
                     alpha_cutoff,
                 });
+                mesh_skin_data.push(MeshSkinData {
+                    skin_index: mesh_to_skin.get(&mi).copied(),
+                    joints,
+                    weights,
+                    blink_deltas,
+                    happy_deltas,
+                });
             }
         }
     }
@@ -532,7 +692,11 @@ pub fn import_glb_vrm_bytes(data: &[u8]) -> Result<VrmGlbImportResult, String> {
         author,
         vrm_version,
         humanoid_bones,
+        humanoid_node_map,
+        nodes,
+        skins,
         meshes,
+        mesh_skin_data,
     })
 }
 
@@ -591,11 +755,13 @@ pub fn render_npr3d_clip_frame(spec: &Npr3DClipSpec, frame: u32, fps: f32) -> Ve
                     )
                 };
 
-                let rotated: Vec<NprMesh3D> = loaded
-                    .meshes
-                    .iter()
-                    .map(|m| {
-                        let mut c = m.clone();
+                // 真实骨骼蒙皮 + 人形骨骼动画（彻底告别 T-Pose！）+ 3D 眨眼/微笑表情变形
+                let is_portrait = spec.action_preset == "portrait_turn";
+                let is_walk = spec.action_preset == "bridge_walk_twirl_360" || spec.action_preset == "walk_cycle";
+                let skinned = evaluate_vrm_skinned_pose(&loaded, t_sec, u, is_walk, is_portrait);
+                let rotated: Vec<NprMesh3D> = skinned
+                    .into_iter()
+                    .map(|mut c| {
                         transform_mesh(&mut c, [0.0, bob_y, 0.0], [0.0, yaw, 0.0], [1.0, 1.0, 1.0]);
                         c
                     })
@@ -1177,7 +1343,41 @@ fn rasterize_npr3d_internal(
         }
     }
 
-    rgba
+    // Pass 3: 柔和暖棕屏幕空间深度轮廓线（1px 精致番剧墨线，彻底告别反面膨胀的腋下黑块！）
+    let out_col = [56.0f32, 36.0f32, 42.0f32];
+    let mut edge_rgba = rgba.clone();
+    for y in 1..(canvas_h.saturating_sub(1)) {
+        for x in 1..(canvas_w.saturating_sub(1)) {
+            let idx = (y * canvas_w + x) as usize;
+            let zc = zbuf[idx];
+            if !zc.is_finite() {
+                continue;
+            }
+            let z_l = zbuf[idx - 1];
+            let z_r = zbuf[idx + 1];
+            let z_u = zbuf[idx - canvas_w as usize];
+            let z_d = zbuf[idx + canvas_w as usize];
+            let is_silhouette = !z_l.is_finite() || !z_r.is_finite() || !z_u.is_finite() || !z_d.is_finite();
+            let dz = (z_l - zc).abs().min(1.0)
+                .max((z_r - zc).abs().min(1.0))
+                .max((z_u - zc).abs().min(1.0))
+                .max((z_d - zc).abs().min(1.0));
+            let edge_w = if is_silhouette {
+                0.78
+            } else if dz > 0.055 {
+                ((dz - 0.055) / 0.08).clamp(0.0, 0.58)
+            } else {
+                0.0
+            };
+            if edge_w > 0.01 {
+                let p = idx * 4;
+                edge_rgba[p] = (rgba[p] as f32 * (1.0 - edge_w) + out_col[0] * edge_w) as u8;
+                edge_rgba[p + 1] = (rgba[p + 1] as f32 * (1.0 - edge_w) + out_col[1] * edge_w) as u8;
+                edge_rgba[p + 2] = (rgba[p + 2] as f32 * (1.0 - edge_w) + out_col[2] * edge_w) as u8;
+            }
+        }
+    }
+    edge_rgba
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1546,6 +1746,365 @@ fn read_accessor_indices(accs: &[Value], bvs: &[Value], bin: &[u8], acc_idx: usi
         }
     }
     flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
+}
+
+
+// --- glTF 2.0 骨骼蒙皮（LBS）+ VRM Humanoid 自然站姿/行走进化 + Morph Target 表情 ---
+
+fn evaluate_vrm_skinned_pose(
+    vrm: &VrmGlbImportResult,
+    t_sec: f32,
+    u: f32,
+    is_walk: bool,
+    is_portrait: bool,
+) -> Vec<NprMesh3D> {
+    if vrm.nodes.is_empty() || vrm.skins.is_empty() {
+        return vrm.meshes.clone();
+    }
+
+    // 1. 构造本帧每个节点的局部旋转覆盖（自然垂臂 + 呼吸 + 步态摆臂迈腿，彻底告别 T-Pose！）
+    let mut local_rots: Vec<[f32; 4]> = vrm.nodes.iter().map(|n| n.rotation).collect();
+    let mut apply_delta = |bone_name: &str, rx_deg: f32, ry_deg: f32, rz_deg: f32| {
+        let dq = quat_from_euler_xyz(rx_deg.to_radians(), ry_deg.to_radians(), rz_deg.to_radians());
+        if let Some(&ni) = vrm.humanoid_node_map.get(bone_name) {
+            if ni < local_rots.len() {
+                local_rots[ni] = quat_normalize(quat_mul(local_rots[ni], dq));
+            }
+        }
+        // 同步驱动 VRM 1.0 的 Aim/Sleeve 辅助衣袖与裤腿约束骨（如 J_Aim_L_TopsUpperArm / J_Aim_L_Shoulder / J_Aim_L_UpperLeg），彻底消除袖口悬空！
+        let extra_patterns: &[&str] = match bone_name {
+            "leftUpperArm" => &["Aim_L_TopsUpperArm", "Aim_L_Shoulder", "Sec_L_TopsSleeve"],
+            "rightUpperArm" => &["Aim_R_TopsUpperArm", "Aim_R_Shoulder", "Sec_R_TopsSleeve"],
+            "leftUpperLeg" => &["Aim_L_UpperLeg"],
+            "rightUpperLeg" => &["Aim_R_UpperLeg"],
+            _ => &[],
+        };
+        if !extra_patterns.is_empty() {
+            for (ni, nd) in vrm.nodes.iter().enumerate() {
+                if extra_patterns.iter().any(|pat| nd.name.contains(pat)) {
+                    local_rots[ni] = quat_normalize(quat_mul(local_rots[ni], dq));
+                }
+            }
+        }
+    };
+
+    let breath = (t_sec * 2.1).sin();
+    let phase = t_sec * 5.2;
+    let s = phase.sin();
+    let c = phase.cos();
+
+    // 所有模式都先把双臂从 T-Pose 自然垂落到身侧（手臂下垂 ~66°，手肘微弯 ~12°）！
+    if is_walk {
+        let arm_sw = s * 22.0;
+        let leg_sw = s * 26.0;
+        apply_delta("leftUpperArm", arm_sw, 0.0, -64.0);
+        apply_delta("rightUpperArm", -arm_sw, 0.0, 64.0);
+        apply_delta("leftLowerArm", 0.0, -14.0 - arm_sw.max(0.0) * 0.4, 0.0);
+        apply_delta("rightLowerArm", 0.0, 14.0 + (-arm_sw).max(0.0) * 0.4, 0.0);
+        apply_delta("leftUpperLeg", -leg_sw, 0.0, 0.0);
+        apply_delta("rightUpperLeg", leg_sw, 0.0, 0.0);
+        // 膝盖仅在向后摆腿时弯曲
+        apply_delta("leftLowerLeg", (-c).max(0.0) * 34.0, 0.0, 0.0);
+        apply_delta("rightLowerLeg", c.max(0.0) * 34.0, 0.0, 0.0);
+        apply_delta("spine", 2.0 + breath * 1.5, -s * 5.0, 0.0);
+        apply_delta("head", -2.0 + breath * 1.5, s * 4.0, (t_sec * 1.4).sin() * 3.5);
+    } else if is_portrait {
+        // 特写柔和呼吸与微歪头
+        apply_delta("leftUpperArm", 6.0, 0.0, -68.0);
+        apply_delta("rightUpperArm", 6.0, 0.0, 68.0);
+        apply_delta("leftLowerArm", 0.0, -16.0, 0.0);
+        apply_delta("rightLowerArm", 0.0, 16.0, 0.0);
+        apply_delta("spine", breath * 1.8, 0.0, 0.0);
+        apply_delta("neck", breath * 1.2, (t_sec * 1.1).sin() * 5.0, 0.0);
+        apply_delta("head", (t_sec * 0.9).sin() * 4.5, (t_sec * 1.3).sin() * 8.0, (t_sec * 0.8).sin() * 5.5);
+    } else {
+        // 优雅自然站姿转身（微倾胯、双臂自然垂放微摆、呼吸起伏）
+        let sway = (t_sec * 1.6).sin();
+        apply_delta("leftUpperArm", 4.0 + sway * 4.0, 0.0, -67.0);
+        apply_delta("rightUpperArm", 4.0 - sway * 4.0, 0.0, 67.0);
+        apply_delta("leftLowerArm", 0.0, -14.0, 0.0);
+        apply_delta("rightLowerArm", 0.0, 14.0, 0.0);
+        apply_delta("spine", breath * 1.6, sway * 3.5, 0.0);
+        apply_delta("head", breath * 1.5, -sway * 5.0, sway * 4.0);
+    }
+
+    // 2. 自顶向下计算所有节点世界变换矩阵
+    let n_nodes = vrm.nodes.len();
+    let mut world_mats = vec![mat4_identity(); n_nodes];
+    let mut computed = vec![false; n_nodes];
+    fn compute_world(
+        idx: usize,
+        nodes: &[GltfNode],
+        local_rots: &[[f32; 4]],
+        world_mats: &mut [[f32; 16]],
+        computed: &mut [bool],
+    ) {
+        if computed[idx] {
+            return;
+        }
+        let local = mat4_from_trs(nodes[idx].translation, local_rots[idx], nodes[idx].scale);
+        world_mats[idx] = if let Some(p) = nodes[idx].parent {
+            compute_world(p, nodes, local_rots, world_mats, computed);
+            mat4_mul(&world_mats[p], &local)
+        } else {
+            local
+        };
+        computed[idx] = true;
+    }
+    for i in 0..n_nodes {
+        compute_world(i, &vrm.nodes, &local_rots, &mut world_mats, &mut computed);
+    }
+
+    // 3. 预计算每个 skin 的关节蒙皮矩阵 (world[joint] * IBM[j])
+    let skin_mats: Vec<Vec<[f32; 16]>> = vrm
+        .skins
+        .iter()
+        .map(|sk| {
+            sk.joints
+                .iter()
+                .enumerate()
+                .map(|(j, &node_idx)| {
+                    let wm = world_mats.get(node_idx).copied().unwrap_or_else(mat4_identity);
+                    let ibm = sk.inverse_bind_matrices.get(j).copied().unwrap_or_else(mat4_identity);
+                    mat4_mul(&wm, &ibm)
+                })
+                .collect()
+        })
+        .collect();
+
+    // 4. 眨眼 & 微笑表情权重（自然眨眼周期）
+    let blink_cycle = (t_sec % 2.8) / 2.8;
+    let blink_w = if blink_cycle > 0.42 && blink_cycle < 0.50 {
+        let b = (blink_cycle - 0.42) / 0.08;
+        (b * std::f32::consts::PI).sin()
+    } else {
+        0.0
+    };
+    let happy_w = if is_portrait { (u * 1.4).clamp(0.0, 0.55) } else { 0.25 };
+
+    // 5. 逐网格应用表情 Morph Target + LBS 蒙皮
+    let mut out = Vec::with_capacity(vrm.meshes.len());
+    for (mi, mesh) in vrm.meshes.iter().enumerate() {
+        let mut m = mesh.clone();
+        let sd = vrm.mesh_skin_data.get(mi);
+        if let Some(sd) = sd {
+            // 先叠加表情变形
+            if sd.blink_deltas.len() == m.positions.len() && blink_w > 1e-3 {
+                for (p, d) in m.positions.iter_mut().zip(&sd.blink_deltas) {
+                    p[0] += d[0] * blink_w;
+                    p[1] += d[1] * blink_w;
+                    p[2] += d[2] * blink_w;
+                }
+            }
+            if sd.happy_deltas.len() == m.positions.len() && happy_w > 1e-3 {
+                for (p, d) in m.positions.iter_mut().zip(&sd.happy_deltas) {
+                    p[0] += d[0] * happy_w;
+                    p[1] += d[1] * happy_w;
+                    p[2] += d[2] * happy_w;
+                }
+            }
+            // 再应用 4-bone Linear Blend Skinning
+            if let Some(si) = sd.skin_index {
+                if let Some(jmats) = skin_mats.get(si) {
+                    if sd.joints.len() == m.positions.len() && sd.weights.len() == m.positions.len() {
+                        for vi in 0..m.positions.len() {
+                            let j = sd.joints[vi];
+                            let w = sd.weights[vi];
+                            let wsum = w[0] + w[1] + w[2] + w[3];
+                            if wsum <= 1e-5 {
+                                continue;
+                            }
+                            let p = m.positions[vi];
+                            let n = m.normals[vi];
+                            let mut sp = [0.0f32; 3];
+                            let mut sn = [0.0f32; 3];
+                            for k in 0..4 {
+                                let wk = w[k] / wsum;
+                                if wk <= 1e-5 {
+                                    continue;
+                                }
+                                if let Some(mat) = jmats.get(j[k] as usize) {
+                                    let tp = mat4_mul_point(mat, p);
+                                    let tn = mat4_mul_dir(mat, n);
+                                    sp[0] += tp[0] * wk;
+                                    sp[1] += tp[1] * wk;
+                                    sp[2] += tp[2] * wk;
+                                    sn[0] += tn[0] * wk;
+                                    sn[1] += tn[1] * wk;
+                                    sn[2] += tn[2] * wk;
+                                }
+                            }
+                            m.positions[vi] = sp;
+                            m.normals[vi] = normalize3(sn);
+                        }
+                    }
+                }
+            }
+        }
+        out.push(m);
+    }
+    out
+}
+
+fn mat4_identity() -> [f32; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn mat4_from_trs(t: [f32; 3], q: [f32; 4], s: [f32; 3]) -> [f32; 16] {
+    let [x, y, z, w] = quat_normalize(q);
+    let x2 = x + x;
+    let y2 = y + y;
+    let z2 = z + z;
+    let xx = x * x2;
+    let xy = x * y2;
+    let xz = x * z2;
+    let yy = y * y2;
+    let yz = y * z2;
+    let zz = z * z2;
+    let wx = w * x2;
+    let wy = w * y2;
+    let wz = w * z2;
+    [
+        (1.0 - (yy + zz)) * s[0], (xy + wz) * s[0], (xz - wy) * s[0], 0.0,
+        (xy - wz) * s[1], (1.0 - (xx + zz)) * s[1], (yz + wx) * s[1], 0.0,
+        (xz + wy) * s[2], (yz - wx) * s[2], (1.0 - (xx + yy)) * s[2], 0.0,
+        t[0], t[1], t[2], 1.0,
+    ]
+}
+
+fn mat4_mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut out = [0.0f32; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            out[c * 4 + r] = a[r] * b[c * 4]
+                + a[4 + r] * b[c * 4 + 1]
+                + a[8 + r] * b[c * 4 + 2]
+                + a[12 + r] * b[c * 4 + 3];
+        }
+    }
+    out
+}
+
+#[inline]
+fn mat4_mul_point(m: &[f32; 16], p: [f32; 3]) -> [f32; 3] {
+    [
+        m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+        m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+        m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+    ]
+}
+
+#[inline]
+fn mat4_mul_dir(m: &[f32; 16], v: [f32; 3]) -> [f32; 3] {
+    [
+        m[0] * v[0] + m[4] * v[1] + m[8] * v[2],
+        m[1] * v[0] + m[5] * v[1] + m[9] * v[2],
+        m[2] * v[0] + m[6] * v[1] + m[10] * v[2],
+    ]
+}
+
+fn quat_from_euler_xyz(rx: f32, ry: f32, rz: f32) -> [f32; 4] {
+    let (sx, cx) = (rx * 0.5).sin_cos();
+    let (sy, cy) = (ry * 0.5).sin_cos();
+    let (sz, cz) = (rz * 0.5).sin_cos();
+    [
+        sx * cy * cz + cx * sy * sz,
+        cx * sy * cz - sx * cy * sz,
+        cx * cy * sz + sx * sy * cz,
+        cx * cy * cz - sx * sy * sz,
+    ]
+}
+
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+fn quat_normalize(q: [f32; 4]) -> [f32; 4] {
+    let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if len <= 1e-6 {
+        [0.0, 0.0, 0.0, 1.0]
+    } else {
+        [q[0] / len, q[1] / len, q[2] / len, q[3] / len]
+    }
+}
+
+fn read_accessor_u16_vec4(accs: &[Value], bvs: &[Value], bin: &[u8], acc_idx: usize) -> Vec<[u16; 4]> {
+    let Some(acc) = accs.get(acc_idx) else { return Vec::new(); };
+    let count = acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let comp = acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(5123);
+    let Some(bv_idx) = acc.get("bufferView").and_then(|v| v.as_u64()) else { return Vec::new(); };
+    let Some(bv) = bvs.get(bv_idx as usize) else { return Vec::new(); };
+    let base = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
+        + acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let elem = if comp == 5121 { 4 } else { 8 };
+    let stride = bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(elem as u64) as usize;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let off = base + i * stride;
+        if comp == 5121 {
+            if off + 4 > bin.len() { break; }
+            out.push([bin[off] as u16, bin[off+1] as u16, bin[off+2] as u16, bin[off+3] as u16]);
+        } else {
+            if off + 8 > bin.len() { break; }
+            out.push([
+                u16::from_le_bytes([bin[off], bin[off+1]]),
+                u16::from_le_bytes([bin[off+2], bin[off+3]]),
+                u16::from_le_bytes([bin[off+4], bin[off+5]]),
+                u16::from_le_bytes([bin[off+6], bin[off+7]]),
+            ]);
+        }
+    }
+    out
+}
+
+fn read_accessor_vec4(accs: &[Value], bvs: &[Value], bin: &[u8], acc_idx: usize) -> Vec<[f32; 4]> {
+    let Some(acc) = accs.get(acc_idx) else { return Vec::new(); };
+    let count = acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let Some(bv_idx) = acc.get("bufferView").and_then(|v| v.as_u64()) else { return Vec::new(); };
+    let Some(bv) = bvs.get(bv_idx as usize) else { return Vec::new(); };
+    let base = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
+        + acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let stride = bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(16) as usize;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let off = base + i * stride;
+        if off + 16 > bin.len() { break; }
+        let f = |k: usize| f32::from_le_bytes([bin[off+k], bin[off+k+1], bin[off+k+2], bin[off+k+3]]);
+        out.push([f(0), f(4), f(8), f(12)]);
+    }
+    out
+}
+
+fn read_accessor_mat4(accs: &[Value], bvs: &[Value], bin: &[u8], acc_idx: usize) -> Vec<[f32; 16]> {
+    let Some(acc) = accs.get(acc_idx) else { return Vec::new(); };
+    let count = acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let Some(bv_idx) = acc.get("bufferView").and_then(|v| v.as_u64()) else { return Vec::new(); };
+    let Some(bv) = bvs.get(bv_idx as usize) else { return Vec::new(); };
+    let base = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
+        + acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let stride = bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(64) as usize;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let off = base + i * stride;
+        if off + 64 > bin.len() { break; }
+        let mut m = [0.0f32; 16];
+        for k in 0..16 {
+            let b = off + k * 4;
+            m[k] = f32::from_le_bytes([bin[b], bin[b+1], bin[b+2], bin[b+3]]);
+        }
+        out.push(m);
+    }
+    out
 }
 
 #[inline]
