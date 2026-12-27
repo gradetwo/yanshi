@@ -2545,10 +2545,28 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     let origin_x = args.get("spine_origin_x").and_then(Value::as_f64).unwrap_or(proj_w as f64 * 0.5) as f32;
                     let origin_y = args.get("spine_origin_y").and_then(Value::as_f64).unwrap_or(proj_h as f64 * 0.85) as f32;
                     let scale = args.get("spine_scale").and_then(Value::as_f64).unwrap_or(1.0) as f32;
-                    let images_dir_str = images_dir
-                        .as_ref()
-                        .map(|d| d.to_string_lossy().into_owned())
-                        .unwrap_or_default();
+                    let images_dir_str = if let Some(atlas_path) =
+                        args.get("spine_atlas_path").and_then(Value::as_str)
+                    {
+                        let cache_dir = std::env::temp_dir().join(format!(
+                            "yanshi_spine_atlas_{}",
+                            std::path::Path::new(atlas_path)
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("unpacked")
+                        ));
+                        yanshi_animation::unpack_spine_atlas(
+                            std::path::Path::new(atlas_path),
+                            &cache_dir,
+                        )
+                        .map_err(|e| err_detail!(InvalidArgument, format!("解包 Spine .atlas 失败: {e}")))?;
+                        cache_dir.to_string_lossy().into_owned()
+                    } else {
+                        images_dir
+                            .as_ref()
+                            .map(|d| d.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    };
                     let rig = yanshi_animation::import_spine_json_scaled(
                         &spine_json,
                         &images_dir_str,
@@ -2606,8 +2624,63 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 }
                 let mut rig_norm = rig_val.clone();
                 normalize_rig_json(&mut rig_norm);
-                let rig = serde_json::from_value(rig_norm)
+                let mut rig: yanshi_animation::Rig2D = serde_json::from_value(rig_norm)
                     .map_err(|e| err_detail!(InvalidArgument, format!("解析 rig 失败: {e}")))?;
+                if let Some(gait_str) = args.get("gait_style").and_then(Value::as_str) {
+                    let style = match gait_str {
+                        "winter_human_walk" | "winter" => yanshi_animation::GaitStyle::WinterHumanWalk,
+                        "williams_brisk_walk" | "williams" => yanshi_animation::GaitStyle::WilliamsBriskWalk,
+                        "cartoon_sneak" | "sneak" => yanshi_animation::GaitStyle::CartoonSneak,
+                        "cartoon_run" | "run" => yanshi_animation::GaitStyle::CartoonRun,
+                        other => return Err(err_detail!(InvalidArgument, format!("未知 gait_style: {other}"))),
+                    };
+                    let bmap: yanshi_animation::BipedBoneMap = if let Some(bm) = args.get("gait_bone_map") {
+                        serde_json::from_value(bm.clone())
+                            .map_err(|e| err_detail!(InvalidArgument, format!("gait_bone_map 解析失败: {e}")))?
+                    } else {
+                        yanshi_animation::BipedBoneMap {
+                            hip: "hip".into(),
+                            torso: Some("torso".into()),
+                            r_thigh: "r_thigh".into(),
+                            r_shin: "r_shin".into(),
+                            r_foot: rig.bones.iter().any(|b| b.id == "r_foot").then(|| "r_foot".into()),
+                            l_thigh: "l_thigh".into(),
+                            l_shin: "l_shin".into(),
+                            l_foot: rig.bones.iter().any(|b| b.id == "l_foot").then(|| "l_foot".into()),
+                            r_upper_arm: rig.bones.iter().any(|b| b.id == "r_uarm").then(|| "r_uarm".into()),
+                            r_forearm: rig.bones.iter().any(|b| b.id == "r_farm").then(|| "r_farm".into()),
+                            l_upper_arm: rig.bones.iter().any(|b| b.id == "l_uarm").then(|| "l_uarm".into()),
+                            l_forearm: rig.bones.iter().any(|b| b.id == "l_farm").then(|| "l_farm".into()),
+                        }
+                    };
+                    let cycle = args.get("gait_cycle_frames").and_then(Value::as_f64).unwrap_or(24.0) as f32;
+                    let bounce = args.get("gait_bounce_scale").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                    let include_arms = args.get("gait_include_arms").and_then(Value::as_bool).unwrap_or(true);
+                    let (poses, layer) = yanshi_animation::build_biped_gait_poses(style, &bmap, cycle, bounce, include_arms);
+                    rig.pose_library.extend(poses);
+                    rig.pose_layers.push(layer);
+                }
+                if let Some(bvh_path) = args.get("bvh_path").and_then(Value::as_str) {
+                    let bvh_text = std::fs::read_to_string(bvh_path)
+                        .map_err(|e| err_detail!(InvalidArgument, format!("读取 BVH 文件失败: {e}")))?;
+                    let axis = args.get("bvh_axis").and_then(Value::as_str).unwrap_or("Zrotation");
+                    let bvh_fps = args.get("bvh_fps").and_then(Value::as_f64).unwrap_or(24.0) as f32;
+                    let bvh_res = yanshi_animation::import_bvh_2d_sagittal(&bvh_text, axis, bvh_fps)
+                        .map_err(|e| err_detail!(InvalidArgument, format!("解析 BVH 失败: {e}")))?;
+                    let explicit_map = args.get("bvh_bone_map").and_then(Value::as_object);
+                    for bone in &mut rig.bones {
+                        let bvh_joint = explicit_map
+                            .and_then(|m| {
+                                m.iter()
+                                    .find(|(_, v)| v.as_str() == Some(bone.id.as_str()))
+                                    .map(|(k, _)| k.as_str())
+                            })
+                            .unwrap_or(bone.id.as_str());
+                        if let Some(track) = bvh_res.joint_angle_tracks.get(bvh_joint) {
+                            bone.angle_deg = track.clone();
+                        }
+                    }
+                }
                 TrackKind::Rigged {
                     canvas_w: proj_w,
                     canvas_h: proj_h,

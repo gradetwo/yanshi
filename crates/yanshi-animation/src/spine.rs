@@ -726,6 +726,264 @@ fn build_spine_mesh_attachment(
     })
 }
 
+
+/// 将标准 Spine `.atlas`（兼容 Spine 3.8 `xy/size/orig/offset` 与 Spine 4.x `bounds/offsets/scale`）
+/// 自动解包为散图目录，供 `import_spine_json` / `import_spine_json_scaled` 直接读取。
+///
+/// - 零外部图像依赖，直接复用 `crate::media::load_image_rgba` 与 `yanshi_render::png::encode_png`；
+/// - 自动处理 `rotate: 90` / `rotate: true`（逆时针打包 → 顺时针 90° 还原）与 `rotate: 270`；
+/// - 自动按 `orig` / `offsets` 还原透明画布偏移与原始中心点；
+/// - 若图集声明了 `scale < 1.0`（如官方 `spineboy.atlas` 的 `scale: 0.5`），自动按 `1/scale` 双线性还原像素尺寸。
+pub fn unpack_spine_atlas(atlas_path: &Path, out_dir: &Path) -> Result<usize, String> {
+    let text = std::fs::read_to_string(atlas_path)
+        .map_err(|e| format!("read Spine atlas {:?} failed: {e}", atlas_path))?;
+    let atlas_dir = atlas_path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| format!("create atlas out_dir {:?} failed: {e}", out_dir))?;
+
+    #[derive(Default)]
+    struct RegionSpec {
+        name: String,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        orig_w: u32,
+        orig_h: u32,
+        off_x: u32,
+        off_y: u32,
+        rotate_deg: i32,
+    }
+
+    struct PageBuf {
+        w: u32,
+        h: u32,
+        rgba: Vec<u8>,
+    }
+
+    fn resize_rgba_bilinear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+        let mut out = vec![0u8; (dw * dh * 4) as usize];
+        let sx_scale = sw as f32 / dw as f32;
+        let sy_scale = sh as f32 / dh as f32;
+        for y in 0..dh {
+            let fy = ((y as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (sh - 1) as f32);
+            let y0 = fy.floor() as u32;
+            let y1 = (y0 + 1).min(sh - 1);
+            let ty = fy - y0 as f32;
+            for x in 0..dw {
+                let fx = ((x as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (sw - 1) as f32);
+                let x0 = fx.floor() as u32;
+                let x1 = (x0 + 1).min(sw - 1);
+                let tx = fx - x0 as f32;
+                let i00 = ((y0 * sw + x0) * 4) as usize;
+                let i10 = ((y0 * sw + x1) * 4) as usize;
+                let i01 = ((y1 * sw + x0) * 4) as usize;
+                let i11 = ((y1 * sw + x1) * 4) as usize;
+                let di = ((y * dw + x) * 4) as usize;
+                for c in 0..4 {
+                    let top = src[i00 + c] as f32 * (1.0 - tx) + src[i10 + c] as f32 * tx;
+                    let bot = src[i01 + c] as f32 * (1.0 - tx) + src[i11 + c] as f32 * tx;
+                    out[di + c] = (top * (1.0 - ty) + bot * ty).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        out
+    }
+
+    let flush_region = |reg: RegionSpec,
+                        page: &PageBuf,
+                        page_scale: f32,
+                        out_dir: &Path,
+                        count: &mut usize|
+     -> Result<(), String> {
+        if reg.w == 0 || reg.h == 0 {
+            return Ok(());
+        }
+        let (crop_w, crop_h) = if reg.rotate_deg == 90 || reg.rotate_deg == 270 {
+            (reg.h, reg.w)
+        } else {
+            (reg.w, reg.h)
+        };
+        if reg.x + crop_w > page.w || reg.y + crop_h > page.h {
+            return Ok(());
+        }
+
+        // Crop and restore upright orientation in a single pass
+        let (up_w, up_h) = match reg.rotate_deg {
+            90 | 270 => (crop_h, crop_w),
+            _ => (crop_w, crop_h),
+        };
+        let mut upright = vec![0u8; (up_w * up_h * 4) as usize];
+        for cy in 0..crop_h {
+            for cx in 0..crop_w {
+                let si = (((reg.y + cy) * page.w + (reg.x + cx)) * 4) as usize;
+                let (dx, dy) = match reg.rotate_deg {
+                    90 => (crop_h - 1 - cy, cx),       // 90° CW
+                    270 => (cy, crop_w - 1 - cx),      // 90° CCW
+                    180 => (crop_w - 1 - cx, crop_h - 1 - cy),
+                    _ => (cx, cy),
+                };
+                let di = ((dy * up_w + dx) * 4) as usize;
+                upright[di..di + 4].copy_from_slice(&page.rgba[si..si + 4]);
+            }
+        }
+
+        let orig_w = reg.orig_w.max(up_w);
+        let orig_h = reg.orig_h.max(up_h);
+        let mut canvas = vec![0u8; (orig_w * orig_h * 4) as usize];
+        let paste_x = reg.off_x.min(orig_w.saturating_sub(up_w));
+        let paste_y = orig_h.saturating_sub(reg.off_y).saturating_sub(up_h);
+        for uy in 0..up_h {
+            let src_row = (uy * up_w * 4) as usize;
+            let dst_row = (((paste_y + uy) * orig_w + paste_x) * 4) as usize;
+            let len = (up_w * 4) as usize;
+            canvas[dst_row..dst_row + len].copy_from_slice(&upright[src_row..src_row + len]);
+        }
+
+        let (fw, fh, final_rgba) = if (page_scale - 1.0).abs() > 1e-3 && page_scale > 0.05 {
+            let nw = ((orig_w as f32) / page_scale).round().max(1.0) as u32;
+            let nh = ((orig_h as f32) / page_scale).round().max(1.0) as u32;
+            (nw, nh, resize_rgba_bilinear(&canvas, orig_w, orig_h, nw, nh))
+        } else {
+            (orig_w, orig_h, canvas)
+        };
+
+        let out_file = out_dir.join(format!("{}.png", reg.name));
+        if let Some(parent) = out_file.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create region parent {:?} failed: {e}", parent))?;
+        }
+        let png_bytes = yanshi_render::png::encode_png(fw, fh, &final_rgba).ok_or_else(|| format!("encode PNG failed for {}", reg.name))?;
+        std::fs::write(&out_file, png_bytes)
+            .map_err(|e| format!("save unpacked region {:?} failed: {e}", out_file))?;
+        *count += 1;
+        Ok(())
+    };
+
+    let parse_u32s = |s: &str| -> Vec<u32> {
+        s.split(',')
+            .filter_map(|p| p.trim().parse::<i32>().ok().map(|v| v.max(0) as u32))
+            .collect()
+    };
+
+    let mut current_page_img: Option<PageBuf> = None;
+    let mut current_page_scale: f32 = 1.0;
+    let mut current_region: Option<RegionSpec> = None;
+    let mut unpacked_count = 0usize;
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if let (Some(reg), Some(page)) = (current_region.take(), current_page_img.as_ref()) {
+                flush_region(reg, page, current_page_scale, out_dir, &mut unpacked_count)?;
+            }
+            current_page_img = None;
+            current_page_scale = 1.0;
+            continue;
+        }
+
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim();
+            let val = v.trim();
+            if current_region.is_none() {
+                if key == "scale" {
+                    if let Ok(sc) = val.parse::<f32>() {
+                        if sc > 0.05 && sc <= 8.0 {
+                            current_page_scale = sc;
+                        }
+                    }
+                }
+            } else if let Some(reg) = current_region.as_mut() {
+                match key {
+                    "bounds" => {
+                        let nums = parse_u32s(val);
+                        if nums.len() >= 4 {
+                            reg.x = nums[0];
+                            reg.y = nums[1];
+                            reg.w = nums[2];
+                            reg.h = nums[3];
+                        }
+                    }
+                    "offsets" => {
+                        let nums = parse_u32s(val);
+                        if nums.len() >= 4 {
+                            reg.off_x = nums[0];
+                            reg.off_y = nums[1];
+                            reg.orig_w = nums[2];
+                            reg.orig_h = nums[3];
+                        }
+                    }
+                    "xy" => {
+                        let nums = parse_u32s(val);
+                        if nums.len() >= 2 {
+                            reg.x = nums[0];
+                            reg.y = nums[1];
+                        }
+                    }
+                    "size" => {
+                        let nums = parse_u32s(val);
+                        if nums.len() >= 2 {
+                            reg.w = nums[0];
+                            reg.h = nums[1];
+                        }
+                    }
+                    "orig" => {
+                        let nums = parse_u32s(val);
+                        if nums.len() >= 2 {
+                            reg.orig_w = nums[0];
+                            reg.orig_h = nums[1];
+                        }
+                    }
+                    "offset" => {
+                        let nums = parse_u32s(val);
+                        if nums.len() >= 2 {
+                            reg.off_x = nums[0];
+                            reg.off_y = nums[1];
+                        }
+                    }
+                    "rotate" => {
+                        reg.rotate_deg = match val {
+                            "true" | "90" => 90,
+                            "180" => 180,
+                            "270" => 270,
+                            _ => 0,
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+
+        if current_page_img.is_none() {
+            let img_path = atlas_dir.join(trimmed);
+            let loaded = crate::media::load_image_rgba(&img_path.to_string_lossy())
+                .map_err(|e| format!("open atlas page {:?} failed: {e}", img_path))?;
+            current_page_img = Some(PageBuf {
+                w: loaded.width,
+                h: loaded.height,
+                rgba: loaded.pixels.clone(),
+            });
+            current_page_scale = 1.0;
+        } else {
+            if let (Some(reg), Some(page)) = (current_region.take(), current_page_img.as_ref()) {
+                flush_region(reg, page, current_page_scale, out_dir, &mut unpacked_count)?;
+            }
+            current_region = Some(RegionSpec {
+                name: trimmed.to_owned(),
+                ..Default::default()
+            });
+        }
+    }
+
+    if let (Some(reg), Some(page)) = (current_region.take(), current_page_img.as_ref()) {
+        flush_region(reg, page, current_page_scale, out_dir, &mut unpacked_count)?;
+    }
+
+    Ok(unpacked_count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,5 +1070,35 @@ mod tests {
             &rig.attachments[1].visual,
             BoneAttachmentShape::SlotSprite { cues, .. } if cues.len() == 2 && (cues[1].0 - 6.0).abs() < 0.01
         ));
+    }
+
+    #[test]
+    fn unpacks_spine4_atlas_including_rotated_and_scaled_regions() {
+        let tmp = std::env::temp_dir().join("yanshi_spine_atlas_ut");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let page_path = tmp.join("sheet.png");
+        let mut rgba = vec![0u8; 64 * 64 * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[220, 80, 40, 255]);
+        }
+        std::fs::write(&page_path, yanshi_render::png::encode_png(64, 64, &rgba).unwrap()).unwrap();
+
+        let atlas_path = tmp.join("sheet.atlas");
+        std::fs::write(
+            &atlas_path,
+            "sheet.png\n\tsize: 64, 64\n\tscale: 0.5\nhead\n\tbounds: 2, 2, 10, 12\narm\n\tbounds: 20, 2, 8, 16\n\trotate: 90\n",
+        )
+        .unwrap();
+
+        let out_dir = tmp.join("out");
+        let count = unpack_spine_atlas(&atlas_path, &out_dir).expect("unpack atlas");
+        assert_eq!(count, 2);
+        let head = crate::media::load_image_rgba(&out_dir.join("head.png").to_string_lossy()).unwrap();
+        assert_eq!(head.width, 20); // 10 / 0.5
+        assert_eq!(head.height, 24); // 12 / 0.5
+        let arm = crate::media::load_image_rgba(&out_dir.join("arm.png").to_string_lossy()).unwrap();
+        assert_eq!(arm.width, 16); // 8 / 0.5 after 90° restore
+        assert_eq!(arm.height, 32); // 16 / 0.5
     }
 }
