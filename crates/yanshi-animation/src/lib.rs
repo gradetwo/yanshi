@@ -26,7 +26,7 @@ pub mod text_and_fx;
 pub mod atmosphere_and_gauges;
 pub mod warp_and_vfx;
 
-pub use text_and_fx::{CastShadow, DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleKind, Reflection, RimLight, TextAlign, TextStaggerMode, TrackColorAdjust};
+pub use text_and_fx::{CastShadow, ChromaKey, DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleKind, Reflection, RimLight, TextAlign, TextStaggerMode, TrackColorAdjust};
 pub mod timeline;
 
 pub use camera::{Camera2D, CameraSample};
@@ -37,7 +37,7 @@ pub use mesh_skinning::{
     build_auto_grid_mesh, compute_auto_bone_weights, deform_vertices_lbs, rasterize_textured_mesh, SkinnedMeshData,
 };
 pub use rig::{
-    BoneAttachment, BoneAttachmentShape, BoneDef, FabrikIkConstraint, Rig2D, SolvedBone, SpringBoneConfig, TwoBoneIkConstraint,
+    BoneAttachment, BoneAttachmentShape, BoneDef, FabrikIkConstraint, FootLockConstraint, FootPlantSpan, Rig2D, SolvedBone, SpringBoneConfig, TwoBoneIkConstraint,
 };
 pub use skelform::{convert_skelform_armature, import_skelform_armature_json, SkelFormArmature};
 pub use media::{extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles, parse_ass, parse_srt, LoadedRgba, SubtitleCue};

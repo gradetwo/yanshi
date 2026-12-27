@@ -259,9 +259,11 @@ fn build_cat_rig(cat_png: &str, total_frames: u32) -> Rig2D {
         bones,
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
+        foot_locks: Vec::new(),
         attachments: vec![BoneAttachment {
             bone_id: "spine".into(),
             z_order: 0,
+            z_order_track: None,
             visual: BoneAttachmentShape::TexturedMesh {
                 file_path: Some(cat_png.to_owned()),
                 rgba_b64: None,
@@ -406,9 +408,11 @@ fn build_mouse_rig(mouse_png: &str, total_frames: u32) -> Rig2D {
         bones,
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
+        foot_locks: Vec::new(),
         attachments: vec![BoneAttachment {
             bone_id: "body".into(),
             z_order: 0,
+            z_order_track: None,
             visual: BoneAttachmentShape::TexturedMesh {
                 file_path: Some(mouse_png.to_owned()),
                 rgba_b64: None,

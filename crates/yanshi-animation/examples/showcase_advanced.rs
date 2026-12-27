@@ -276,11 +276,13 @@ fn main() {
         ],
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
+        foot_locks: Vec::new(),
         attachments: vec![
             // 多骨骼平滑蒙皮朱红飘带
             BoneAttachment {
                 bone_id: "shoulder".into(),
                 z_order: 2,
+            z_order_track: None,
                 visual: BoneAttachmentShape::SkinnedRibbon {
                     bone_ids: vec![
                         "shoulder".into(),
@@ -299,6 +301,7 @@ fn main() {
             BoneAttachment {
                 bone_id: "shoulder".into(),
                 z_order: 3,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Polygon {
                     points: vec![
                         [-36.0, 0.0],
@@ -314,6 +317,7 @@ fn main() {
             BoneAttachment {
                 bone_id: "shoulder".into(),
                 z_order: 4,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Circle {
                     offset_x: -6.0,
                     offset_y: -48.0,

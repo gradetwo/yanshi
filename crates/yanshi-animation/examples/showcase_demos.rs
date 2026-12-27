@@ -829,10 +829,12 @@ fn build_demo2(asset_dir: &Path) -> AnimationProject {
         ],
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
+        foot_locks: Vec::new(),
         attachments: vec![
             BoneAttachment {
                 bone_id: "torso".to_owned(),
                 z_order: 1,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Sprite {
                     file_path: Some(asset_dir.join("hero_torso.png").to_string_lossy().into_owned()),
                     rgba_b64: None,
@@ -850,6 +852,7 @@ fn build_demo2(asset_dir: &Path) -> AnimationProject {
             BoneAttachment {
                 bone_id: "arm_blade".to_owned(),
                 z_order: 3,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Sprite {
                     file_path: Some(asset_dir.join("hero_blade.png").to_string_lossy().into_owned()),
                     rgba_b64: None,
@@ -991,6 +994,7 @@ fn build_demo3(asset_dir: &Path, ref_video_path: &Path) -> ShotSequence {
             speed: 1.0,
             loop_mode: LoopMode::Loop,
             source_fps: Some(FPS),
+            time_remap: None,
         },
     ));
     let mut s1_badge = make_track(
@@ -1085,6 +1089,7 @@ fn build_demo3(asset_dir: &Path, ref_video_path: &Path) -> ShotSequence {
             hold: 2,
             loop_mode: LoopMode::Loop,
             start_frame_offset: 0,
+            time_remap: None,
         },
     );
     s2_seq.transform = AnimTrack::constant(Transform2D { tx: 0.0, ty: 20.0, ..Default::default() });

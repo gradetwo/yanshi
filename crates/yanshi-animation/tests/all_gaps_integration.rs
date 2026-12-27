@@ -143,6 +143,7 @@ fn test_all_new_tracks_and_vfx_render_distinct_frames() {
             hold: 2,
             loop_mode: LoopMode::Loop,
             start_frame_offset: 0,
+            time_remap: None,
         },
     );
     t_seq.transform = AnimTrack::constant(Transform2D {
@@ -252,9 +253,11 @@ fn test_all_new_tracks_and_vfx_render_distinct_frames() {
         }],
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
+        foot_locks: Vec::new(),
         attachments: vec![BoneAttachment {
             bone_id: "root".to_owned(),
             z_order: 1,
+            z_order_track: None,
             visual: BoneAttachmentShape::Sprite {
                 file_path: Some(sprite_path.to_string_lossy().into_owned()),
                 rgba_b64: None,

@@ -332,6 +332,7 @@ where
                     attachments.push(BoneAttachment {
                         bone_id: bone_str_id.clone(),
                         z_order: b.zindex,
+            z_order_track: None,
                         visual: BoneAttachmentShape::TexturedMesh {
                             file_path: Some(file_path),
                             rgba_b64: None,
@@ -358,6 +359,7 @@ where
                     attachments.push(BoneAttachment {
                         bone_id: bone_str_id.clone(),
                         z_order: b.zindex,
+            z_order_track: None,
                         visual: BoneAttachmentShape::Sprite {
                             file_path: Some(file_path),
                             rgba_b64: None,
@@ -381,6 +383,7 @@ where
         bones,
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
+        foot_locks: Vec::new(),
         attachments,
     }
 }

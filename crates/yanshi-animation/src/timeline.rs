@@ -400,6 +400,9 @@ pub enum TrackKind {
         loop_mode: LoopMode,
         #[serde(default)]
         start_frame_offset: u32,
+        /// 可选非线性时间重映射曲线（时间轴帧号 → 源序列帧号，支持变速、定格、倒放）。
+        #[serde(default)]
+        time_remap: Option<AnimTrack<f32>>,
     },
     /// 外部视频片段轨（通过 ffmpeg 按帧率缓存抽帧，支持起止裁剪、倍速与循环）。
     VideoClip {
@@ -414,6 +417,9 @@ pub enum TrackKind {
         loop_mode: LoopMode,
         #[serde(default)]
         source_fps: Option<u32>,
+        /// 可选非线性时间重映射曲线（时间轴帧号 → 源视频帧索引，支持慢动作/定格/倒放）。
+        #[serde(default)]
+        time_remap: Option<AnimTrack<f32>>,
     },
     /// 部件替换轨（Slot/Switch：口型 A/I/U/E/O、眨眼、表情与手势按帧瞬切）。
     SlotSwitch {

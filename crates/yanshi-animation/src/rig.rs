@@ -151,6 +151,37 @@ fn default_fabrik_iterations() -> u32 {
     10
 }
 
+/// 单次脚掌落地钉住区间（消除 2D 骨骼动画滑步 Foot Skating）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FootPlantSpan {
+    /// 落地钉脚起始帧（含）。
+    pub start_frame: f32,
+    /// 离地抬脚结束帧（含）。
+    pub end_frame: f32,
+    /// 脚掌钉在地面上的骨架空间 X 坐标。
+    pub lock_x: f32,
+    /// 地面 Y 坐标。
+    pub ground_y: f32,
+    /// 进出锁定区间的平滑混合帧数（默认 2.0 帧）。
+    #[serde(default = "default_foot_blend")]
+    pub blend_frames: f32,
+}
+
+fn default_foot_blend() -> f32 {
+    2.0
+}
+
+/// 地面接触钉脚 2-Bone IK 约束：在每个落地区间自动将足尖锁死在指定地面坐标。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FootLockConstraint {
+    pub upper_bone_id: String,
+    pub lower_bone_id: String,
+    #[serde(default = "default_bend_dir")]
+    pub bend_dir: f32,
+    #[serde(default)]
+    pub plants: Vec<FootPlantSpan>,
+}
+
 /// 挂载在骨骼上的可视化部件（卡通胶囊、圆形头部、多边形服装、刚体贴图、丝带或 2D 位图三角网格蒙皮）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case")]
@@ -258,6 +289,30 @@ pub enum BoneAttachmentShape {
         #[serde(default)]
         custom_mesh: Option<SkinnedMeshData>,
     },
+    /// 骨骼级表情/手势/部件槽位切换（按帧瞬切 PNG，如眨眼、张嘴、换手型）。
+    SlotSprite {
+        /// 槽位名 → 图片路径映射。
+        slots: BTreeMap<String, String>,
+        /// 按帧号触发的切槽事件 `(frame, slot_name)`。
+        #[serde(default)]
+        cues: Vec<(f32, String)>,
+        #[serde(default)]
+        default_slot: Option<String>,
+        #[serde(default)]
+        offset_x: f32,
+        #[serde(default)]
+        offset_y: f32,
+        #[serde(default = "default_one_f32")]
+        scale_x: f32,
+        #[serde(default = "default_one_f32")]
+        scale_y: f32,
+        #[serde(default = "default_half_f32")]
+        anchor_x: f32,
+        #[serde(default = "default_half_f32")]
+        anchor_y: f32,
+        #[serde(default)]
+        rot_offset_deg: f32,
+    },
 }
 
 fn default_one_f32() -> f32 {
@@ -276,12 +331,25 @@ fn default_max_influences() -> u8 {
     4
 }
 
-/// 骨骼挂载件。
+/// 骨骼挂载件（支持静态 `z_order` 与动态关键帧 `z_order_track` 遮挡顺序切换）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoneAttachment {
     pub bone_id: String,
     pub z_order: i32,
+    /// 可选动态绘制顺序轨道（非空时在指定帧覆盖静态 `z_order`，支持肢体前后穿插）。
+    #[serde(default)]
+    pub z_order_track: Option<AnimTrack<f32>>,
     pub visual: BoneAttachmentShape,
+}
+
+impl BoneAttachment {
+    #[must_use]
+    pub fn z_order_at(&self, frame: f32) -> i32 {
+        self.z_order_track
+            .as_ref()
+            .map(|t| t.sample(frame).round() as i32)
+            .unwrap_or(self.z_order)
+    }
 }
 
 /// 完整 2D 角色骨架定义。
@@ -292,6 +360,8 @@ pub struct Rig2D {
     pub ik_constraints: Vec<TwoBoneIkConstraint>,
     #[serde(default)]
     pub fabrik_constraints: Vec<FabrikIkConstraint>,
+    #[serde(default)]
+    pub foot_locks: Vec<FootLockConstraint>,
     #[serde(default)]
     pub attachments: Vec<BoneAttachment>,
 }
@@ -500,6 +570,68 @@ impl Rig2D {
                     local_angles.insert(bid.clone(), blended_world - prev_world_deg);
                     prev_world_deg = blended_world;
                 }
+                solved = self.solve_fk(&local_angles, Some(frame));
+            }
+        }
+
+        // 第四遍：应用地面接触钉脚约束（FootLock），消除落地滑步
+        if !self.foot_locks.is_empty() {
+            for fl in &self.foot_locks {
+                let Some(upper_def) = self.bones.iter().find(|b| b.id == fl.upper_bone_id) else {
+                    continue;
+                };
+                let Some(lower_def) = self.bones.iter().find(|b| b.id == fl.lower_bone_id) else {
+                    continue;
+                };
+                let Some(upper_pose) = solved.get(&fl.upper_bone_id).copied() else {
+                    continue;
+                };
+                let mut active: Option<(FootPlantSpan, f32)> = None;
+                for span in &fl.plants {
+                    let b = span.blend_frames.max(0.0);
+                    let w = if frame >= span.start_frame && frame <= span.end_frame {
+                        1.0
+                    } else if b > 1e-4 && frame >= span.start_frame - b && frame < span.start_frame {
+                        (frame - (span.start_frame - b)) / b
+                    } else if b > 1e-4 && frame > span.end_frame && frame <= span.end_frame + b {
+                        1.0 - (frame - span.end_frame) / b
+                    } else {
+                        0.0
+                    };
+                    if w > active.map(|(_, aw)| aw).unwrap_or(0.0) {
+                        active = Some((*span, w.clamp(0.0, 1.0)));
+                    }
+                }
+                let Some((span, w)) = active else {
+                    continue;
+                };
+                if w <= 1e-4 {
+                    continue;
+                }
+                let parent_world_angle = upper_def
+                    .parent
+                    .as_ref()
+                    .and_then(|pid| solved.get(pid))
+                    .map(|p| p.world_angle_deg)
+                    .unwrap_or(0.0);
+                let (ik_upper_world, ik_lower_rel) = solve_two_bone_ik(
+                    upper_pose.start_x,
+                    upper_pose.start_y,
+                    upper_def.length.max(1e-3),
+                    lower_def.length.max(1e-3),
+                    span.lock_x,
+                    span.ground_y,
+                    fl.bend_dir,
+                );
+                let orig_upper_local = local_angles.get(&fl.upper_bone_id).copied().unwrap_or(0.0);
+                let orig_lower_local = local_angles.get(&fl.lower_bone_id).copied().unwrap_or(0.0);
+                let target_upper_local = ik_upper_world - parent_world_angle;
+                let blended_upper =
+                    orig_upper_local + shortest_angle_delta_deg(orig_upper_local, target_upper_local) * w;
+                let blended_lower =
+                    orig_lower_local + shortest_angle_delta_deg(orig_lower_local, ik_lower_rel) * w;
+                local_angles.insert(fl.upper_bone_id.clone(), blended_upper);
+                local_angles.insert(fl.lower_bone_id.clone(), blended_lower);
                 solved = self.solve_fk(&local_angles, Some(frame));
             }
         }
@@ -781,6 +913,59 @@ mod tests {
         assert!((b_pose.start_x - 120.0).abs() < 1e-3);
         assert!((b_pose.start_y - 85.0).abs() < 1e-3);
         assert!((b_pose.end_x - 190.0).abs() < 1e-3, "end_x={}", b_pose.end_x);
+    }
+
+    #[test]
+    fn foot_lock_pins_foot_tip_to_ground_during_stance_phase() {
+        use crate::keyframe::{Easing, Keyframe};
+        let rig = Rig2D {
+            bones: vec![
+                BoneDef {
+                    id: "thigh".into(),
+                    local_x: 100.0,
+                    local_y: 100.0,
+                    length: 50.0,
+                    angle_deg: AnimTrack::constant(45.0),
+                    offset_x: Some(AnimTrack::from_keyframes(
+                        0.0,
+                        vec![
+                            Keyframe { frame: 0.0, value: 0.0, easing: Easing::Linear },
+                            Keyframe { frame: 10.0, value: 30.0, easing: Easing::Linear },
+                        ],
+                    )),
+                    ..Default::default()
+                },
+                BoneDef {
+                    id: "shin".into(),
+                    parent: Some("thigh".into()),
+                    local_x: 50.0,
+                    local_y: 0.0,
+                    length: 50.0,
+                    angle_deg: AnimTrack::constant(0.0),
+                    ..Default::default()
+                },
+            ],
+            foot_locks: vec![FootLockConstraint {
+                upper_bone_id: "thigh".into(),
+                lower_bone_id: "shin".into(),
+                bend_dir: 1.0,
+                plants: vec![FootPlantSpan {
+                    start_frame: 0.0,
+                    end_frame: 10.0,
+                    lock_x: 140.0,
+                    ground_y: 180.0,
+                    blend_frames: 2.0,
+                }],
+            }],
+            ..Default::default()
+        };
+        let p0 = rig.evaluate(0.0);
+        let p10 = rig.evaluate(10.0);
+        let f0 = p0.get("shin").unwrap();
+        let f10 = p10.get("shin").unwrap();
+        // Even though the hip moved +30px horizontally, the foot tip stays nailed to (140, 180)!
+        assert!((f0.end_x - 140.0).abs() < 0.5 && (f0.end_y - 180.0).abs() < 0.5);
+        assert!((f10.end_x - 140.0).abs() < 0.5 && (f10.end_y - 180.0).abs() < 0.5);
     }
 
     #[test]

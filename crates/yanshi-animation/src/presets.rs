@@ -424,10 +424,12 @@ pub fn tadpoles_looking_for_mama(
             bend_dir: -1.0,
         }],
         fabrik_constraints: Vec::new(),
+        foot_locks: Vec::new(),
         attachments: vec![
             BoneAttachment {
                 bone_id: "upper_leg".into(),
                 z_order: 1,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Capsule {
                     radius_start: 8.5 * sx,
                     radius_end: 5.5 * sx,
@@ -437,6 +439,7 @@ pub fn tadpoles_looking_for_mama(
             BoneAttachment {
                 bone_id: "lower_leg".into(),
                 z_order: 2,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Capsule {
                     radius_start: 5.0 * sx,
                     radius_end: 3.5 * sx,
@@ -446,6 +449,7 @@ pub fn tadpoles_looking_for_mama(
             BoneAttachment {
                 bone_id: "body".into(),
                 z_order: 3,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Capsule {
                     radius_start: 19.0 * sx,
                     radius_end: 14.0 * sx,
@@ -456,6 +460,7 @@ pub fn tadpoles_looking_for_mama(
             BoneAttachment {
                 bone_id: "body".into(),
                 z_order: 4,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Circle {
                     offset_x: 16.0 * sx,
                     offset_y: -7.0 * sy,
@@ -958,11 +963,13 @@ fn build_ink_tadpole_rig(
         ],
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
+        foot_locks: Vec::new(),
         attachments: vec![
             // 淡淡水墨晕边（柔和墨韵）
             BoneAttachment {
                 bone_id: "head".into(),
                 z_order: 1,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Circle {
                     offset_x: 0.0,
                     offset_y: 0.0,
@@ -974,6 +981,7 @@ fn build_ink_tadpole_rig(
             BoneAttachment {
                 bone_id: "head".into(),
                 z_order: 2,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Capsule {
                     radius_start: 7.4 * scale,
                     radius_end: 5.2 * scale,
@@ -984,6 +992,7 @@ fn build_ink_tadpole_rig(
             BoneAttachment {
                 bone_id: "tail1".into(),
                 z_order: 3,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Capsule {
                     radius_start: 4.0 * scale,
                     radius_end: 2.4 * scale,
@@ -993,6 +1002,7 @@ fn build_ink_tadpole_rig(
             BoneAttachment {
                 bone_id: "tail2".into(),
                 z_order: 4,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Capsule {
                     radius_start: 2.3 * scale,
                     radius_end: 1.4 * scale,
@@ -1002,6 +1012,7 @@ fn build_ink_tadpole_rig(
             BoneAttachment {
                 bone_id: "tail3".into(),
                 z_order: 5,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Capsule {
                     radius_start: 1.3 * scale,
                     radius_end: 0.6 * scale,
@@ -1609,10 +1620,12 @@ pub fn cartoon_rig_bounce(
             bend_dir: 1.0,
         }],
         fabrik_constraints: Vec::new(),
+        foot_locks: Vec::new(),
         attachments: vec![
             BoneAttachment {
                 bone_id: "torso".into(),
                 z_order: 1,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Capsule {
                     radius_start: 22.0 * sx,
                     radius_end: 18.0 * sx,
@@ -1622,6 +1635,7 @@ pub fn cartoon_rig_bounce(
             BoneAttachment {
                 bone_id: "torso".into(),
                 z_order: 2,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Circle {
                     offset_x: 92.0 * sy,
                     offset_y: 0.0,
@@ -1632,6 +1646,7 @@ pub fn cartoon_rig_bounce(
             BoneAttachment {
                 bone_id: "upper_arm".into(),
                 z_order: 3,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Capsule {
                     radius_start: 8.5 * sx,
                     radius_end: 7.5 * sx,
@@ -1641,6 +1656,7 @@ pub fn cartoon_rig_bounce(
             BoneAttachment {
                 bone_id: "forearm".into(),
                 z_order: 4,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Capsule {
                     radius_start: 7.5 * sx,
                     radius_end: 6.5 * sx,

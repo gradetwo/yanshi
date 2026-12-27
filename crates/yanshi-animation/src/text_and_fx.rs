@@ -313,6 +313,46 @@ pub struct LayerEffects {
     /// 单轨道独立调色（亮度/对比度/饱和度/色相偏移）。
     #[serde(default)]
     pub color_adjust: Option<TrackColorAdjust>,
+    /// 实时绿幕/蓝幕/白纸色度抠像（支持溢色抑制与可选边缘洪泛去背，在投影/轮廓光之前生效）。
+    #[serde(default)]
+    pub chroma_key: Option<ChromaKey>,
+}
+
+/// 绿幕/蓝幕/白纸实时色度抠像配置。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ChromaKey {
+    /// 目标抠除色 RGB（默认纯绿 `[0, 255, 0]`；白纸手绘稿可设 `[255, 255, 255]`）。
+    #[serde(default = "default_chroma_key_color")]
+    pub key_color: [u8; 3],
+    /// 归一化欧氏色距容差 `0.0..=1.0`（默认 0.18）。
+    #[serde(default = "default_chroma_tolerance")]
+    pub tolerance: f32,
+    /// 边缘羽化过渡带宽 `0.0..=0.5`（默认 0.08）。
+    #[serde(default = "default_chroma_softness")]
+    pub softness: f32,
+    /// 溢色抑制强度 `0.0..=1.0`（消除绿/蓝幕边缘色边，默认 0.65）。
+    #[serde(default = "default_chroma_despill")]
+    pub despill: f32,
+    /// 为 `true` 时仅抠除与画面四边连通的背景区域（保护白纸手绘角色内部的白毛/眼白）。
+    #[serde(default)]
+    pub border_flood_only: bool,
+}
+
+fn default_chroma_key_color() -> [u8; 3] { [0, 255, 0] }
+fn default_chroma_tolerance() -> f32 { 0.18 }
+fn default_chroma_softness() -> f32 { 0.08 }
+fn default_chroma_despill() -> f32 { 0.65 }
+
+impl Default for ChromaKey {
+    fn default() -> Self {
+        Self {
+            key_color: default_chroma_key_color(),
+            tolerance: default_chroma_tolerance(),
+            softness: default_chroma_softness(),
+            despill: default_chroma_despill(),
+            border_flood_only: false,
+        }
+    }
 }
 
 fn default_turb_scale() -> f32 { 48.0 }
@@ -342,6 +382,7 @@ impl LayerEffects {
             && self.rim_light.is_none()
             && self.cast_shadow.is_none()
             && self.color_adjust.is_none()
+            && self.chroma_key.is_none()
     }
 
     #[must_use]
@@ -370,6 +411,7 @@ impl LayerEffects {
             || self.tint_color.is_some_and(|c| c[3] > 0)
             || self.cast_shadow.is_some()
             || self.color_adjust.is_some()
+            || self.chroma_key.is_some()
             || self.rim_light.is_some_and(|r| !r.follow_point_light)
     }
 }
@@ -1561,6 +1603,11 @@ pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEf
         return;
     }
 
+    // -2. 实时绿幕/白纸色度抠像（最先执行，确保后续投影/轮廓光/泛光贴合抠像后的真实轮廓）
+    if let Some(ck) = fx.chroma_key {
+        apply_chroma_key_in_place(buf, w, h, ck);
+    }
+
     // -1. 单轨道独立调色（亮度/对比度/饱和度/色相偏移）
     if let Some(adj) = fx.color_adjust {
         apply_track_color_adjust_in_place(buf, adj);
@@ -2262,6 +2309,105 @@ pub fn apply_cast_shadow_in_place(buf: &mut [u8], w: u32, h: u32, cs: CastShadow
     }
 }
 
+
+/// 实时色度/白纸抠像（支持边缘羽化、绿/蓝幕溢色抑制与可选四边连通洪泛去背）。
+pub fn apply_chroma_key_in_place(buf: &mut [u8], w: u32, h: u32, ck: ChromaKey) {
+    let total = (w as usize) * (h as usize);
+    if total == 0 || buf.len() < total * 4 {
+        return;
+    }
+    let kr = ck.key_color[0] as f32 / 255.0;
+    let kg = ck.key_color[1] as f32 / 255.0;
+    let kb = ck.key_color[2] as f32 / 255.0;
+    let tol = ck.tolerance.clamp(0.01, 1.0);
+    let soft = ck.softness.clamp(0.0, 0.5);
+    let max_d = tol + soft;
+    let despill = ck.despill.clamp(0.0, 1.0);
+    // 归一化 RGB 最大欧氏距离 sqrt(3)
+    const INV_SQRT3: f32 = 0.577_350_26;
+
+    let color_dist = |px: &[u8]| -> f32 {
+        let dr = px[0] as f32 / 255.0 - kr;
+        let dg = px[1] as f32 / 255.0 - kg;
+        let db = px[2] as f32 / 255.0 - kb;
+        (dr * dr + dg * dg + db * db).sqrt() * INV_SQRT3
+    };
+
+    let mask: Option<Vec<bool>> = if ck.border_flood_only {
+        let mut visited = vec![false; total];
+        let mut queue = std::collections::VecDeque::new();
+        let wi = w as usize;
+        let hi = h as usize;
+        let try_push = |x: usize, y: usize, vis: &mut [bool], q: &mut std::collections::VecDeque<(usize, usize)>| {
+            let idx = y * wi + x;
+            if !vis[idx] && color_dist(&buf[idx * 4..idx * 4 + 4]) <= max_d {
+                vis[idx] = true;
+                q.push_back((x, y));
+            }
+        };
+        for x in 0..wi {
+            try_push(x, 0, &mut visited, &mut queue);
+            if hi > 1 {
+                try_push(x, hi - 1, &mut visited, &mut queue);
+            }
+        }
+        for y in 0..hi {
+            try_push(0, y, &mut visited, &mut queue);
+            if wi > 1 {
+                try_push(wi - 1, y, &mut visited, &mut queue);
+            }
+        }
+        while let Some((x, y)) = queue.pop_front() {
+            if x > 0 { try_push(x - 1, y, &mut visited, &mut queue); }
+            if x + 1 < wi { try_push(x + 1, y, &mut visited, &mut queue); }
+            if y > 0 { try_push(x, y - 1, &mut visited, &mut queue); }
+            if y + 1 < hi { try_push(x, y + 1, &mut visited, &mut queue); }
+        }
+        Some(visited)
+    } else {
+        None
+    };
+
+    let is_green_key = ck.key_color[1] > ck.key_color[0].saturating_add(40)
+        && ck.key_color[1] > ck.key_color[2].saturating_add(40);
+    let is_blue_key = ck.key_color[2] > ck.key_color[0].saturating_add(40)
+        && ck.key_color[2] > ck.key_color[1].saturating_add(40);
+
+    for i in 0..total {
+        if let Some(m) = &mask {
+            if !m[i] {
+                continue;
+            }
+        }
+        let px = &mut buf[i * 4..i * 4 + 4];
+        if px[3] == 0 {
+            continue;
+        }
+        let d = color_dist(px);
+        if d <= tol {
+            px[3] = 0;
+        } else if soft > 1e-5 && d < max_d {
+            let factor = ((d - tol) / soft).clamp(0.0, 1.0);
+            px[3] = (px[3] as f32 * factor).round().clamp(0.0, 255.0) as u8;
+            if despill > 1e-4 {
+                if is_green_key {
+                    let avg_rb = ((u16::from(px[0]) + u16::from(px[2])) / 2) as u8;
+                    if px[1] > avg_rb {
+                        let excess = (px[1] - avg_rb) as f32 * despill * (1.0 - factor);
+                        px[1] = (px[1] as f32 - excess).clamp(0.0, 255.0) as u8;
+                    }
+                } else if is_blue_key {
+                    let avg_rg = ((u16::from(px[0]) + u16::from(px[1])) / 2) as u8;
+                    if px[2] > avg_rg {
+                        let excess = (px[2] - avg_rg) as f32 * despill * (1.0 - factor);
+                        px[2] = (px[2] as f32 - excess).clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2351,6 +2497,39 @@ mod tests {
             painted_v > 200,
             "vertical CJK text should paint pixels: {painted_v}"
         );
+    }
+
+    #[test]
+    fn chroma_key_border_flood_preserves_inner_white_pixels() {
+        let mut buf = vec![255u8; 16 * 16 * 4];
+        // Draw dark outline box (4..12) enclosing an interior white square (6..10)
+        for y in 4..12 {
+            for x in 4..12 {
+                if x == 4 || x == 11 || y == 4 || y == 11 {
+                    let idx = (y * 16 + x) * 4;
+                    buf[idx] = 20;
+                    buf[idx + 1] = 20;
+                    buf[idx + 2] = 20;
+                    buf[idx + 3] = 255;
+                }
+            }
+        }
+        apply_chroma_key_in_place(
+            &mut buf,
+            16,
+            16,
+            ChromaKey {
+                key_color: [255, 255, 255],
+                tolerance: 0.12,
+                softness: 0.04,
+                despill: 0.0,
+                border_flood_only: true,
+            },
+        );
+        // Outer corner must be transparent
+        assert_eq!(buf[3], 0);
+        // Inner white center (8, 8) must remain opaque!
+        assert_eq!(buf[(8 * 16 + 8) * 4 + 3], 255);
     }
 
     #[test]

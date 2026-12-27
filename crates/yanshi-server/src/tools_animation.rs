@@ -974,6 +974,12 @@ fn parse_layer_effects(val: Option<&Value>, fps: u32, total_frames: u32) -> Resu
             })?),
             None => None,
         },
+        chroma_key: match obj.get("chroma_key").filter(|v| !v.is_null()) {
+            Some(v) => Some(serde_json::from_value::<yanshi_animation::ChromaKey>(v.clone()).map_err(|e| {
+                err_detail!(InvalidArgument, format!("effects.chroma_key 解析失败: {e}（字段: key_color, tolerance, softness, despill, border_flood_only）"))
+            })?),
+            None => None,
+        },
     })
 }
 
@@ -2141,6 +2147,12 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     hold,
                     loop_mode,
                     start_frame_offset,
+                    time_remap: args
+                        .get("time_remap")
+                        .filter(|v| !v.is_null())
+                        .map(|v| serde_json::from_value::<AnimTrack<f32>>(v.clone()))
+                        .transpose()
+                        .map_err(|e| err_detail!(InvalidArgument, format!("解析 time_remap 失败: {e}")))?,
                 }
             }
             "video_clip" | "video" => {
@@ -2166,6 +2178,12 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     speed,
                     loop_mode,
                     source_fps,
+                    time_remap: args
+                        .get("time_remap")
+                        .filter(|v| !v.is_null())
+                        .map(|v| serde_json::from_value::<AnimTrack<f32>>(v.clone()))
+                        .transpose()
+                        .map_err(|e| err_detail!(InvalidArgument, format!("解析 time_remap 失败: {e}")))?,
                 }
             }
             "slot_switch" | "switch" => {

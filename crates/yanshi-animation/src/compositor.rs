@@ -1065,15 +1065,20 @@ impl AnimationEngine {
                     hold,
                     loop_mode,
                     start_frame_offset,
+                    time_remap,
                     ..
                 } => {
                     prepare_scratch_buf(&mut scratch_buf, &mut scratch_dirty, *canvas_w, *canvas_h);
                     if let Some(paths) = self.sequence_paths.get(&track.id) {
+                        let (eff_frame, eff_hold, eff_off) = match time_remap {
+                            Some(tr) => (tr.sample(q_frame_f).max(0.0).round() as u32, 1u32, 0u32),
+                            None => (q_frame, *hold, *start_frame_offset),
+                        };
                         if let Some(idx) = select_sequence_index(
                             paths.len(),
-                            q_frame,
-                            *hold,
-                            *start_frame_offset,
+                            eff_frame,
+                            eff_hold,
+                            eff_off,
                             *loop_mode,
                         ) {
                             if let Ok(img) = load_image_rgba(&paths[idx]) {
@@ -1095,12 +1100,16 @@ impl AnimationEngine {
                     canvas_h,
                     speed,
                     loop_mode,
+                    time_remap,
                     ..
                 } => {
                     prepare_scratch_buf(&mut scratch_buf, &mut scratch_dirty, *canvas_w, *canvas_h);
                     if let Some(paths) = self.sequence_paths.get(&track.id) {
                         let local_f = (q_frame_f - track.in_frame.unwrap_or(0) as f32).max(0.0);
-                        let src_idx_f = (local_f * speed.max(0.05)).floor() as u32;
+                        let src_idx_f = match time_remap {
+                            Some(tr) => tr.sample(q_frame_f).max(0.0).round() as u32,
+                            None => (local_f * speed.max(0.05)).floor() as u32,
+                        };
                         if let Some(idx) = select_sequence_index(paths.len(), src_idx_f, 1, 0, *loop_mode) {
                             if let Ok(img) = load_image_rgba(&paths[idx]) {
                                 blit_fit_rgba(&mut scratch_buf, *canvas_w, *canvas_h, &img.pixels, img.width, img.height);
@@ -2546,7 +2555,7 @@ fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32, fps: f
         None
     };
     let mut order: Vec<usize> = (0..rig.attachments.len()).collect();
-    order.sort_by_key(|&i| (rig.attachments[i].z_order, i));
+    order.sort_by_key(|&i| (rig.attachments[i].z_order_at(frame), i));
 
     for idx in order {
         let att = &rig.attachments[idx];
@@ -2723,6 +2732,48 @@ fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32, fps: f
                         1.0,
                         BlendMode::SrcOver,
                     );
+                }
+            }
+            BoneAttachmentShape::SlotSprite {
+                slots,
+                cues,
+                default_slot,
+                offset_x,
+                offset_y,
+                scale_x,
+                scale_y,
+                anchor_x,
+                anchor_y,
+                rot_offset_deg,
+            } => {
+                let active_key = cues
+                    .iter()
+                    .filter(|(cf, _)| *cf <= frame + 1e-4)
+                    .max_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, k)| k.as_str())
+                    .or(default_slot.as_deref());
+                if let Some(path) = active_key.and_then(|k| slots.get(k)) {
+                    if let Some(img) = load_bitmap_source(Some(path.as_str()), None, 0, 0) {
+                        let ax = img.width as f32 * anchor_x.clamp(0.0, 1.0);
+                        let ay = img.height as f32 * anchor_y.clamp(0.0, 1.0);
+                        let local_tf = Affine2D::translation(*offset_x, *offset_y)
+                            .then_after(Affine2D::rotation_deg(*rot_offset_deg))
+                            .then_after(Affine2D::scale(*scale_x, *scale_y))
+                            .then_after(Affine2D::translation(-ax, -ay));
+                        let sprite_world = bone.world_affine.then_after(local_tf);
+                        composite_affine_layer(
+                            buf,
+                            w,
+                            h,
+                            &img.pixels,
+                            img.width,
+                            img.height,
+                            None,
+                            sprite_world,
+                            1.0,
+                            BlendMode::SrcOver,
+                        );
+                    }
                 }
             }
         }

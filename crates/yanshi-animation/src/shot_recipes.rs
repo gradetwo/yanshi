@@ -1394,10 +1394,12 @@ pub fn recipe_indie_selective_rain(w: u32, h: u32, fps: u32, total_frames: u32) 
         ],
         ik_constraints: Vec::new(),
         fabrik_constraints: Vec::new(),
+        foot_locks: Vec::new(),
         attachments: vec![
             BoneAttachment {
                 bone_id: "neck".into(),
                 z_order: 2,
+            z_order_track: None,
                 visual: BoneAttachmentShape::SkinnedRibbon {
                     bone_ids: vec!["neck".into(), "scarf_mid".into(), "scarf_tip".into()],
                     width_start: hf * 0.065,
@@ -1410,6 +1412,7 @@ pub fn recipe_indie_selective_rain(w: u32, h: u32, fps: u32, total_frames: u32) 
             BoneAttachment {
                 bone_id: "neck".into(),
                 z_order: 1,
+            z_order_track: None,
                 visual: BoneAttachmentShape::Circle {
                     offset_x: -wf * 0.02,
                     offset_y: -hf * 0.07,
