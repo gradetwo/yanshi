@@ -1138,6 +1138,8 @@ fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
         letterbox_ratio: f("letterbox_ratio", 0.0).clamp(0.0, 4.0),
         scanline_strength: f("scanline_strength", 0.0).clamp(0.0, 1.0),
         riso_misalign_px: f("riso_misalign_px", 0.0).clamp(0.0, 8.0),
+        step_print_smear: f("step_print_smear", 0.0).clamp(0.0, 1.2),
+        step_print_angle_deg: f("step_print_angle_deg", -7.0),
     })
 }
 
@@ -1469,6 +1471,8 @@ fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bo
                 TrackKind::ProceduralGauge { .. } => "procedural_gauge",
                 TrackKind::Cable { .. } => "cable",
                 TrackKind::VolumetricRays { .. } => "volumetric_rays",
+                TrackKind::RainGlass { .. } => "rain_glass",
+                TrackKind::WaterReflection { .. } => "water_reflection",
                 TrackKind::Subtitle { .. } => "subtitle",
             };
             json!({
@@ -1665,9 +1669,10 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
         let total_l = layers_meta.len().max(1);
         let region = Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64);
         for (idx, (lid, lname, lz, lopacity)) in layers_meta.into_iter().enumerate() {
-            if let Ok((rw, rh, rgba)) =
-                ctx.workspace
-                    .render_region_raw_active(target_doc_id, region, Some(lid.as_str()))
+            if let Ok((rw, rh, rgba)) = ctx
+                .workspace
+                .document_mut(target_doc_id)
+                .and_then(|d| d.render_region_layer_rgba(region, lid.as_str()))
             {
                 if skip_empty && rgba.chunks_exact(4).all(|px| px[3] == 0) {
                     continue;
@@ -2063,9 +2068,14 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             (doc.state().width, doc.state().height)
         };
         let region = Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64);
-        let (rw, rh, rgba) =
+        let (rw, rh, rgba) = if let Some(lid) = from_layer_id {
             ctx.workspace
-                .render_region_raw_active(target_doc_id, region, from_layer_id)?;
+                .document_mut(target_doc_id)?
+                .render_region_layer_rgba(region, lid)?
+        } else {
+            ctx.workspace
+                .render_region_raw_active(target_doc_id, region, None)?
+        };
         TrackKind::BitmapRgba {
             width: rw,
             height: rh,
@@ -2314,6 +2324,28 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 shimmer_hz: args.get("shimmer_hz").and_then(Value::as_f64).unwrap_or(0.45) as f32,
                 dust_strength: args.get("dust_strength").and_then(Value::as_f64).unwrap_or(0.6) as f32,
                 seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
+            },
+            "rain_glass" | "window_rain" => TrackKind::RainGlass {
+                canvas_w: proj_w,
+                canvas_h: proj_h,
+                drop_count: args.get("drop_count").and_then(Value::as_u64).unwrap_or(85).clamp(1, 320) as u32,
+                speed: args.get("speed").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.05, 8.0) as f32,
+                streak_length: args.get("streak_length").and_then(Value::as_f64).unwrap_or(48.0).clamp(0.0, 260.0) as f32,
+                refraction_tint: parse_rgba4(args.get("refraction_tint").or_else(|| args.get("color")), [188, 224, 246, 255]),
+                bokeh_tint: parse_rgba4(args.get("bokeh_tint"), [252, 206, 138, 255]),
+                intensity: args.get("intensity").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 2.0) as f32,
+                seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
+            },
+            "water_reflection" | "puddle_reflection" => TrackKind::WaterReflection {
+                canvas_w: proj_w,
+                canvas_h: proj_h,
+                horizon_y: parse_coord_flexible(args.get("horizon_y"), proj_h as f32, proj_h as f32 * 0.65),
+                ripple_amp: args.get("ripple_amp").and_then(Value::as_f64).unwrap_or(5.0).clamp(0.0, 40.0) as f32,
+                ripple_freq: args.get("ripple_freq").and_then(Value::as_f64).unwrap_or(0.42).clamp(0.05, 4.0) as f32,
+                ripple_speed: args.get("ripple_speed").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 8.0) as f32,
+                tint: parse_rgba4(args.get("tint").or_else(|| args.get("color")), [16, 28, 42, 255]),
+                reflection_strength: args.get("reflection_strength").and_then(Value::as_f64).unwrap_or(0.82).clamp(0.0, 1.0) as f32,
+                sheen_strength: args.get("sheen_strength").and_then(Value::as_f64).unwrap_or(0.55).clamp(0.0, 1.5) as f32,
             },
             "subtitle" | "srt" => TrackKind::Subtitle {
                 canvas_w: proj_w,
