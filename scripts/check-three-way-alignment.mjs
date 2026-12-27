@@ -15,7 +15,7 @@ const ALIGN_DOC = "docs/three-way-alignment.md";
 const SPEC_BEGIN = "// <gen:tool-specs>";
 const SPEC_END = "// </gen:tool-specs>";
 
-const MISSING_CEILING = 66; // +5 server-only ink-planning tools (plan_wash_strokes, plan_rock_cun, evaluate_stroke_candidates, fit_xieyi_region_strokes, fit_delta_strokes)
+const MISSING_CEILING = 71; // +5 server-only dirty-observation/replay-package tools (observe_dirty, observe_region, locate_dirty_atoms, export_replay_package, inspect_replay_package)
 const DEAD_PARAMS_CEILING = 76; // +24 params of the 4 server-only ink-planning tools above (no local route)
 
 const failures = [];

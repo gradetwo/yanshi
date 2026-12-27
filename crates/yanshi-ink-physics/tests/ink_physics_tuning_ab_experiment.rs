@@ -21,6 +21,7 @@ fn save_raw_rgba(dir: &Path, name: &str, w: u32, h: u32, rgba: &[u8]) {
     fs::write(dir.join(format!("{name}.rgba")), buf).expect("write raw rgba");
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_straight_samples(
     x0: f32,
     y0: f32,

@@ -154,6 +154,7 @@ fn fast_sin_turns(t: f32) -> f32 {
 /// - `along_mm = stroke_arc_mm + dot(p - root, axis)` 保证相邻子步对同一根笔毛采样完全连续，无串珠感；
 /// - `dryness <= 0.02` 或 `t + soft < 0` 时直接返回 `1.0`，确保浓墨/熟宣零针孔白点；
 /// - 干笔时以双频笔毛噪声（`0.6 * bn + 0.4 * bfine`）与纸纹高度按干度动态加权。
+///
 /// 可选物理与光学增强配置（支持逐项独立开关，便于 A/B 对比验证且保持默认基线 100% 兼容）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InkPhysicsTuning {

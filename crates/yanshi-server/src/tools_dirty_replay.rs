@@ -18,9 +18,7 @@ use serde_json::{json, Value};
 use yanshi_core::{Atom, AtomKind, Bbox, Result};
 
 use super::tools_export_guard::{guarded_output_path, DeleteTargetOnFailure};
-use super::{
-    open_doc, optional_bool, optional_count, parse_bbox, require_str, ToolContext,
-};
+use super::{open_doc, optional_bool, optional_count, parse_bbox, require_str, ToolContext};
 use crate::base64;
 use crate::document::Document;
 use crate::timings::CommitPhases;
@@ -88,8 +86,16 @@ impl DirtyRect {
     pub(crate) fn expand(&self, pad_px: u32, doc_w: u32, doc_h: u32) -> Self {
         let x0 = self.x.saturating_sub(pad_px);
         let y0 = self.y.saturating_sub(pad_px);
-        let x1 = self.x.saturating_add(self.w).saturating_add(pad_px).min(doc_w);
-        let y1 = self.y.saturating_add(self.h).saturating_add(pad_px).min(doc_h);
+        let x1 = self
+            .x
+            .saturating_add(self.w)
+            .saturating_add(pad_px)
+            .min(doc_w);
+        let y1 = self
+            .y
+            .saturating_add(self.h)
+            .saturating_add(pad_px)
+            .min(doc_h);
         Self {
             x: x0,
             y: y0,
@@ -176,6 +182,8 @@ impl Default for KeyframePolicy {
     }
 }
 
+type RgbaFrame = (u32, u32, Vec<u8>);
+
 #[derive(Debug, Clone)]
 pub(crate) struct DirtyPatchStep {
     pub atom_seq: u64,
@@ -226,9 +234,7 @@ fn atom_wet_bloom_pad(atom: &Atom) -> Option<f64> {
         .and_then(|o| o.get("data"))
         .or_else(|| atom.payload.get("data"))
         .or_else(|| atom.payload.get("source"));
-    let Some(obj) = data else {
-        return None;
-    };
+    let obj = data?;
     let has_wet = obj
         .get("wet_ink")
         .is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
@@ -279,7 +285,10 @@ fn points_to_bbox(points: &Value, stroke_w: f64) -> Option<Bbox> {
     let mut max_y = f64::NEG_INFINITY;
     for pt in arr {
         let (x, y) = if let Some(obj) = pt.as_object() {
-            (obj.get("x").and_then(Value::as_f64)?, obj.get("y").and_then(Value::as_f64)?)
+            (
+                obj.get("x").and_then(Value::as_f64)?,
+                obj.get("y").and_then(Value::as_f64)?,
+            )
         } else if let Some(pair) = pt.as_array() {
             if pair.len() < 2 {
                 continue;
@@ -288,10 +297,18 @@ fn points_to_bbox(points: &Value, stroke_w: f64) -> Option<Bbox> {
         } else {
             continue;
         };
-        if x < min_x { min_x = x; }
-        if y < min_y { min_y = y; }
-        if x > max_x { max_x = x; }
-        if y > max_y { max_y = y; }
+        if x < min_x {
+            min_x = x;
+        }
+        if y < min_y {
+            min_y = y;
+        }
+        if x > max_x {
+            max_x = x;
+        }
+        if y > max_y {
+            max_y = y;
+        }
     }
     if !min_x.is_finite() || !min_y.is_finite() {
         return None;
@@ -328,8 +345,16 @@ pub(crate) fn extract_atom_dirty_rect_fast(
         .get("region")
         .and_then(value_to_bbox)
         .or_else(|| p.get("bbox").and_then(value_to_bbox))
-        .or_else(|| p.get("data").and_then(|d| d.get("region")).and_then(value_to_bbox))
-        .or_else(|| p.get("data").and_then(|d| d.get("bbox")).and_then(value_to_bbox))
+        .or_else(|| {
+            p.get("data")
+                .and_then(|d| d.get("region"))
+                .and_then(value_to_bbox)
+        })
+        .or_else(|| {
+            p.get("data")
+                .and_then(|d| d.get("bbox"))
+                .and_then(value_to_bbox)
+        })
         .or_else(|| {
             p.get("data")
                 .and_then(|d| d.get("geometry"))
@@ -410,8 +435,9 @@ fn zlib_compress(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut enc = ZlibEncoder::new(Vec::with_capacity(bytes.len() / 3), Compression::fast());
     enc.write_all(bytes)
         .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("补丁压缩失败：{e}")))?;
-    enc.finish()
-        .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("补丁压缩收尾失败：{e}")))
+    enc.finish().map_err(|e| {
+        crate::tools::err_detail!(PreconditionFailed, format!("补丁压缩收尾失败：{e}"))
+    })
 }
 
 fn zlib_decompress(bytes: &[u8], expected_len: usize) -> Result<Vec<u8>> {
@@ -422,7 +448,10 @@ fn zlib_decompress(bytes: &[u8], expected_len: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn flush_compress_batch(batch: &mut Vec<PendingRawPatch>, out: &mut Vec<DirtyPatchStep>) -> Result<()> {
+fn flush_compress_batch(
+    batch: &mut Vec<PendingRawPatch>,
+    out: &mut Vec<DirtyPatchStep>,
+) -> Result<()> {
     if batch.is_empty() {
         return Ok(());
     }
@@ -451,7 +480,7 @@ fn flush_compress_batch(batch: &mut Vec<PendingRawPatch>, out: &mut Vec<DirtyPat
         }
         return Ok(());
     }
-    let chunk_len = (taken.len() + workers - 1) / workers;
+    let chunk_len = taken.len().div_ceil(workers);
     let results: Vec<Result<Vec<DirtyPatchStep>>> = std::thread::scope(|scope| {
         let mut handles = Vec::new();
         let mut iter = taken.into_iter();
@@ -485,7 +514,10 @@ fn flush_compress_batch(batch: &mut Vec<PendingRawPatch>, out: &mut Vec<DirtyPat
             .into_iter()
             .map(|h| {
                 h.join().unwrap_or_else(|_| {
-                    Err(crate::tools::err_detail!(PreconditionFailed, "补丁并行压缩线程异常"))
+                    Err(crate::tools::err_detail!(
+                        PreconditionFailed,
+                        "补丁并行压缩线程异常"
+                    ))
                 })
             })
             .collect()
@@ -549,12 +581,7 @@ pub(crate) fn compute_rgba_diff(a: &[u8], b: &[u8]) -> PixelDiffStats {
     }
 }
 
-fn downscale_rgba_bilinear(
-    src: &[u8],
-    sw: u32,
-    sh: u32,
-    max_dim: u32,
-) -> (u32, u32, f64, Vec<u8>) {
+fn downscale_rgba_bilinear(src: &[u8], sw: u32, sh: u32, max_dim: u32) -> (u32, u32, f64, Vec<u8>) {
     if sw == 0 || sh == 0 || (sw <= max_dim && sh <= max_dim) {
         return (sw, sh, 1.0, src.to_vec());
     }
@@ -589,7 +616,10 @@ fn downscale_rgba_bilinear(
 
 fn parse_rect_arg(args: &Value, key: &str, doc_w: u32, doc_h: u32) -> Result<DirtyRect> {
     let val = args.get(key).ok_or_else(|| {
-        crate::tools::err_detail!(InvalidArgument, format!("缺少参数 `{key}`（格式 {{x,y,w,h}} 或 [x,y,w,h]）"))
+        crate::tools::err_detail!(
+            InvalidArgument,
+            format!("缺少参数 `{key}`（格式 {{x,y,w,h}} 或 [x,y,w,h]）")
+        )
     })?;
     let bbox = if val.is_object() {
         parse_bbox(val)?
@@ -632,7 +662,7 @@ pub(crate) fn replay_dirty_patch_stream(
     to_atom: u64,
     settings: crate::document::DocumentSettings,
     policy: KeyframePolicy,
-) -> Result<(Vec<DirtyPatchStep>, (u32, u32, Vec<u8>))> {
+) -> Result<(Vec<DirtyPatchStep>, RgbaFrame)> {
     let scratch_id = format!("dirty_replay_{}", std::process::id());
     let mut scratch = Document::open(store.clone(), scratch_id, Vec::new(), settings)?;
     let mut steps: Vec<DirtyPatchStep> = Vec::new();
@@ -648,11 +678,8 @@ pub(crate) fn replay_dirty_patch_stream(
         let atom_seq = atom.seq;
         let atom_ts = atom.timestamp;
         let atom_kind = atom.kind.as_str().to_owned();
-        let committed = scratch.commit_segment_as(
-            vec![atom.clone()],
-            true,
-            &mut CommitPhases::default(),
-        )?;
+        let committed =
+            scratch.commit_segment_as(vec![atom.clone()], true, &mut CommitPhases::default())?;
         let (doc_w, doc_h) = (scratch.state().width, scratch.state().height);
         let size_changed = prev_size != (doc_w, doc_h);
         prev_size = (doc_w, doc_h);
@@ -756,11 +783,8 @@ fn scan_dirty_records(
         if atom.seq > to_atom {
             break;
         }
-        let committed = scratch.commit_segment_as(
-            vec![atom.clone()],
-            true,
-            &mut CommitPhases::default(),
-        )?;
+        let committed =
+            scratch.commit_segment_as(vec![atom.clone()], true, &mut CommitPhases::default())?;
         let (doc_w, doc_h) = (scratch.state().width, scratch.state().height);
         let size_changed = prev_size != (doc_w, doc_h);
         prev_size = (doc_w, doc_h);
@@ -818,7 +842,9 @@ fn scan_dirty_records_fast(
 /// 三期：`observe_dirty` — 返回最近 N 步的脏矩形小图 + 坐标 + 原子序号（零重放快路径 + 上下文外扩 + 载荷预算响亮截断）。
 pub(super) fn read_observe_dirty(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let started = Instant::now();
-    let max_steps = optional_count(args, "max_steps")?.unwrap_or(10).clamp(1, 64) as usize;
+    let max_steps = optional_count(args, "max_steps")?
+        .unwrap_or(10)
+        .clamp(1, 64) as usize;
     let context_pad_px = optional_count(args, "context_pad_px")?
         .unwrap_or(DEFAULT_CONTEXT_PAD_PX as u64)
         .min(512) as u32;
@@ -898,8 +924,9 @@ pub(super) fn read_observe_dirty(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             ctx.workspace
                 .render_region_raw_active(&ctx.doc_id, ctx_rect.to_bbox(), None)?;
         let (sw, sh, scale, scaled) = downscale_rgba_bilinear(&rgba, rw, rh, max_dim_px);
-        let png = yanshi_render::png::encode_png(sw, sh, &scaled)
-            .ok_or_else(|| crate::tools::err_detail!(PreconditionFailed, "observe_dirty PNG 编码失败"))?;
+        let png = yanshi_render::png::encode_png(sw, sh, &scaled).ok_or_else(|| {
+            crate::tools::err_detail!(PreconditionFailed, "observe_dirty PNG 编码失败")
+        })?;
         let b64 = base64::encode(&png);
         payload_bytes = b64.len();
         let merged_patch = if payload_bytes > max_payload_bytes {
@@ -948,8 +975,9 @@ pub(super) fn read_observe_dirty(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             ctx.workspace
                 .render_region_raw_active(&ctx.doc_id, ctx_rect.to_bbox(), None)?;
         let (sw, sh, scale, scaled) = downscale_rgba_bilinear(&rgba, rw, rh, max_dim_px);
-        let png = yanshi_render::png::encode_png(sw, sh, &scaled)
-            .ok_or_else(|| crate::tools::err_detail!(PreconditionFailed, "observe_dirty 单步 PNG 编码失败"))?;
+        let png = yanshi_render::png::encode_png(sw, sh, &scaled).ok_or_else(|| {
+            crate::tools::err_detail!(PreconditionFailed, "observe_dirty 单步 PNG 编码失败")
+        })?;
         let b64 = base64::encode(&png);
         if payload_bytes + b64.len() > max_payload_bytes {
             truncated = true;
@@ -1013,7 +1041,9 @@ pub(super) fn read_observe_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             doc.settings().clone(),
         )
     };
-    let at_atom = optional_count(args, "at_atom")?.unwrap_or(head_seq).min(head_seq);
+    let at_atom = optional_count(args, "at_atom")?
+        .unwrap_or(head_seq)
+        .min(head_seq);
     let rect = parse_rect_arg(args, "rect", doc_w, doc_h)?;
 
     let fast_path = at_atom >= head_seq;
@@ -1027,8 +1057,9 @@ pub(super) fn read_observe_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     };
 
     let (sw, sh, scale, scaled) = downscale_rgba_bilinear(&rgba, rw, rh, max_dim_px);
-    let png = yanshi_render::png::encode_png(sw, sh, &scaled)
-        .ok_or_else(|| crate::tools::err_detail!(PreconditionFailed, "observe_region PNG 编码失败"))?;
+    let png = yanshi_render::png::encode_png(sw, sh, &scaled).ok_or_else(|| {
+        crate::tools::err_detail!(PreconditionFailed, "observe_region PNG 编码失败")
+    })?;
     let b64 = base64::encode(&png);
     let payload_bytes = b64.len();
     let (truncated, truncation_reason, png_out) = if payload_bytes > max_payload_bytes {
@@ -1076,7 +1107,9 @@ pub(super) fn read_locate_dirty_atoms(ctx: &mut ToolContext<'_>, args: &Value) -
     };
     let rect = parse_rect_arg(args, "rect", doc_w, doc_h)?;
     let from_atom = optional_count(args, "from_atom")?.unwrap_or(1).max(1);
-    let to_atom = optional_count(args, "to_atom")?.unwrap_or(head_seq).min(head_seq);
+    let to_atom = optional_count(args, "to_atom")?
+        .unwrap_or(head_seq)
+        .min(head_seq);
     let compare_atom = optional_count(args, "compare_atom")?;
     let tolerance = optional_count(args, "tolerance")?.unwrap_or(0).min(255) as u8;
 
@@ -1108,7 +1141,8 @@ pub(super) fn read_locate_dirty_atoms(ctx: &mut ToolContext<'_>, args: &Value) -
             ctx.workspace
                 .render_region_raw_active(&ctx.doc_id, rect.to_bbox(), None)?
         } else {
-            let (_, mut scratch_to) = scan_dirty_records(&store, &atoms, 1, to_atom, settings.clone())?;
+            let (_, mut scratch_to) =
+                scan_dirty_records(&store, &atoms, 1, to_atom, settings.clone())?;
             scratch_to.render_region_raw(rect.to_bbox())?
         };
         let (_, mut scratch_cmp) = scan_dirty_records(&store, &atoms, 1, cmp_seq, settings)?;
@@ -1144,7 +1178,10 @@ pub(super) fn read_locate_dirty_atoms(ctx: &mut ToolContext<'_>, args: &Value) -
 }
 
 /// 二期：`export_replay_package` — 导出确定性脏矩形补丁回放包（`.yanshi-replay`），并行 zlib-rs 压缩 + 可选逐像素自检。
-pub(super) fn write_export_replay_package(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+pub(super) fn write_export_replay_package(
+    ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
     let started = Instant::now();
     let raw_path = require_str(args, "path")?;
     let out_path = guarded_output_path(ctx, &raw_path)?;
@@ -1172,7 +1209,9 @@ pub(super) fn write_export_replay_package(ctx: &mut ToolContext<'_>, args: &Valu
         )
     };
     let from_atom = optional_count(args, "from_atom")?.unwrap_or(1).max(1);
-    let to_atom = optional_count(args, "to_atom")?.unwrap_or(head_seq).min(head_seq);
+    let to_atom = optional_count(args, "to_atom")?
+        .unwrap_or(head_seq)
+        .min(head_seq);
 
     let policy = KeyframePolicy {
         interval_steps: keyframe_interval,
@@ -1197,15 +1236,17 @@ pub(super) fn write_export_replay_package(ctx: &mut ToolContext<'_>, args: &Valu
     };
 
     if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("创建回放包目录失败：{e}")))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            crate::tools::err_detail!(PreconditionFailed, format!("创建回放包目录失败：{e}"))
+        })?;
     }
     let mut guard = DeleteTargetOnFailure::new(Some(out_path.clone()));
-    let file = std::fs::File::create(&out_path)
-        .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("创建回放包文件失败：{e}")))?;
+    let file = std::fs::File::create(&out_path).map_err(|e| {
+        crate::tools::err_detail!(PreconditionFailed, format!("创建回放包文件失败：{e}"))
+    })?;
     let mut zip_w = zip::ZipWriter::new(file);
-    let stored = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored);
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
 
     let mut manifest_steps: Vec<Value> = Vec::with_capacity(steps.len());
     let mut keyframe_count: usize = 0;
@@ -1224,12 +1265,12 @@ pub(super) fn write_export_replay_package(ctx: &mut ToolContext<'_>, args: &Valu
         total_raw_patch_bytes += step.raw_bytes;
 
         let entry_name = format!("patches/seq_{:08}.rgba.zlib", step.atom_seq);
-        zip_w
-            .start_file(&entry_name, stored)
-            .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("写入回放包条目失败：{e}")))?;
-        zip_w
-            .write_all(&step.rgba_zlib)
-            .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("写入补丁数据失败：{e}")))?;
+        zip_w.start_file(&entry_name, stored).map_err(|e| {
+            crate::tools::err_detail!(PreconditionFailed, format!("写入回放包条目失败：{e}"))
+        })?;
+        zip_w.write_all(&step.rgba_zlib).map_err(|e| {
+            crate::tools::err_detail!(PreconditionFailed, format!("写入补丁数据失败：{e}"))
+        })?;
 
         manifest_steps.push(json!({
             "atom_seq": step.atom_seq,
@@ -1260,17 +1301,18 @@ pub(super) fn write_export_replay_package(ctx: &mut ToolContext<'_>, args: &Valu
         },
         "steps": manifest_steps,
     });
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest)
-        .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("序列化 manifest 失败：{e}")))?;
-    zip_w
-        .start_file("manifest.json", stored)
-        .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("写入 manifest 失败：{e}")))?;
-    zip_w
-        .write_all(&manifest_bytes)
-        .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("写入 manifest 内容失败：{e}")))?;
-    zip_w
-        .finish()
-        .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("封装回放包失败：{e}")))?;
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| {
+        crate::tools::err_detail!(PreconditionFailed, format!("序列化 manifest 失败：{e}"))
+    })?;
+    zip_w.start_file("manifest.json", stored).map_err(|e| {
+        crate::tools::err_detail!(PreconditionFailed, format!("写入 manifest 失败：{e}"))
+    })?;
+    zip_w.write_all(&manifest_bytes).map_err(|e| {
+        crate::tools::err_detail!(PreconditionFailed, format!("写入 manifest 内容失败：{e}"))
+    })?;
+    zip_w.finish().map_err(|e| {
+        crate::tools::err_detail!(PreconditionFailed, format!("封装回放包失败：{e}"))
+    })?;
     guard.disarm();
 
     let file_bytes = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
@@ -1327,7 +1369,10 @@ struct ReplayManifestStep {
 }
 
 /// 二期闭环：`inspect_replay_package` — 读取 `.yanshi-replay` 离线回放包，从最近关键帧贴补丁随机定位到任意 `at_atom`（毫秒级），无需重跑画笔物理。
-pub(super) fn read_inspect_replay_package(_ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+pub(super) fn read_inspect_replay_package(
+    _ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
     let started = Instant::now();
     let raw_path = require_str(args, "path")?;
     let max_dim_px = optional_count(args, "max_dim_px")?
@@ -1335,20 +1380,24 @@ pub(super) fn read_inspect_replay_package(_ctx: &mut ToolContext<'_>, args: &Val
         .clamp(64, 2048) as u32;
     let include_png = optional_bool(args, "include_png").unwrap_or(false);
 
-    let file = std::fs::File::open(&raw_path)
-        .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("打开回放包失败：{e}")))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("解析回放包 ZIP 失败：{e}")))?;
+    let file = std::fs::File::open(&raw_path).map_err(|e| {
+        crate::tools::err_detail!(PreconditionFailed, format!("打开回放包失败：{e}"))
+    })?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| {
+        crate::tools::err_detail!(PreconditionFailed, format!("解析回放包 ZIP 失败：{e}"))
+    })?;
 
     let manifest: ReplayManifest = {
-        let mut mf = archive
-            .by_name("manifest.json")
-            .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("回放包缺少 manifest.json：{e}")))?;
+        let mut mf = archive.by_name("manifest.json").map_err(|e| {
+            crate::tools::err_detail!(PreconditionFailed, format!("回放包缺少 manifest.json：{e}"))
+        })?;
         let mut buf = Vec::new();
-        mf.read_to_end(&mut buf)
-            .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("读取 manifest.json 失败：{e}")))?;
-        serde_json::from_slice(&buf)
-            .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("解析 manifest.json 失败：{e}")))?
+        mf.read_to_end(&mut buf).map_err(|e| {
+            crate::tools::err_detail!(PreconditionFailed, format!("读取 manifest.json 失败：{e}"))
+        })?;
+        serde_json::from_slice(&buf).map_err(|e| {
+            crate::tools::err_detail!(PreconditionFailed, format!("解析 manifest.json 失败：{e}"))
+        })?
     };
 
     if manifest.steps.is_empty() {
@@ -1385,12 +1434,19 @@ pub(super) fn read_inspect_replay_package(_ctx: &mut ToolContext<'_>, args: &Val
             cur_h = step.doc_h;
             canvas = vec![0u8; (cur_w as usize) * (cur_h as usize) * 4];
         }
-        let mut zf = archive
-            .by_name(&step.file)
-            .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("缺少补丁文件 {}：{e}", step.file)))?;
+        let mut zf = archive.by_name(&step.file).map_err(|e| {
+            crate::tools::err_detail!(
+                PreconditionFailed,
+                format!("缺少补丁文件 {}：{e}", step.file)
+            )
+        })?;
         let mut zbuf = Vec::new();
-        zf.read_to_end(&mut zbuf)
-            .map_err(|e| crate::tools::err_detail!(PreconditionFailed, format!("读取补丁 {} 失败：{e}", step.file)))?;
+        zf.read_to_end(&mut zbuf).map_err(|e| {
+            crate::tools::err_detail!(
+                PreconditionFailed,
+                format!("读取补丁 {} 失败：{e}", step.file)
+            )
+        })?;
         let rgba = zlib_decompress(&zbuf, step.raw_bytes)?;
         paste_rgba_patch(&mut canvas, cur_w, step.rect, &rgba);
         patches_applied += 1;
@@ -1410,7 +1466,8 @@ pub(super) fn read_inspect_replay_package(_ctx: &mut ToolContext<'_>, args: &Val
             let doff = row * dst_stride;
             sub[doff..doff + dst_stride].copy_from_slice(&canvas[so..so + dst_stride]);
         }
-        let (sw, sh, scale, scaled) = downscale_rgba_bilinear(&sub, crop_rect.w, crop_rect.h, max_dim_px);
+        let (sw, sh, scale, scaled) =
+            downscale_rgba_bilinear(&sub, crop_rect.w, crop_rect.h, max_dim_px);
         let png = yanshi_render::png::encode_png(sw, sh, &scaled)
             .ok_or_else(|| crate::tools::err_detail!(PreconditionFailed, "回放帧 PNG 编码失败"))?;
         json!({
@@ -1443,10 +1500,10 @@ pub(super) fn read_inspect_replay_package(_ctx: &mut ToolContext<'_>, args: &Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use crate::document::DocumentSettings;
     use crate::service::Workspace;
     use crate::tools::{ToolContext, ToolRegistry};
+    use std::path::PathBuf;
 
     struct TempDirGuard(PathBuf);
     impl TempDirGuard {
@@ -1480,9 +1537,18 @@ mod tests {
 
     fn call(ws: &mut Workspace, doc_id: &str, tool: &str, args: Value) -> Value {
         let reg = ToolRegistry::full();
-        let mut ctx = ToolContext::new(ws, doc_id.to_owned(), "test_agent".to_owned(), "sess".to_owned());
+        let mut ctx = ToolContext::new(
+            ws,
+            doc_id.to_owned(),
+            "test_agent".to_owned(),
+            "sess".to_owned(),
+        );
         let res = reg.call(&mut ctx, tool, &args);
-        assert_eq!(res.get("ok"), Some(&json!(true)), "tool {tool} failed: {res}");
+        assert_eq!(
+            res.get("ok"),
+            Some(&json!(true)),
+            "tool {tool} failed: {res}"
+        );
         res
     }
 
@@ -1490,25 +1556,54 @@ mod tests {
     fn dirty_patch_replay_matches_full_render_pixel_exact_and_deterministic() {
         let (_dir, mut ws) = test_ws("exact");
         let doc = "dirty_exact";
-        call(&mut ws, doc, "new_document", json!({"width": 320, "height": 240, "background": {"r": 240, "g": 234, "b": 220, "a": 255}}));
-        call(&mut ws, doc, "create_layer", json!({"layer_id": "L1", "name": "paint", "kind": "raster"}));
-        call(&mut ws, doc, "draw_stroke", json!({
-            "layer_id": "L1", "data": {"color": "#221E1A", "width": 12.0,
-            "points": [[40.0, 40.0], [140.0, 90.0]]}
-        }));
-        call(&mut ws, doc, "draw_shape", json!({
-            "layer_id": "L1", "data": {"geometry": {"kind": "rect", "bbox": {"x": 180.0, "y": 110.0, "w": 80.0, "h": 60.0}},
-            "fill": "#A84A32"}
-        }));
-        call(&mut ws, doc, "draw_stroke", json!({
-            "layer_id": "L1", "data": {"color": "#3A5F6F", "width": 18.0,
-            "points": [[50.0, 180.0], [220.0, 200.0]]}
-        }));
+        call(
+            &mut ws,
+            doc,
+            "new_document",
+            json!({"width": 320, "height": 240, "background": {"r": 240, "g": 234, "b": 220, "a": 255}}),
+        );
+        call(
+            &mut ws,
+            doc,
+            "create_layer",
+            json!({"layer_id": "L1", "name": "paint", "kind": "raster"}),
+        );
+        call(
+            &mut ws,
+            doc,
+            "draw_stroke",
+            json!({
+                "layer_id": "L1", "data": {"color": "#221E1A", "width": 12.0,
+                "points": [[40.0, 40.0], [140.0, 90.0]]}
+            }),
+        );
+        call(
+            &mut ws,
+            doc,
+            "draw_shape",
+            json!({
+                "layer_id": "L1", "data": {"geometry": {"kind": "rect", "bbox": {"x": 180.0, "y": 110.0, "w": 80.0, "h": 60.0}},
+                "fill": "#A84A32"}
+            }),
+        );
+        call(
+            &mut ws,
+            doc,
+            "draw_stroke",
+            json!({
+                "layer_id": "L1", "data": {"color": "#3A5F6F", "width": 18.0,
+                "points": [[50.0, 180.0], [220.0, 200.0]]}
+            }),
+        );
         call(&mut ws, doc, "undo", json!({}));
 
         let (head, atoms, settings) = {
             let d = ws.document_mut(doc).unwrap();
-            (d.head_seq(), d.log().iter().cloned().collect::<Vec<_>>(), d.settings().clone())
+            (
+                d.head_seq(),
+                d.log().iter().cloned().collect::<Vec<_>>(),
+                d.settings().clone(),
+            )
         };
         let store = ws.store().clone();
         let policy = KeyframePolicy::default();
@@ -1537,38 +1632,75 @@ mod tests {
     fn observe_dirty_and_locate_and_replay_package_roundtrip_work() {
         let (dir, mut ws) = test_ws("e2e");
         let doc = "dirty_e2e";
-        call(&mut ws, doc, "new_document", json!({"width": 400, "height": 300, "background": {"r": 240, "g": 234, "b": 220, "a": 255}}));
-        call(&mut ws, doc, "create_layer", json!({"layer_id": "L1", "name": "paint", "kind": "raster"}));
+        call(
+            &mut ws,
+            doc,
+            "new_document",
+            json!({"width": 400, "height": 300, "background": {"r": 240, "g": 234, "b": 220, "a": 255}}),
+        );
+        call(
+            &mut ws,
+            doc,
+            "create_layer",
+            json!({"layer_id": "L1", "name": "paint", "kind": "raster"}),
+        );
         let pre_bad_head = ws.document_mut(doc).unwrap().head_seq();
-        call(&mut ws, doc, "draw_stroke", json!({
-            "layer_id": "L1", "data": {"color": "#202020", "width": 10.0,
-            "points": [[30.0, 30.0], [90.0, 50.0]]}
-        }));
-        call(&mut ws, doc, "draw_stroke", json!({
-            "layer_id": "L1", "data": {"color": "#CC2222", "width": 14.0,
-            "points": [[280.0, 210.0], [350.0, 250.0]]}
-        }));
+        call(
+            &mut ws,
+            doc,
+            "draw_stroke",
+            json!({
+                "layer_id": "L1", "data": {"color": "#202020", "width": 10.0,
+                "points": [[30.0, 30.0], [90.0, 50.0]]}
+            }),
+        );
+        call(
+            &mut ws,
+            doc,
+            "draw_stroke",
+            json!({
+                "layer_id": "L1", "data": {"color": "#CC2222", "width": 14.0,
+                "points": [[280.0, 210.0], [350.0, 250.0]]}
+            }),
+        );
         let bad_seq = ws.document_mut(doc).unwrap().head_seq();
 
         // 1. Zero-replay fast-path observe_dirty
-        let obs = call(&mut ws, doc, "observe_dirty", json!({
-            "since_atom": pre_bad_head, "max_steps": 5, "context_pad_px": 24, "merge_recent": true
-        }));
+        let obs = call(
+            &mut ws,
+            doc,
+            "observe_dirty",
+            json!({
+                "since_atom": pre_bad_head, "max_steps": 5, "context_pad_px": 24, "merge_recent": true
+            }),
+        );
         assert_eq!(obs["fast_path"], true);
         assert_eq!(obs["truncated"], false);
-        assert!(obs["merged_patch"]["png_base64"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(obs["merged_patch"]["png_base64"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
 
         // 2. Historical observe_region
-        let reg_hist = call(&mut ws, doc, "observe_region", json!({
-            "rect": [260, 190, 120, 90], "at_atom": pre_bad_head
-        }));
+        let reg_hist = call(
+            &mut ws,
+            doc,
+            "observe_region",
+            json!({
+                "rect": [260, 190, 120, 90], "at_atom": pre_bad_head
+            }),
+        );
         assert_eq!(reg_hist["at_atom"], pre_bad_head);
         assert_eq!(reg_hist["fast_path"], false);
 
         // 3. locate_dirty_atoms pinpoints injected bad stroke + regression diff > 0
-        let loc = call(&mut ws, doc, "locate_dirty_atoms", json!({
-            "rect": [260, 190, 120, 90], "compare_atom": pre_bad_head
-        }));
+        let loc = call(
+            &mut ws,
+            doc,
+            "locate_dirty_atoms",
+            json!({
+                "rect": [260, 190, 120, 90], "compare_atom": pre_bad_head
+            }),
+        );
         let matches = loc["matching_atoms"].as_array().unwrap();
         assert!(matches.iter().any(|m| m["atom_seq"] == bad_seq));
         assert!(loc["regression"]["diff_pixels"].as_u64().unwrap() > 0);
@@ -1576,19 +1708,31 @@ mod tests {
 
         // 4. export_replay_package (parallel zlib-rs) + inspect_replay_package random-seek roundtrip
         let pkg_path = dir.path().join("exports").join("test.yanshi-replay");
-        let exp = call(&mut ws, doc, "export_replay_package", json!({
-            "path": pkg_path.to_string_lossy(),
-            "verify_pixel_exact": true
-        }));
+        let exp = call(
+            &mut ws,
+            doc,
+            "export_replay_package",
+            json!({
+                "path": pkg_path.to_string_lossy(),
+                "verify_pixel_exact": true
+            }),
+        );
         assert_eq!(exp["pixel_exact_check"]["verified"], true);
 
-        let insp = call(&mut ws, doc, "inspect_replay_package", json!({
-            "path": pkg_path.to_string_lossy(),
-            "at_atom": bad_seq,
-            "include_png": true
-        }));
+        let insp = call(
+            &mut ws,
+            doc,
+            "inspect_replay_package",
+            json!({
+                "path": pkg_path.to_string_lossy(),
+                "at_atom": bad_seq,
+                "include_png": true
+            }),
+        );
         assert_eq!(insp["at_atom"], bad_seq);
         assert!(insp["patches_applied"].as_u64().unwrap() >= 1);
-        assert!(insp["preview"]["png_base64"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(insp["preview"]["png_base64"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
     }
 }

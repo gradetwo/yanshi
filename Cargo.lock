@@ -3059,6 +3059,7 @@ version = "0.3.2"
 dependencies = [
  "ab_glyph",
  "allsorts",
+ "flate2",
  "fontdb",
  "getrandom 0.3.4",
  "hokusai",

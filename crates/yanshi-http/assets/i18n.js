@@ -885,6 +885,15 @@ const I18N_EN_ATTR_PATTERNS = [
 ];
 
 const I18N_FR_TEXT = {
+  "墨量": "Encre",
+  "舔笔刮墨": "Essuyer",
+  "蘸墨": "Tremper",
+  "无限墨": "Infinie",
+  "有限墨": "Limitée",
+  "笔尖蘸浓": "Pointe dense",
+  "校准握姿": "Calibrer incl.",
+  "已校准": "Calibré",
+  "待落笔校准…": "Touchez le stylet…",
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "Le noyau local n'a pas pu charger ce document ⇒ cette page est passée au rendu serveur (l'image est normale ; rechargez pour réessayer le noyau local).",
   "范围遮罩": "Masque de plage",
   "按像素值挑出受影响的一块：亮度带或色相带。烤出来的是快照，源图层往后的改动不会传播进来。": "Choisissez les pixels concernés par valeur : bande de luminance ou bande de teinte. Le résultat figé est un instantané — les modifications ultérieures du calque source ne s'y propagent pas.",
@@ -1427,6 +1436,12 @@ const I18N_FR_TEXT = {
 
 };
 const I18N_FR_ATTR = {
+  "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "Machine à états de charge d'encre (Infinie par défaut ; cliquez sur Essuyer pour passer en charge limitée et obtenir du feibai avec un plancher de 12 % ; Tremper remplit à 100 %)",
+  "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "Essuyer l'excès d'encre (-22 % humide, -10 % sec, plancher 12 %)",
+  "重新蘸墨回满 100%": "Recharger l'encre à 100 %",
+  "切换无限墨 / 有限蓄墨模式": "Basculer entre les modes encre infinie / limitée",
+  "笔尖蘸浓、笔腹含淡墨：单笔内自然由浓黑过渡到淡墨": "Pointe concentrée + ventre dilué : dégradé naturel du noir intense au lavis clair en un seul trait",
+  "把当前数位笔自然握姿归零为中锋（双击重置），避免常规握姿误触侧锋": "Mettre à zéro l'inclinaison naturelle actuelle du stylet comme pointe droite (double-clic pour réinitialiser)",
   "缺省参数常常本就无效果；参数名拼错也会被照单收下（内核只校验它认识的键）。": "Les paramètres par défaut n'ont souvent aucun effet ; un nom de paramètre mal orthographié est aussi accepté tel quel (le noyau ne valide que les clés qu'il connaît).",
   "参考图": "Image de référence",
   "读哪一层的像素：这一层的当前渲染就是采样的全部来源": "De quel calque lire les pixels : le rendu actuel de ce calque est la seule source d'échantillonnage",
@@ -1647,6 +1662,15 @@ const I18N_FR_ATTR_PATTERNS = [
 ];
 
 const I18N_ES_TEXT = {
+  "墨量": "Tinta",
+  "舔笔刮墨": "Escurrir",
+  "蘸墨": "Cargar",
+  "无限墨": "Infinita",
+  "有限墨": "Finita",
+  "笔尖蘸浓": "Punta densa",
+  "校准握姿": "Calibrar incl.",
+  "已校准": "Calibrado",
+  "待落笔校准…": "Toque el lápiz…",
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "El núcleo local no pudo cargar este documento ⇒ esta página pasó a la renderización del servidor (la imagen se ve normal; recargue para volver a intentar el núcleo local).",
   "范围遮罩": "Máscara de rango",
   "按像素值挑出受影响的一块：亮度带或色相带。烤出来的是快照，源图层往后的改动不会传播进来。": "Elige los píxeles afectados por valor: una banda de luminancia o una banda de tono. El resultado horneado es una instantánea: los cambios posteriores de la capa de origen no se propagan a ella.",
@@ -2189,6 +2213,12 @@ const I18N_ES_TEXT = {
 
 };
 const I18N_ES_ATTR = {
+  "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "Máquina de estado de carga de tinta (Infinita por defecto; pulse Escurrir para pasar a carga finita y pincel seco con mínimo del 12 %; Cargar rellena al 100 %)",
+  "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "Escurrir el exceso de tinta (-22 % húmedo, -10 % seco, mínimo 12 %)",
+  "重新蘸墨回满 100%": "Recargar tinta al 100 %",
+  "切换无限墨 / 有限蓄墨模式": "Alternar entre modo de tinta infinita / finita",
+  "笔尖蘸浓、笔腹含淡墨：单笔内自然由浓黑过渡到淡墨": "Punta concentrada + cuerpo diluido: degradado natural de negro intenso a tinta clara en un solo trazo",
+  "把当前数位笔自然握姿归零为中锋（双击重置），避免常规握姿误触侧锋": "Calibrar la inclinación natural actual del lápiz como punta centrada (doble clic para restablecer)",
   "缺省参数常常本就无效果；参数名拼错也会被照单收下（内核只校验它认识的键）。": "Los parámetros por defecto a menudo no tienen ningún efecto, y un nombre de parámetro mal escrito se guarda tal cual (el núcleo solo valida las claves que reconoce).",
   "参考图": "Imagen de referencia",
   "读哪一层的像素：这一层的当前渲染就是采样的全部来源": "De qué capa se leen los píxeles: el render actual de esa capa es la única fuente de muestreo",
@@ -2409,6 +2439,15 @@ const I18N_ES_ATTR_PATTERNS = [
 ];
 
 const I18N_PT_TEXT = {
+  "墨量": "Tinta",
+  "舔笔刮墨": "Limpar pincel",
+  "蘸墨": "Molhar",
+  "无限墨": "Infinita",
+  "有限墨": "Finita",
+  "笔尖蘸浓": "Ponta densa",
+  "校准握姿": "Calibrar incl.",
+  "已校准": "Calibrado",
+  "待落笔校准…": "Toque a caneta…",
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "O núcleo local não conseguiu carregar este documento ⇒ esta página mudou para a renderização do servidor (a imagem está normal; recarregue para tentar o núcleo local de novo).",
   "范围遮罩": "Máscara de faixa",
   "按像素值挑出受影响的一块：亮度带或色相带。烤出来的是快照，源图层往后的改动不会传播进来。": "Escolha os pixels afetados por valor: uma faixa de luminância ou uma faixa de matiz. O resultado assado é um instantâneo — alterações posteriores na camada de origem não se propagam para ele.",
@@ -2951,6 +2990,12 @@ const I18N_PT_TEXT = {
 
 };
 const I18N_PT_ATTR = {
+  "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "Máquina de estado de carga de tinta (Infinita por padrão; clique em Limpar pincel para alternar para carga finita e pincel seco com piso de 12%; Molhar recarrega para 100%)",
+  "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "Remover excesso de tinta (-22% úmido, -10% seco, piso de 12%)",
+  "重新蘸墨回满 100%": "Recarregar tinta para 100%",
+  "切换无限墨 / 有限蓄墨模式": "Alternar entre modo de tinta infinita / finita",
+  "笔尖蘸浓、笔腹含淡墨：单笔内自然由浓黑过渡到淡墨": "Ponta concentrada + barriga diluída: gradação contínua de preto intenso a tinta clara em um único traço",
+  "把当前数位笔自然握姿归零为中锋（双击重置），避免常规握姿误触侧锋": "Zerar a inclinação natural atual da caneta como ponta central (clique duplo para redefinir)",
   "缺省参数常常本就无效果；参数名拼错也会被照单收下（内核只校验它认识的键）。": "Parâmetros padrão muitas vezes não têm efeito nenhum, e um nome de parâmetro com erro de digitação é guardado como está (o núcleo só valida as chaves que conhece).",
   "参考图": "Imagem de referência",
   "读哪一层的像素：这一层的当前渲染就是采样的全部来源": "De qual camada ler os pixels: a renderização atual dessa camada é a única fonte de amostragem",
@@ -3171,6 +3216,15 @@ const I18N_PT_ATTR_PATTERNS = [
 ];
 
 const I18N_JA_TEXT = {
+  "墨量": "含墨量",
+  "舔笔刮墨": "墨を拭う",
+  "蘸墨": "墨を含む",
+  "无限墨": "無限墨",
+  "有限墨": "有限含墨",
+  "笔尖蘸浓": "穂先濃墨",
+  "校准握姿": "傾き補正",
+  "已校准": "補正済み",
+  "待落笔校准…": "ペンを当てて補正…",
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "ローカルカーネルがこのドキュメントを読み込めなかったため、このページはサーバーレンダリングに切り替えました（画面は正常です。再読み込みするとローカルカーネルを再試行できます）。",
   "范围遮罩": "範囲マスク",
   "按像素值挑出受影响的一块：亮度带或色相带。烤出来的是快照，源图层往后的改动不会传播进来。": "値で影響するピクセルを選びます：輝度帯または色相帯。ベイクした結果はスナップショットで、ソースレイヤーの後の変更は伝わりません。",
@@ -3713,6 +3767,12 @@ const I18N_JA_TEXT = {
 
 };
 const I18N_JA_ATTR = {
+  "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "含墨ステートマシン（既定は無限墨。「墨を拭う」で有限墨に切り替わり渇筆・飛白を表現、下限 12% 保証。「墨を含む」で 100% 回復）",
+  "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "余分な墨を拭う（湿潤時 -22%、乾燥時 -10%、下限 12%）",
+  "重新蘸墨回满 100%": "墨を 100% まで含み直す",
+  "切换无限墨 / 有限蓄墨模式": "無限墨 / 有限墨モードを切り替え",
+  "笔尖蘸浓、笔腹含淡墨：单笔内自然由浓黑过渡到淡墨": "穂先に濃墨・筆腹に淡墨を含ませ、一筆内で濃黒から淡墨へ自然に階調変化",
+  "把当前数位笔自然握姿归零为中锋（双击重置），避免常规握姿误触侧锋": "現在の自然なペンの傾きを中鋒基準（0°）として補正（ダブルクリックでリセット）",
   "缺省参数常常本就无效果；参数名拼错也会被照单收下（内核只校验它认识的键）。": "既定のパラメータはもともと効果がないことが多く、パラメータ名のタイプミスもそのまま受け付けられます（カーネルは知っているキーだけを検証します）。",
   "参考图": "参考画像",
   "读哪一层的像素：这一层的当前渲染就是采样的全部来源": "どのレイヤーのピクセルを読むか：そのレイヤーの現在のレンダリングがサンプリングの唯一の源です",
@@ -3933,6 +3993,15 @@ const I18N_JA_ATTR_PATTERNS = [
 ];
 
 const I18N_KO_TEXT = {
+  "墨量": "먹량",
+  "舔笔刮墨": "붓 닦기",
+  "蘸墨": "먹 찍기",
+  "无限墨": "무한 먹",
+  "有限墨": "유한 먹",
+  "笔尖蘸浓": "붓끝 농묵",
+  "校准握姿": "기울기 보정",
+  "已校准": "보정됨",
+  "待落笔校准…": "펜을 대어 보정…",
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "로컬 커널이 이 문서를 불러오지 못했습니다 ⇒ 이 페이지는 서버 렌더링으로 전환했습니다(화면은 정상이며, 새로고침하면 로컬 커널을 다시 시도할 수 있습니다).",
   "范围遮罩": "범위 마스크",
   "按像素值挑出受影响的一块：亮度带或色相带。烤出来的是快照，源图层往后的改动不会传播进来。": "값으로 영향받을 픽셀을 고릅니다: 휘도 밴드 또는 색상 밴드. 구운 결과는 스냅숏이며, 원본 레이어의 이후 변경은 전파되지 않습니다.",
@@ -4475,6 +4544,12 @@ const I18N_KO_TEXT = {
 
 };
 const I18N_KO_ATTR = {
+  "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "먹량 상태 머신(기본 무한 먹; '붓 닦기' 클릭 시 유한 먹과 갈필·비백 모드로 전환, 최소 12% 유지; '먹 찍기'로 100% 충전)",
+  "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "남은 먹 닦아내기(습윤 -22%, 건조 -10%, 최소 12% 유지)",
+  "重新蘸墨回满 100%": "먹을 100%로 다시 채우기",
+  "切换无限墨 / 有限蓄墨模式": "무한 먹 / 유한 먹 모드 전환",
+  "笔尖蘸浓、笔腹含淡墨：单笔内自然由浓黑过渡到淡墨": "붓끝 농묵 + 붓배 담묵: 한 획 안에서 진한 먹에서 옅은 먹으로 자연스럽게 번짐",
+  "把当前数位笔自然握姿归零为中锋（双击重置），避免常规握姿误触侧锋": "현재 자연스러운 펜 기울기를 중봉(0°)으로 보정(더블클릭 시 초기화)",
   "缺省参数常常本就无效果；参数名拼错也会被照单收下（内核只校验它认识的键）。": "기본 매개변수는 원래 효과가 없는 경우가 많고, 매개변수 이름의 오타도 그대로 받아들여집니다(커널은 아는 키만 검증합니다).",
   "参考图": "참조 이미지",
   "读哪一层的像素：这一层的当前渲染就是采样的全部来源": "어느 레이어의 픽셀을 읽을지: 그 레이어의 현재 렌더링이 샘플링의 유일한 출처입니다",
@@ -4695,6 +4770,15 @@ const I18N_KO_ATTR_PATTERNS = [
 ];
 
 const I18N_RU_TEXT = {
+  "墨量": "Тушь",
+  "舔笔刮墨": "Отжать",
+  "蘸墨": "Обмакнуть",
+  "无限墨": "Бесконечная",
+  "有限墨": "Конечная",
+  "笔尖蘸浓": "Густой кончик",
+  "校准握姿": "Калибр. наклон",
+  "已校准": "Откалибровано",
+  "待落笔校准…": "Коснитесь пером…",
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "Локальное ядро не смогло загрузить этот документ ⇒ эта страница переключилась на серверный рендеринг (картинка в порядке; обновите страницу, чтобы снова попробовать локальное ядро).",
   "范围遮罩": "Маска диапазона",
   "按像素值挑出受影响的一块：亮度带或色相带。烤出来的是快照，源图层往后的改动不会传播进来。": "Выбирает затронутые пиксели по значению: полоса яркости или полоса оттенка. Запечённый результат — это снимок: позднейшие правки исходного слоя в него не распространяются.",
@@ -5237,6 +5321,12 @@ const I18N_RU_TEXT = {
 
 };
 const I18N_RU_ATTR = {
+  "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "Состояние запаса туши (по умолчанию Бесконечная; нажмите «Отжать» для конечного запаса и сухой кисти с минимумом 12%; «Обмакнуть» восполняет до 100%)",
+  "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "Отжать лишнюю тушь (-22% влажная, -10% сухая, минимум 12%)",
+  "重新蘸墨回满 100%": "Восполнить тушь до 100%",
+  "切换无限墨 / 有限蓄墨模式": "Переключить режим бесконечной / конечной туши",
+  "笔尖蘸浓、笔腹含淡墨：单笔内自然由浓黑过渡到淡墨": "Густая тушь на кончике и разбавленная в теле кисти: плавный переход от тёмного к светлому в одном мазке",
+  "把当前数位笔自然握姿归零为中锋（双击重置），避免常规握姿误触侧锋": "Обнулить текущий естественный наклон пера как вертикальный центр (двойной клик для сброса)",
   "缺省参数常常本就无效果；参数名拼错也会被照单收下（内核只校验它认识的键）。": "Параметры по умолчанию часто вообще не дают эффекта, а имя параметра с опечаткой просто сохраняется как есть (ядро проверяет только те ключи, которые знает).",
   "参考图": "Опорное изображение",
   "读哪一层的像素：这一层的当前渲染就是采样的全部来源": "Пиксели какого слоя читаются: текущий рендер того слоя — единственный источник выборки",
@@ -5457,6 +5547,15 @@ const I18N_RU_ATTR_PATTERNS = [
 ];
 
 const I18N_DE_TEXT = {
+  "墨量": "Tusche",
+  "舔笔刮墨": "Abstreifen",
+  "蘸墨": "Eintauchen",
+  "无限墨": "Unendlich",
+  "有限墨": "Begrenzt",
+  "笔尖蘸浓": "Dichte Spitze",
+  "校准握姿": "Neigung nullen",
+  "已校准": "Kalibriert",
+  "待落笔校准…": "Stift aufsetzen…",
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "Der lokale Kern konnte dieses Dokument nicht laden ⇒ diese Seite ist auf Server-Rendering umgestiegen (das Bild ist normal; laden Sie neu, um den lokalen Kern erneut zu versuchen).",
   "范围遮罩": "Bereichsmaske",
   "按像素值挑出受影响的一块：亮度带或色相带。烤出来的是快照，源图层往后的改动不会传播进来。": "Wählt die betroffenen Pixel nach Wert: ein Luminanzband oder ein Farbtonband. Das eingebrannte Ergebnis ist eine Momentaufnahme — spätere Änderungen an der Quellebene breiten sich nicht hinein aus.",
@@ -5999,6 +6098,12 @@ const I18N_DE_TEXT = {
 
 };
 const I18N_DE_ATTR = {
+  "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "Tuschevorrat-Zustandsautomat (standardmäßig Unendlich; Abstreifen wechselt zu begrenztem Vorrat & Trockenpinsel mit 12-%-Untergrenze; Eintauchen füllt auf 100 %)",
+  "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "Überschüssige Tusche abstreifen (-22 % nass, -10 % trocken, 12 % Minimum)",
+  "重新蘸墨回满 100%": "Tusche auf 100 % nachfüllen",
+  "切换无限墨 / 有限蓄墨模式": "Zwischen unendlichem und begrenztem Tuschevorrat umschalten",
+  "笔尖蘸浓、笔腹含淡墨：单笔内自然由浓黑过渡到淡墨": "Konzentrierte Spitze + verdünnter Bauch: fließender Übergang von Tiefschwarz zu heller Tusche in einem Strich",
+  "把当前数位笔自然握姿归零为中锋（双击重置），避免常规握姿误触侧锋": "Aktuelle natürliche Stiftneigung als aufrechte Mittelspitze nullen (Doppelklick zum Zurücksetzen)",
   "缺省参数常常本就无效果；参数名拼错也会被照单收下（内核只校验它认识的键）。": "Standardparameter haben oft überhaupt keine Wirkung, und ein falsch geschriebener Parametername wird einfach so gespeichert (der Kern prüft nur die Schlüssel, die er kennt).",
   "参考图": "Referenzbild",
   "读哪一层的像素：这一层的当前渲染就是采样的全部来源": "Von welcher Ebene die Pixel gelesen werden: ihr aktuelles Rendering ist die einzige Abtastquelle",

@@ -158,6 +158,11 @@ const DEAD_PARAMS_CEILING = 52;
 | `evaluate_stroke_candidates` | Core | K | 不做：服务端参考图候选评估，浏览器无本地文件路径 |
 | `fit_xieyi_region_strokes` | Core | K | 不做：服务端参考图逆向拟合，浏览器无本地文件路径 |
 | `fit_delta_strokes` | Core | K | 不做：服务端增量参考图反演拟合，浏览器无本地文件路径 |
+| `observe_dirty` | History | K | 不做：服务端脏矩形增量观察与像素裁剪，本地无服务端历史原子日志 |
+| `observe_region` | History | K | 不做：服务端历史原子重放与局部区域渲染，本地无服务端历史重放内核 |
+| `locate_dirty_atoms` | History | K | 不做：服务端脏矩形反查与逐像素回归对比，本地无服务端原子脏区索引 |
+| `export_replay_package` | Core | K | 不做：服务端写盘导出 .yanshi-replay 压缩补丁包，浏览器无服务端文件系统 |
+| `inspect_replay_package` | History | K | 不做：服务端读取本地 .yanshi-replay 离线回放包，浏览器无本地文件路径 |
 
 **归因缩写**：
 - **K** = 必须内核渲染/像素/编解码（PWA 没有等价入口，或移植成本远大于收益）
