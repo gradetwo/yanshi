@@ -2536,11 +2536,85 @@ fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
 
 fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32, fps: f32) {
     let pose = rig.evaluate_at_fps(frame, fps.round().max(1.0) as u32);
+    let has_textured_mesh = rig
+        .attachments
+        .iter()
+        .any(|a| matches!(a.visual, BoneAttachmentShape::TexturedMesh { .. }));
+    let bind_pose = if has_textured_mesh {
+        Some(rig.evaluate_bind_pose())
+    } else {
+        None
+    };
     let mut order: Vec<usize> = (0..rig.attachments.len()).collect();
     order.sort_by_key(|&i| (rig.attachments[i].z_order, i));
 
     for idx in order {
         let att = &rig.attachments[idx];
+        if let BoneAttachmentShape::TexturedMesh {
+            file_path,
+            rgba_b64,
+            width,
+            height,
+            bone_ids,
+            x,
+            y,
+            scale_x,
+            scale_y,
+            grid_cols,
+            grid_rows,
+            weight_falloff,
+            max_influences,
+            custom_mesh,
+        } = &att.visual
+        {
+            if let (Some(bp), Some(img)) = (
+                bind_pose.as_ref(),
+                load_bitmap_source(file_path.as_deref(), rgba_b64.as_deref(), *width, *height),
+            ) {
+                let mesh = match custom_mesh {
+                    Some(cm) => cm.clone(),
+                    None => crate::mesh_skinning::build_auto_grid_mesh(
+                        img.width,
+                        img.height,
+                        &img.pixels,
+                        *x,
+                        *y,
+                        *scale_x,
+                        *scale_y,
+                        *grid_cols,
+                        *grid_rows,
+                    ),
+                };
+                let weights = if mesh.weights.len() == mesh.vertices.len()
+                    && mesh.weights.iter().any(|w| !w.is_empty())
+                {
+                    mesh.weights
+                } else {
+                    crate::mesh_skinning::compute_auto_bone_weights(
+                        &mesh.vertices,
+                        bp,
+                        bone_ids,
+                        *weight_falloff,
+                        *max_influences,
+                    )
+                };
+                let deformed =
+                    crate::mesh_skinning::deform_vertices_lbs(&mesh.vertices, &weights, bp, &pose);
+                crate::mesh_skinning::rasterize_textured_mesh(
+                    buf,
+                    w,
+                    h,
+                    &deformed,
+                    &mesh.uvs,
+                    &mesh.indices,
+                    &img.pixels,
+                    img.width,
+                    img.height,
+                    1.0,
+                );
+            }
+            continue;
+        }
         if let BoneAttachmentShape::SkinnedRibbon {
             bone_ids,
             width_start,
@@ -2568,7 +2642,7 @@ fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32, fps: f
             continue;
         };
         match &att.visual {
-            BoneAttachmentShape::SkinnedRibbon { .. } => {}
+            BoneAttachmentShape::SkinnedRibbon { .. } | BoneAttachmentShape::TexturedMesh { .. } => {}
             BoneAttachmentShape::Capsule {
                 radius_start,
                 radius_end,

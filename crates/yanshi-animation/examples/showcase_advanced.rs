@@ -217,6 +217,7 @@ fn main() {
                 length: wf * 0.06,
                 angle_deg: torso_rot,
                 spring: None,
+                    ..Default::default()
             },
             BoneDef {
                 id: "ribbon_1".into(),
@@ -234,6 +235,7 @@ fn main() {
                     max_angle_deg: 50.0,
                     seed: 101,
                 }),
+                ..Default::default()
             },
             BoneDef {
                 id: "ribbon_2".into(),
@@ -251,6 +253,7 @@ fn main() {
                     max_angle_deg: 60.0,
                     seed: 202,
                 }),
+                ..Default::default()
             },
             BoneDef {
                 id: "ribbon_3".into(),
@@ -268,9 +271,11 @@ fn main() {
                     max_angle_deg: 68.0,
                     seed: 303,
                 }),
+                ..Default::default()
             },
         ],
         ik_constraints: Vec::new(),
+        fabrik_constraints: Vec::new(),
         attachments: vec![
             // 多骨骼平滑蒙皮朱红飘带
             BoneAttachment {

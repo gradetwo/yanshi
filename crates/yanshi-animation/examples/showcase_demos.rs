@@ -806,6 +806,7 @@ fn build_demo2(asset_dir: &Path) -> AnimationProject {
                     ],
                 },
                 spring: None,
+                    ..Default::default()
             },
             BoneDef {
                 id: "arm_blade".to_owned(),
@@ -823,9 +824,11 @@ fn build_demo2(asset_dir: &Path) -> AnimationProject {
                     ],
                 },
                 spring: None,
+                    ..Default::default()
             },
         ],
         ik_constraints: Vec::new(),
+        fabrik_constraints: Vec::new(),
         attachments: vec![
             BoneAttachment {
                 bone_id: "torso".to_owned(),

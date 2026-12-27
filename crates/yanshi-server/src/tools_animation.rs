@@ -2480,9 +2480,37 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 }
             }
             "rigged" => {
+                if let Some(skf_path) = args.get("skelform_json_path").and_then(Value::as_str) {
+                    let skf_json = std::fs::read_to_string(skf_path).map_err(|e| {
+                        err_detail!(InvalidArgument, format!("读取 SkelForm armature.json 失败: {e}"))
+                    })?;
+                    let anim_name = args.get("skelform_animation").and_then(Value::as_str);
+                    let tex_dir = args
+                        .get("skelform_texture_dir")
+                        .and_then(Value::as_str)
+                        .map(std::path::PathBuf::from)
+                        .or_else(|| std::path::Path::new(skf_path).parent().map(|d| d.to_path_buf()));
+                    let rig = yanshi_animation::import_skelform_armature_json(
+                        &skf_json,
+                        anim_name,
+                        |tex| {
+                            let candidate = match &tex_dir {
+                                Some(dir) => dir.join(tex),
+                                None => std::path::PathBuf::from(tex),
+                            };
+                            Some(candidate.to_string_lossy().into_owned())
+                        },
+                    )
+                    .map_err(|e| err_detail!(InvalidArgument, format!("解析 SkelForm JSON 失败: {e}")))?;
+                    TrackKind::Rigged {
+                        canvas_w: proj_w,
+                        canvas_h: proj_h,
+                        rig,
+                    }
+                } else {
                 let rig_val = args
                     .get("rig")
-                    .ok_or_else(|| err_detail!(InvalidArgument, "kind=rigged 需要提供 rig 定义"))?;
+                    .ok_or_else(|| err_detail!(InvalidArgument, "kind=rigged 需要提供 rig 定义或 skelform_json_path"))?;
                 fn normalize_rig_json(v: &mut Value) {
                     match v {
                         Value::Object(map) => {
@@ -2527,6 +2555,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     canvas_w: proj_w,
                     canvas_h: proj_h,
                     rig,
+                }
                 }
             }
             "text" => {

@@ -248,8 +248,10 @@ fn test_all_new_tracks_and_vfx_render_distinct_frames() {
                 ],
             },
             spring: None,
+                    ..Default::default()
         }],
         ik_constraints: Vec::new(),
+        fabrik_constraints: Vec::new(),
         attachments: vec![BoneAttachment {
             bone_id: "root".to_owned(),
             z_order: 1,

@@ -393,6 +393,7 @@ pub fn tadpoles_looking_for_mama(
                 length: 34.0 * sx,
                 angle_deg: AnimTrack::constant(-155.0),
                 spring: None,
+                    ..Default::default()
             },
             BoneDef {
                 id: "upper_leg".into(),
@@ -402,6 +403,7 @@ pub fn tadpoles_looking_for_mama(
                 length: 24.0 * sx,
                 angle_deg: AnimTrack::constant(40.0),
                 spring: None,
+                    ..Default::default()
             },
             BoneDef {
                 id: "lower_leg".into(),
@@ -411,6 +413,7 @@ pub fn tadpoles_looking_for_mama(
                 length: 22.0 * sx,
                 angle_deg: AnimTrack::constant(-70.0),
                 spring: None,
+                    ..Default::default()
             },
         ],
         ik_constraints: vec![TwoBoneIkConstraint {
@@ -420,6 +423,7 @@ pub fn tadpoles_looking_for_mama(
             target_y: AnimTrack::constant(228.0 * sy),
             bend_dir: -1.0,
         }],
+        fabrik_constraints: Vec::new(),
         attachments: vec![
             BoneAttachment {
                 bone_id: "upper_leg".into(),
@@ -919,6 +923,7 @@ fn build_ink_tadpole_rig(
                 length: 12.0 * scale,
                 angle_deg: AnimTrack::constant(heading_deg),
                 spring: None,
+                    ..Default::default()
             },
             BoneDef {
                 id: "tail1".into(),
@@ -928,6 +933,7 @@ fn build_ink_tadpole_rig(
                 length: 11.0 * scale,
                 angle_deg: tail1_ang,
                 spring: None,
+                    ..Default::default()
             },
             BoneDef {
                 id: "tail2".into(),
@@ -937,6 +943,7 @@ fn build_ink_tadpole_rig(
                 length: 11.0 * scale,
                 angle_deg: tail2_ang,
                 spring: None,
+                    ..Default::default()
             },
             BoneDef {
                 id: "tail3".into(),
@@ -946,9 +953,11 @@ fn build_ink_tadpole_rig(
                 length: 10.0 * scale,
                 angle_deg: tail3_ang,
                 spring: None,
+                    ..Default::default()
             },
         ],
         ik_constraints: Vec::new(),
+        fabrik_constraints: Vec::new(),
         attachments: vec![
             // 淡淡水墨晕边（柔和墨韵）
             BoneAttachment {
@@ -1569,6 +1578,7 @@ pub fn cartoon_rig_bounce(
                 length: 72.0 * sy,
                 angle_deg: AnimTrack::constant(-90.0),
                 spring: None,
+                    ..Default::default()
             },
             BoneDef {
                 id: "upper_arm".into(),
@@ -1578,6 +1588,7 @@ pub fn cartoon_rig_bounce(
                 length: 44.0 * sx,
                 angle_deg: AnimTrack::constant(45.0),
                 spring: None,
+                    ..Default::default()
             },
             BoneDef {
                 id: "forearm".into(),
@@ -1587,6 +1598,7 @@ pub fn cartoon_rig_bounce(
                 length: 40.0 * sx,
                 angle_deg: AnimTrack::constant(-30.0),
                 spring: None,
+                    ..Default::default()
             },
         ],
         ik_constraints: vec![TwoBoneIkConstraint {
@@ -1596,6 +1608,7 @@ pub fn cartoon_rig_bounce(
             target_y: hand_y,
             bend_dir: 1.0,
         }],
+        fabrik_constraints: Vec::new(),
         attachments: vec![
             BoneAttachment {
                 bone_id: "torso".into(),

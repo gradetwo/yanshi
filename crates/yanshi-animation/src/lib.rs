@@ -17,7 +17,9 @@ pub mod ink_motion;
 pub mod keyframe;
 pub mod media;
 pub mod presets;
+pub mod mesh_skinning;
 pub mod rig;
+pub mod skelform;
 pub mod sequencer;
 pub mod shot_recipes;
 pub mod text_and_fx;
@@ -31,9 +33,13 @@ pub use camera::{Camera2D, CameraSample};
 pub use compositor::{audit_project_diagnostics, AnimationEngine, ProjectDiagnostics};
 pub use export::{build_jianying_draft_json, build_otio_timeline_json, export_animation, ExportError, ExportFormat, ExportOptions, ExportReport};
 pub use keyframe::{oklch_lerp_rgba, Affine2D, AnimTrack, Easing, Interpolate, Keyframe, Transform2D};
-pub use rig::{
-    BoneAttachment, BoneAttachmentShape, BoneDef, Rig2D, SolvedBone, SpringBoneConfig, TwoBoneIkConstraint,
+pub use mesh_skinning::{
+    build_auto_grid_mesh, compute_auto_bone_weights, deform_vertices_lbs, rasterize_textured_mesh, SkinnedMeshData,
 };
+pub use rig::{
+    BoneAttachment, BoneAttachmentShape, BoneDef, FabrikIkConstraint, Rig2D, SolvedBone, SpringBoneConfig, TwoBoneIkConstraint,
+};
+pub use skelform::{convert_skelform_armature, import_skelform_armature_json, SkelFormArmature};
 pub use media::{extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles, parse_ass, parse_srt, LoadedRgba, SubtitleCue};
 pub use sequencer::{export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSequence, ShotSequenceReport};
 pub use atmosphere_and_gauges::{CableParams, GaugeKind, PointLightParams, ProceduralGaugeParams, SmokeFlowParams};

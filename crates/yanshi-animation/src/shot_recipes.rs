@@ -1353,6 +1353,7 @@ pub fn recipe_indie_selective_rain(w: u32, h: u32, fps: u32, total_frames: u32) 
                 length: wf * 0.08,
                 angle_deg: root_rot,
                 spring: None,
+                    ..Default::default()
             },
             BoneDef {
                 id: "scarf_mid".into(),
@@ -1370,6 +1371,7 @@ pub fn recipe_indie_selective_rain(w: u32, h: u32, fps: u32, total_frames: u32) 
                     max_angle_deg: 55.0,
                     seed: 11,
                 }),
+                ..Default::default()
             },
             BoneDef {
                 id: "scarf_tip".into(),
@@ -1387,9 +1389,11 @@ pub fn recipe_indie_selective_rain(w: u32, h: u32, fps: u32, total_frames: u32) 
                     max_angle_deg: 65.0,
                     seed: 29,
                 }),
+                ..Default::default()
             },
         ],
         ik_constraints: Vec::new(),
+        fabrik_constraints: Vec::new(),
         attachments: vec![
             BoneAttachment {
                 bone_id: "neck".into(),
