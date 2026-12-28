@@ -4,7 +4,7 @@
 use crate::oklch_lerp_rgba;
 use crate::text_and_fx::{TextAlign, 
     apply_layer_effects_in_place, apply_light_sweep_in_place, apply_line_boil_in_place,
-    apply_rim_light_in_place,
+    apply_rim_light_in_place, apply_scene_light_wrap_in_place,
     rasterize_particles_rgba, rasterize_subtitle_rgba, rasterize_text_rgba, running_sum_blur_f32, ParticleKind,
     ParticleRenderParams, TextRenderParams, TextStaggerMode,
 };
@@ -1699,9 +1699,51 @@ impl AnimationEngine {
                 }
             };
 
-            // 图层视觉特效（静态投影/发光仅对未预烘焙的动态轨道逐帧计算；扫光按帧实时求值）
+            // 图层视觉特效（静态投影/发光仅对未预烘焙的动态轨道逐帧计算；自动为 cast_shadow/reflection 扩展安全区防止脚底阴影被裁切！）
             let mut active_bbox = cached_bbox;
+            let mut src_w = src_w;
+            let mut src_h = src_h;
+            let mut pad_left_px = 0u32;
             if track.effects.has_static_effects() && !self.prebaked_effects.contains(&track.id) {
+                let mut pad_l = 0u32;
+                let mut pad_r = 0u32;
+                let mut pad_b = 0u32;
+                if let Some(cs) = track.effects.cast_shadow {
+                    let blur_pad = cs.blur_px.max(0.0) * 3.0 + 16.0;
+                    let b_need = (src_h as f32 * cs.scale_y.clamp(0.06, 0.9) + cs.offset_y.max(0.0) + blur_pad).ceil() as u32;
+                    pad_b = pad_b.max(b_need);
+                    if cs.skew_x >= 0.0 {
+                        let r_need = (src_h as f32 * cs.skew_x.clamp(0.0, 2.5) + blur_pad).ceil() as u32;
+                        pad_r = pad_r.max(r_need);
+                    } else {
+                        let l_need = (src_h as f32 * (-cs.skew_x).clamp(0.0, 2.5) + blur_pad).ceil() as u32;
+                        pad_l = pad_l.max(l_need);
+                    }
+                }
+                if let Some(refl) = track.effects.reflection {
+                    let b_need = (src_h as f32 * refl.height_ratio.clamp(0.05, 1.0) + refl.gap_px.max(0.0) + refl.blur_px.max(0.0) * 3.0 + 16.0).ceil() as u32;
+                    pad_b = pad_b.max(b_need);
+                }
+                if pad_l > 0 || pad_r > 0 || pad_b > 0 {
+                    let pl = pad_l.min(src_w.max(64));
+                    let pr = pad_r.min(src_w.max(64) * 2);
+                    let pb = pad_b.min(src_h.max(64) * 2);
+                    let new_w = src_w.saturating_add(pl).saturating_add(pr);
+                    let new_h = src_h.saturating_add(pb);
+                    let mut padded = vec![0u8; (new_w as usize) * (new_h as usize) * 4];
+                    let src_stride = (src_w as usize) * 4;
+                    let dst_stride = (new_w as usize) * 4;
+                    let x_off = (pl as usize) * 4;
+                    let src_slice = layer_buf.as_ref();
+                    for y in 0..(src_h as usize) {
+                        padded[y * dst_stride + x_off..y * dst_stride + x_off + src_stride]
+                            .copy_from_slice(&src_slice[y * src_stride..(y + 1) * src_stride]);
+                    }
+                    *layer_buf.to_mut() = padded;
+                    src_w = new_w;
+                    src_h = new_h;
+                    pad_left_px = pl;
+                }
                 apply_layer_effects_in_place(layer_buf.to_mut(), src_w, src_h, &track.effects);
                 active_bbox = None;
             }
@@ -1781,9 +1823,14 @@ impl AnimationEngine {
                 active_bbox = None;
             }
 
+            let local_pad_affine = if pad_left_px > 0 {
+                world_affine.then_after(Affine2D::translation(-(pad_left_px as f32), 0.0))
+            } else {
+                world_affine
+            };
             let final_affine = cam_affine
                 .then_after(Affine2D::translation(extra_offset.0, extra_offset.1))
-                .then_after(world_affine);
+                .then_after(local_pad_affine);
 
             // 若配置了轨道 Alpha 蒙版（Track Matte），在屏幕空间按蒙版轨 Alpha 裁剪后再合成
             if let Some(matte_id) = track.matte_track_id.as_deref() {
@@ -2015,6 +2062,40 @@ impl AnimationEngine {
                     eff_opacity,
                     track.blend_mode,
                 ));
+            } else if track.effects.light_wrap >= 0.01 {
+                let mut fg_screen = vec![0u8; (w as usize) * (h as usize) * 4];
+                composite_affine_layer(
+                    &mut fg_screen,
+                    w,
+                    h,
+                    &layer_buf,
+                    src_w,
+                    src_h,
+                    active_bbox,
+                    final_affine,
+                    eff_opacity,
+                    BlendMode::SrcOver,
+                );
+                apply_scene_light_wrap_in_place(
+                    &mut fg_screen,
+                    &out,
+                    w,
+                    h,
+                    track.effects.light_wrap,
+                    track.effects.light_wrap_radius_px,
+                );
+                composite_affine_layer(
+                    &mut out,
+                    w,
+                    h,
+                    &fg_screen,
+                    w,
+                    h,
+                    None,
+                    Affine2D::identity(),
+                    1.0,
+                    track.blend_mode,
+                );
             } else {
                 composite_affine_layer(
                     &mut out,
@@ -5781,11 +5862,24 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
                     part_z.insert(part.id.as_str(), part.z_sort);
                     part_vcount.insert(part.id.as_str(), part.mesh.vertices.len());
                     if let Some(ref fp) = part.texture.file_path {
-                        if !fp.is_empty() && !std::path::Path::new(fp).exists() {
-                            layout_warnings.push(format!(
-                                "Puppet25D `{}` 部件 `{}` 贴图文件不存在: {}",
-                                t.id, part.id, fp
-                            ));
+                        if !fp.is_empty() {
+                            let path = std::path::Path::new(fp);
+                            if !path.exists() {
+                                layout_warnings.push(format!(
+                                    "Puppet25D `{}` 部件 `{}` 贴图文件不存在: {}",
+                                    t.id, part.id, fp
+                                ));
+                            } else {
+                                let low = part.id.to_lowercase();
+                                let is_eye_mouth = low.contains("sclera")
+                                    || low.contains("iris")
+                                    || low.contains("eye")
+                                    || low.contains("mouth")
+                                    || low.contains("brow");
+                                for wmsg in crate::asset_prep::audit_image_cutout_artifacts(path, is_eye_mouth) {
+                                    layout_warnings.push(format!("Puppet25D `{}` {}", t.id, wmsg));
+                                }
+                            }
                         }
                     }
                 }
@@ -5834,6 +5928,9 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
             }
             TrackKind::Npr3DClip { spec } => {
                 dynamic_tracks += 1;
+                let has_bg_track = project.tracks.iter().any(|ot| {
+                    ot.id != t.id && ot.z_index < t.z_index && matches!(ot.content, TrackKind::BitmapRgba { .. })
+                });
                 if let Some(ref fp) = spec.vrm_path {
                     if !fp.is_empty() && !std::path::Path::new(fp).exists() {
                         layout_warnings.push(format!(
@@ -5841,6 +5938,18 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
                             t.id, fp
                         ));
                     }
+                }
+                if has_bg_track && spec.action_preset == "turntable_360" {
+                    layout_warnings.push(format!(
+                        "Npr3DClip `{}` 在带实景背景的镜头中使用了 `turntable_360`（角色原地像手办自转易穿帮），建议改用 `relaxed_idle_lookback` 或 `walk_toward_camera`",
+                        t.id
+                    ));
+                }
+                if has_bg_track && spec.env_tint.is_none() {
+                    layout_warnings.push(format!(
+                        "Npr3DClip `{}` 未配置 `env_tint` 环境光融合，在夕阳/冷色背景中易出现白衣发冷出戏（建议用 `sample_bg_env_tint` 自动采样）",
+                        t.id
+                    ));
                 }
             }
             TrackKind::VolumetricRays { ray_count, .. } => {

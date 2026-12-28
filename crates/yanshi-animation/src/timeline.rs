@@ -1868,7 +1868,19 @@ impl ParticleTrackBuilder {
     }
 }
 
-/// 透视地面贴合行走构造器：按起止脚底地平坐标与透视缩放自动生成无滑步、不切底边的步态轨道。
+/// 精灵图角色原生朝向（用于行走方向防呆校验与自动水平镜像，杜绝面朝左却向右滑步的 Moonwalk）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SpriteFacing {
+    /// 不强制翻转，保持精灵原始朝向。
+    #[default]
+    Auto,
+    /// 精灵图中角色面朝左侧（-X）。
+    Left,
+    /// 精灵图中角色面朝右侧（+X）。
+    Right,
+}
+
+/// 透视地面贴合行走构造器：按起止脚底地平坐标与透视缩放自动生成无滑步、不切底边、自动方向校验的步态轨道。
 #[derive(Debug, Clone)]
 pub struct WalkOnGroundPlane {
     pub frame_paths: Vec<String>,
@@ -1882,11 +1894,46 @@ pub struct WalkOnGroundPlane {
     pub total_frames: u32,
     pub rim_light: Option<RimLight>,
     pub cast_shadow: Option<CastShadow>,
+    /// 精灵原生朝向（配合 `auto_flip_to_velocity` 彻底杜绝倒退滑步）。
+    pub sprite_facing: SpriteFacing,
+    /// 当 `sprite_facing` 与水平速度方向相反时自动水平镜像（默认 `true`）。
+    pub auto_flip_to_velocity: bool,
+    /// 场景感知逆光环境光包边强度（0.0..=1.0，默认 0.32）。
+    pub light_wrap: f32,
+}
+
+impl Default for WalkOnGroundPlane {
+    fn default() -> Self {
+        Self {
+            frame_paths: Vec::new(),
+            sprite_w: 440,
+            sprite_h: 720,
+            hold: 2,
+            start_foot_xy: [320.0, 500.0],
+            end_foot_xy: [640.0, 520.0],
+            start_scale: 0.48,
+            end_scale: 0.54,
+            total_frames: 72,
+            rim_light: None,
+            cast_shadow: None,
+            sprite_facing: SpriteFacing::Auto,
+            auto_flip_to_velocity: true,
+            light_wrap: 0.32,
+        }
+    }
 }
 
 impl WalkOnGroundPlane {
-    /// 构建自动贴合地平面且鞋底不越界的步态 `Track`（`ty` 自动由脚底坐标反推，彻底杜绝肉眼试错）。
+    /// 构建自动贴合地平面、方向防呆且鞋底不越界的步态 `Track`（`ty` 自动由脚底坐标反推，彻底杜绝肉眼试错）。
     pub fn build_track(self, id: impl Into<String>, name: impl Into<String>, z_index: i32, canvas_h: u32) -> Track {
+        let dx = self.end_foot_xy[0] - self.start_foot_xy[0];
+        let should_flip = self.auto_flip_to_velocity
+            && match self.sprite_facing {
+                SpriteFacing::Left => dx > 4.0,
+                SpriteFacing::Right => dx < -4.0,
+                SpriteFacing::Auto => false,
+            };
+
         let mut tr = Track {
             id: id.into(),
             name: name.into(),
@@ -1905,6 +1952,7 @@ impl WalkOnGroundPlane {
                 defringe_strength: 0.65,
                 cast_shadow: self.cast_shadow,
                 rim_light: self.rim_light,
+                light_wrap: self.light_wrap,
                 ..LayerEffects::default()
             },
             ..Track::default()
@@ -1917,13 +1965,24 @@ impl WalkOnGroundPlane {
         let sh = self.sprite_h as f32;
         let sw = self.sprite_w as f32;
 
-        // BitmapSequence 锚点在左上角，故 tx = foot_x - sw*scale/2，ty = foot_y - sh*scale
+        // 当水平镜像（sx < 0）时，左上角映射至 foot_x + sw*scale/2，保持脚底中心严格对齐 foot_x
+        let (sx0, tx0) = if should_flip {
+            (-self.start_scale, self.start_foot_xy[0] + sw * self.start_scale * 0.5)
+        } else {
+            (self.start_scale, self.start_foot_xy[0] - sw * self.start_scale * 0.5)
+        };
+        let (sx1, tx1) = if should_flip {
+            (-self.end_scale, self.end_foot_xy[0] + sw * self.end_scale * 0.5)
+        } else {
+            (self.end_scale, self.end_foot_xy[0] - sw * self.end_scale * 0.5)
+        };
+
         tr.transform.set_keyframe(
             0.0,
             Transform2D {
-                tx: self.start_foot_xy[0] - sw * self.start_scale * 0.5,
+                tx: tx0,
                 ty: fy0 - sh * self.start_scale,
-                sx: self.start_scale,
+                sx: sx0,
                 sy: self.start_scale,
                 ..Transform2D::default()
             },
@@ -1932,9 +1991,9 @@ impl WalkOnGroundPlane {
         tr.transform.set_keyframe(
             self.total_frames.saturating_sub(1) as f32,
             Transform2D {
-                tx: self.end_foot_xy[0] - sw * self.end_scale * 0.5,
+                tx: tx1,
                 ty: fy1 - sh * self.end_scale,
-                sx: self.end_scale,
+                sx: sx1,
                 sy: self.end_scale,
                 ..Transform2D::default()
             },

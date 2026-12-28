@@ -8,11 +8,12 @@
 use std::path::PathBuf;
 
 use yanshi_animation::{
-    audit_project_diagnostics, build_pv_camera, export_qa_contact_sheet, export_shot_sequence,
-    slice_sprite_sheet_aligned, AnimePortraitAssets, AnimePortraitRigBuilder, AnimationProject,
-    AudioClip, Camera2D, CastShadow, Easing, ExportFormat, ExportOptions, LayerEffects,
-    Npr3DClipSpec, PaperLockMode, ParticleKind, ParticleTrackBuilder, PostProcess, PvCameraPreset,
-    RimLight, ShotClip, ShotSequence, SpriteSliceOptions, Track, TrackKind, TransitionClip,
+    audit_project_diagnostics, build_pv_camera, export_qa_contact_sheet, export_qa_sequence_sheet,
+    export_shot_sequence, prepare_puppet_parts, sample_bg_env_tint, slice_sprite_sheet_aligned,
+    AnimePortraitAssets, AnimePortraitRigBuilder, AnimationProject, AudioClip, Camera2D,
+    CastShadow, Easing, ExportFormat, ExportOptions, LayerEffects, Npr3DClipSpec, PaperLockMode,
+    ParticleKind, ParticleTrackBuilder, PostProcess, PvCameraPreset, RimLight, ShotClip,
+    ShotSequence, SpriteFacing, SpriteSliceOptions, Track, TrackKind, TransitionClip,
     TransitionKind, WalkOnGroundPlane,
 };
 
@@ -106,25 +107,28 @@ fn main() {
             sprite_w: slice_res.target_w,
             sprite_h: slice_res.target_h,
             hold: 2,
-            start_foot_xy: [345.0, 505.0],
-            end_foot_xy: [190.0, 526.0],
-            start_scale: 0.49,
+            start_foot_xy: [360.0, 494.0],
+            end_foot_xy: [220.0, 524.0],
+            start_scale: 0.46,
             end_scale: 0.54,
             total_frames: s1_frames,
+            sprite_facing: SpriteFacing::Left,
+            auto_flip_to_velocity: true,
+            light_wrap: 0.48,
             cast_shadow: Some(CastShadow {
-                skew_x: 0.42,
-                scale_y: 0.19,
-                offset_y: -6.0,
-                opacity: 0.45,
+                skew_x: 0.46,
+                scale_y: 0.22,
+                offset_y: -8.0,
+                opacity: 0.52,
                 blur_px: 4.5,
                 color: [34, 18, 38, 255],
             }),
             rim_light: Some(RimLight {
                 angle_deg: -28.0,
                 follow_point_light: false,
-                color: [255, 204, 134, 210],
-                width_px: 3.0,
-                intensity: 0.90,
+                color: [255, 204, 134, 220],
+                width_px: 3.5,
+                intensity: 0.95,
             }),
         }
         .build_track("girl_walk8", "8-Frame Walk", 10, h),
@@ -183,12 +187,26 @@ fn main() {
             .build("bg_motes", "Bg Bokeh", 4),
     );
 
+    // 纯 Rust 自动清洗立绘部件：清除发缝/颈部封闭白洞 + 柔化矩形硬切痕 + 同步融合夕阳背景色温
+    let clean_puppet_dir = PathBuf::from("/tmp/pv_ergonomic_puppet_clean");
+    let prep_rep = prepare_puppet_parts(
+        "/tmp/pv_master_assets/puppet",
+        &clean_puppet_dir,
+        Some(std::path::Path::new(bg_bridge)),
+        0.34,
+    )
+    .expect("pure-Rust puppet part cleaning");
+    println!(
+        "[asset_prep] 立绘清洗完成: {} 个部件，清理白洞 {}px，柔化硬切边 {}px",
+        prep_rep.processed_files, prep_rep.total_white_holes_cleaned, prep_rep.total_hard_edges_feathered
+    );
+
     // 只需 10 行声明式演出代码，替代原先 500 行手工网格/坐标/参数绑定！
     let mut rig = AnimePortraitRigBuilder::new(
         "SunsetGirl",
         w,
         h,
-        AnimePortraitAssets::from_dir("/tmp/pv_master_assets/puppet"),
+        AnimePortraitAssets::from_dir(&clean_puppet_dir),
     )
     .scale(0.88)
     .breeze_strength(0.50)
@@ -214,13 +232,15 @@ fn main() {
             puppet: Box::new(rig),
         },
         effects: LayerEffects {
-            defringe_strength: 0.45,
+            defringe_strength: 0.55,
+            light_wrap: 0.54,
+            light_wrap_radius_px: 7.0,
             rim_light: Some(RimLight {
                 angle_deg: -24.0,
                 follow_point_light: false,
-                color: [255, 212, 148, 195],
-                width_px: 2.8,
-                intensity: 0.88,
+                color: [255, 212, 148, 215],
+                width_px: 3.2,
+                intensity: 0.95,
             }),
             ..LayerEffects::default()
         },
@@ -256,9 +276,11 @@ fn main() {
         },
         ..Track::default()
     });
+    let alley_env = sample_bg_env_tint(bg_alley).ok();
+    println!("[asset_prep] 自动采样夕阳小巷环境光色温: {:?}", alley_env);
     shot3.upsert_track(Track {
         id: "vrm_hero".into(),
-        name: "VRM 1.0 Skinned & SpringBone".into(),
+        name: "VRM 1.0 Relaxed Lookback & Grounded".into(),
         z_index: 10,
         depth: 0.0,
         content: TrackKind::Npr3DClip {
@@ -266,12 +288,29 @@ fn main() {
                 canvas_w: w,
                 canvas_h: h,
                 vrm_path: Some(vrm_file.into()),
-                action_preset: "turntable_360".into(),
+                action_preset: "relaxed_idle_lookback".into(),
+                camera_preset: "slow_push_in".into(),
                 light_dir: [0.45, 0.55, 0.70],
-                rim_color: [255, 206, 138],
-                fov_deg: 38.0,
+                rim_color: [255, 204, 132],
+                env_tint: alley_env,
+                shade_boost: 1.25,
+                fov_deg: 36.0,
                 duration_sec: 2.5,
             },
+        },
+        effects: LayerEffects {
+            defringe_strength: 0.40,
+            light_wrap: 0.48,
+            light_wrap_radius_px: 6.0,
+            cast_shadow: Some(CastShadow {
+                skew_x: 0.52,
+                scale_y: 0.22,
+                offset_y: -6.0,
+                opacity: 0.54,
+                blur_px: 5.0,
+                color: [36, 20, 32, 255],
+            }),
+            ..LayerEffects::default()
         },
         ..Track::default()
     });
@@ -350,6 +389,10 @@ fn main() {
         global_subtitle: None,
         audio_tracks,
     };
+
+    let seq_qa_png = out_dir.join("anime_girl_pv_ergonomic_seq_qa.png");
+    let seq_qa_labels = export_qa_sequence_sheet(&seq, &seq_qa_png, 480).expect("export seq qa sheet");
+    println!("[auto-qa] 全片多镜 + 2× 细节放大 QA 接触表: {:?}", seq_qa_labels);
 
     let out_mp4 = out_dir.join("anime_girl_pv_ergonomic_10s.mp4");
     let t0 = std::time::Instant::now();

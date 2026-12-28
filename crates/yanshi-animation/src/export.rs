@@ -944,3 +944,82 @@ pub fn export_qa_contact_sheet(
     std::fs::write(output_png.as_ref(), png_bytes)?;
     Ok(frames)
 }
+
+/// 纯 Rust 一键导出「全片多镜 + 细节放大 QA 接触表 PNG」（零外部 `ffmpeg` 依赖）：
+/// 每个镜头自动生成 4 格：首帧、中帧、尾帧 + **中心/主体 2× 放大特写裁剪**，
+/// 让 AI Agent 在一张图里就能同时检查跨镜一致性、脚底接触阴影、脸颊接缝与白洞穿帮。
+pub fn export_qa_sequence_sheet(
+    sequence: &crate::sequencer::ShotSequence,
+    output_png: impl AsRef<Path>,
+    tile_w: u32,
+) -> Result<Vec<String>, ExportError> {
+    let shots: Vec<&crate::sequencer::ShotClip> = sequence
+        .shots
+        .iter()
+        .filter(|s| s.project.is_some())
+        .collect();
+    if shots.is_empty() {
+        return Err(ExportError::Png("ShotSequence 中没有可渲染的内联镜头".into()));
+    }
+    let cols = 4u32;
+    let rows = shots.len() as u32;
+    let tw = tile_w.max(160);
+    let th = ((tw as f32) * (sequence.height as f32) / (sequence.width.max(1) as f32))
+        .round()
+        .max(90.0) as u32;
+    let sheet_w = cols * tw;
+    let sheet_h = rows * th;
+    let mut sheet = vec![20u8; (sheet_w * sheet_h * 4) as usize];
+    for px in sheet.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+
+    let mut labels = Vec::new();
+    for (row_idx, clip) in shots.iter().enumerate() {
+        let proj = clip.project.as_ref().unwrap();
+        let total = proj.total_frames.max(1);
+        let key_frames = collect_qa_key_frames(proj, 3);
+        let f0 = *key_frames.first().unwrap_or(&0);
+        let f1 = *key_frames.get(1).unwrap_or(&(total / 2));
+        let f2 = *key_frames.last().unwrap_or(&(total.saturating_sub(1)));
+
+        let mut engine = AnimationEngine::new(proj.clone());
+        let mut mid_rgba = Vec::new();
+        for (col_idx, f) in [f0, f1, f2].into_iter().enumerate() {
+            let rgba = engine.render_frame(f);
+            if col_idx == 1 {
+                mid_rgba = rgba.clone();
+            }
+            let resized = crate::asset_prep::resize_rgba_bilinear(&rgba, proj.width, proj.height, tw, th);
+            crate::asset_prep::blit_rgba(&mut sheet, sheet_w, sheet_h, &resized, tw, th, col_idx as u32 * tw, row_idx as u32 * th);
+            labels.push(format!("{}:f{}", clip.id, f));
+        }
+
+        // 第 4 列：对中帧主体区域做 2× 放大细节裁剪（自动定位非背景或居中偏上/偏下焦点）
+        if !mid_rgba.is_empty() {
+            let crop_w = (proj.width / 2).max(16);
+            let crop_h = (proj.height / 2).max(16);
+            let cx0 = (proj.width.saturating_sub(crop_w)) / 2;
+            let cy0 = (proj.height.saturating_sub(crop_h)) / 2;
+            let mut crop = vec![0u8; (crop_w * crop_h * 4) as usize];
+            for y in 0..crop_h {
+                let s0 = (((cy0 + y) * proj.width + cx0) * 4) as usize;
+                let d0 = ((y * crop_w) * 4) as usize;
+                crop[d0..d0 + (crop_w as usize * 4)].copy_from_slice(&mid_rgba[s0..s0 + (crop_w as usize * 4)]);
+            }
+            let zoomed = crate::asset_prep::resize_rgba_bilinear(&crop, crop_w, crop_h, tw, th);
+            crate::asset_prep::blit_rgba(&mut sheet, sheet_w, sheet_h, &zoomed, tw, th, 3 * tw, row_idx as u32 * th);
+            labels.push(format!("{}:zoom2x", clip.id));
+        }
+    }
+
+    if let Some(parent) = output_png.as_ref().parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let png_bytes = yanshi_render::png::encode_png(sheet_w, sheet_h, &sheet)
+        .ok_or_else(|| ExportError::Png("全片 QA 接触表 PNG 编码失败".into()))?;
+    std::fs::write(output_png.as_ref(), png_bytes)?;
+    Ok(labels)
+}

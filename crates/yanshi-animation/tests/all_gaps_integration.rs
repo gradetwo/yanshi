@@ -1141,6 +1141,7 @@ fn test_agent_ergonomics_preflight_lints_auto_dof_qa_sheet_and_vrm_anim() {
         total_frames: 48,
         rim_light: None,
         cast_shadow: None,
+        ..WalkOnGroundPlane::default()
     }
     .build_track("walk_safe", "SafeWalk", 5, 180);
     let tf_end = walk.transform.sample(47.0);
@@ -1228,4 +1229,152 @@ fn test_agent_ergonomics_preflight_lints_auto_dof_qa_sheet_and_vrm_anim() {
     let mut rots = vec![[0.0f32, 0.0, 0.0, 1.0]];
     sample_gltf_animation_rotations(&clip, 0.5, &mut rots);
     assert!(rots[0][1] > 0.3 && rots[0][1] < 0.45, "0.5s 四元数插值结果异常: {:?}", rots[0]);
+}
+
+
+#[test]
+fn walk_on_ground_plane_auto_flips_facing_to_prevent_moonwalk() {
+    let tr = yanshi_animation::WalkOnGroundPlane {
+        frame_paths: vec![],
+        sprite_w: 200,
+        sprite_h: 400,
+        hold: 2,
+        start_foot_xy: [180.0, 480.0],
+        end_foot_xy: [520.0, 500.0],
+        start_scale: 0.5,
+        end_scale: 0.55,
+        total_frames: 24,
+        sprite_facing: yanshi_animation::SpriteFacing::Left,
+        auto_flip_to_velocity: true,
+        ..yanshi_animation::WalkOnGroundPlane::default()
+    }
+    .build_track("w_flip", "Walk Flip", 5, 540);
+    let tf0 = tr.transform.sample(0.0);
+    assert!(tf0.sx < 0.0, "Moving right with Left-facing sprite must auto-flip sx < 0, got {}", tf0.sx);
+    // 脚底中心应保持在 x=180 附近（tx = foot_x + sw*scale/2 = 180 + 50 = 230）
+    assert!((tf0.tx - 230.0).abs() < 1.0, "Unexpected flipped tx={}", tf0.tx);
+}
+
+#[test]
+fn dynamic_bitmap_sequence_cast_shadow_and_light_wrap_render_without_clipping() {
+    let tmp = std::env::temp_dir().join("yanshi_test_dyn_shadow_wrap");
+    let _ = std::fs::create_dir_all(&tmp);
+    let sp_path = tmp.join("char.png");
+    // 40×80 角色贴图：脚底紧贴 y=78（仅留 2px 底部空间，若无动态自动 padding，阴影会 100% 裁切）
+    let mut sp = vec![0u8; 40 * 80 * 4];
+    for y in 8..78 {
+        for x in 12..28 {
+            let i = (y * 40 + x) * 4;
+            sp[i..i + 4].copy_from_slice(&[60, 70, 90, 255]);
+        }
+    }
+    std::fs::write(&sp_path, yanshi_render::png::encode_png(40, 80, &sp).unwrap()).unwrap();
+
+    let mut proj = AnimationProject {
+        title: "DynShadowWrap".into(),
+        width: 200,
+        height: 160,
+        fps: 24,
+        total_frames: 4,
+        background_rgba: [255, 200, 130, 255],
+        paper_lock: PaperLockMode::None,
+        paper_grain_strength: 0.0,
+        camera: Camera2D::centered(200, 160),
+        tracks: vec![],
+        markers: vec![],
+        transitions: vec![],
+        post_process: PostProcess::default(),
+        post_process_keyframes: vec![],
+        variables: Default::default(),
+    };
+    proj.upsert_track(
+        yanshi_animation::WalkOnGroundPlane {
+            frame_paths: vec![sp_path.to_string_lossy().into_owned()],
+            sprite_w: 40,
+            sprite_h: 80,
+            hold: 1,
+            start_foot_xy: [80.0, 110.0],
+            end_foot_xy: [80.0, 110.0],
+            start_scale: 1.0,
+            end_scale: 1.0,
+            total_frames: 4,
+            cast_shadow: Some(CastShadow {
+                skew_x: 0.45,
+                scale_y: 0.30,
+                offset_y: 0.0,
+                opacity: 0.70,
+                blur_px: 2.0,
+                color: [20, 12, 24, 255],
+            }),
+            light_wrap: 0.65,
+            ..yanshi_animation::WalkOnGroundPlane::default()
+        }
+        .build_track("char", "Char", 5, 160),
+    );
+
+    let mut eng = AnimationEngine::new(proj);
+    let frame = eng.render_frame(0);
+    // 检查脚底下方区域 (y=114..132, x=72..120) 是否出现了明显暗于暖背景的接触阴影像素
+    let mut shadow_hits = 0usize;
+    for y in 114..132 {
+        for x in 72..125 {
+            let i = (y * 200 + x) * 4;
+            if frame[i] < 220 {
+                shadow_hits += 1;
+            }
+        }
+    }
+    assert!(shadow_hits > 30, "Dynamic BitmapSequence cast_shadow should render below feet without clipping (hits={shadow_hits})");
+}
+
+#[test]
+fn diagnostics_catches_npr3d_turntable_and_missing_env_tint() {
+    let mut proj = AnimationProject {
+        title: "Npr3dLint".into(),
+        width: 320,
+        height: 180,
+        fps: 24,
+        total_frames: 12,
+        background_rgba: [20, 20, 24, 255],
+        paper_lock: PaperLockMode::None,
+        paper_grain_strength: 0.0,
+        camera: Camera2D::centered(320, 180),
+        tracks: vec![],
+        markers: vec![],
+        transitions: vec![],
+        post_process: PostProcess::default(),
+        post_process_keyframes: vec![],
+        variables: Default::default(),
+    };
+    proj.upsert_track(Track {
+        id: "bg".into(),
+        name: "BG".into(),
+        z_index: 0,
+        content: TrackKind::BitmapRgba {
+            width: 320,
+            height: 180,
+            rgba_b64: String::new(),
+            file_path: None,
+            source_layer_id: None,
+        },
+        ..Track::default()
+    });
+    proj.upsert_track(Track {
+        id: "vrm".into(),
+        name: "VRM".into(),
+        z_index: 10,
+        content: TrackKind::Npr3DClip {
+            spec: yanshi_animation::Npr3DClipSpec {
+                canvas_w: 320,
+                canvas_h: 180,
+                action_preset: "turntable_360".into(),
+                env_tint: None,
+                ..yanshi_animation::Npr3DClipSpec::default()
+            },
+        },
+        ..Track::default()
+    });
+    let diag = yanshi_animation::audit_project_diagnostics(&proj);
+    assert!(diag.layout_warnings.iter().any(|w| w.contains("turntable_360")));
+    assert!(diag.layout_warnings.iter().any(|w| w.contains("env_tint")));
 }

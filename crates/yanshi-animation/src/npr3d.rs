@@ -223,6 +223,37 @@ pub struct Npr3DClipSpec {
     /// 动画总时长（秒）。
     #[serde(default = "default_duration")]
     pub duration_sec: f32,
+    /// 可选场景环境光色温（RGB，可由 `sample_bg_env_tint` 自动采样），让 3D 白衣/皮肤融入夕阳或冷夜背景。
+    #[serde(default)]
+    pub env_tint: Option<[u8; 3]>,
+    /// MToon 赛璐璐阴影对比增益（默认 1.0，推荐 1.15..1.35 强化番剧明暗层次）。
+    #[serde(default = "default_shade_boost")]
+    pub shade_boost: f32,
+    /// 独立相机运镜预设（解耦模型原地自转）：`""`（默认跟随动作）、`"slow_push_in"`、`"over_shoulder_turn"`。
+    #[serde(default)]
+    pub camera_preset: String,
+}
+
+impl Default for Npr3DClipSpec {
+    fn default() -> Self {
+        Self {
+            canvas_w: 960,
+            canvas_h: 540,
+            vrm_path: None,
+            action_preset: default_preset(),
+            light_dir: default_light_dir(),
+            rim_color: default_rim_color(),
+            fov_deg: default_fov(),
+            duration_sec: default_duration(),
+            env_tint: None,
+            shade_boost: default_shade_boost(),
+            camera_preset: String::new(),
+        }
+    }
+}
+
+fn default_shade_boost() -> f32 {
+    1.0
 }
 
 fn default_preset() -> String {
@@ -891,20 +922,48 @@ pub fn render_npr3d_clip_frame(spec: &Npr3DClipSpec, frame: u32, fps: f32) -> Ve
                 } else {
                     0.0
                 };
-                // 动作预设：优雅 360° 转身（前 15% 正面微笑停顿 -> 平滑转身 -> 尾段定格）或半身特写慢转
-                let (yaw, cam_y, target_y, cam_dist, bob_y) = if spec.action_preset == "portrait_turn" {
+                let smooth_u = u * u * (3.0 - 2.0 * u);
+                let is_portrait = spec.action_preset == "portrait_turn";
+                let is_walk = spec.action_preset == "bridge_walk_twirl_360"
+                    || spec.action_preset == "walk_cycle"
+                    || spec.action_preset == "walk_toward_camera";
+                let is_idle_lookback = spec.action_preset == "relaxed_idle_lookback";
+
+                // 角色自身朝向与相机运镜解耦：自然回头/缓推镜头不再让角色原地像手办一样转圈
+                let (yaw, mut cam_x, mut cam_y, target_y, mut cam_dist, bob_y) = if is_portrait {
                     let swing = (u * std::f32::consts::TAU).sin() * 0.42;
                     (
                         base_yaw + swing,
+                        0.0,
                         min_y + height * 0.78,
                         min_y + height * 0.77,
                         height * 0.78,
                         (t_sec * 2.2).sin() * 0.008,
                     )
+                } else if is_idle_lookback {
+                    // 三分之四自然站姿 -> 轻柔微转身面向镜头，配合电影感缓推镜头
+                    let body_yaw = base_yaw + 0.48 - smooth_u * 0.34;
+                    (
+                        body_yaw,
+                        -0.10 + smooth_u * 0.14,
+                        center_y + height * 0.04,
+                        center_y + height * 0.01,
+                        height * (1.96 - smooth_u * 0.12),
+                        (t_sec * 2.0).sin() * 0.006,
+                    )
+                } else if spec.action_preset == "walk_toward_camera" {
+                    (
+                        base_yaw + 0.14,
+                        -0.06 + smooth_u * 0.12,
+                        center_y + height * 0.06,
+                        center_y + height * 0.03,
+                        height * (2.08 - smooth_u * 0.34),
+                        (t_sec * 5.2).sin().abs() * 0.016,
+                    )
                 } else {
-                    let smooth_u = u * u * (3.0 - 2.0 * u);
                     (
                         base_yaw + smooth_u * std::f32::consts::TAU,
+                        0.0,
                         center_y + height * 0.05,
                         center_y + height * 0.02,
                         height * 1.92,
@@ -912,10 +971,17 @@ pub fn render_npr3d_clip_frame(spec: &Npr3DClipSpec, frame: u32, fps: f32) -> Ve
                     )
                 };
 
-                // 真实骨骼蒙皮 + 人形骨骼动画（彻底告别 T-Pose！）+ 3D 眨眼/微笑表情变形
-                let is_portrait = spec.action_preset == "portrait_turn";
-                let is_walk = spec.action_preset == "bridge_walk_twirl_360" || spec.action_preset == "walk_cycle";
-                let skinned = evaluate_vrm_skinned_pose(&loaded, t_sec, u, is_walk, is_portrait);
+                // 独立相机运镜覆盖
+                if spec.camera_preset == "slow_push_in" {
+                    cam_dist *= 1.0 - smooth_u * 0.10;
+                    cam_y += smooth_u * height * 0.02;
+                } else if spec.camera_preset == "over_shoulder_turn" {
+                    cam_x = -0.22 + smooth_u * 0.36;
+                    cam_dist *= 0.92 - smooth_u * 0.08;
+                }
+
+                // 真实骨骼蒙皮 + 人形骨骼动画（自然垂臂/微屈肘/重心偏移/回头微笑）+ 3D 眨眼/微笑表情变形
+                let skinned = evaluate_vrm_skinned_pose(&loaded, t_sec, u, is_walk, is_portrait, is_idle_lookback);
                 let rotated: Vec<NprMesh3D> = skinned
                     .into_iter()
                     .map(|mut c| {
@@ -923,15 +989,17 @@ pub fn render_npr3d_clip_frame(spec: &Npr3DClipSpec, frame: u32, fps: f32) -> Ve
                         c
                     })
                     .collect();
-                return rasterize_npr3d_meshes(
+                return rasterize_npr3d_meshes_ex(
                     cw,
                     ch,
                     &rotated,
-                    [0.0, cam_y, cam_dist],
+                    [cam_x, cam_y, cam_dist],
                     [0.0, target_y, 0.0],
                     spec.fov_deg,
                     normalize3(spec.light_dir),
                     spec.rim_color,
+                    spec.env_tint,
+                    spec.shade_boost,
                 );
             }
         }
@@ -1207,6 +1275,23 @@ pub fn rasterize_npr3d_meshes(
     light_dir: [f32; 3],
     rim_color: [u8; 3],
 ) -> Vec<u8> {
+    rasterize_npr3d_meshes_ex(canvas_w, canvas_h, meshes, cam_pos, cam_target, fov_deg, light_dir, rim_color, None, 1.0)
+}
+
+/// 扩展版 3D MToon 三渲二光栅化器（支持场景环境光色温 `env_tint` 与赛璐璐阴影对比增益 `shade_boost`）。
+#[allow(clippy::too_many_arguments)]
+pub fn rasterize_npr3d_meshes_ex(
+    canvas_w: u32,
+    canvas_h: u32,
+    meshes: &[NprMesh3D],
+    cam_pos: [f32; 3],
+    cam_target: [f32; 3],
+    fov_deg: f32,
+    light_dir: [f32; 3],
+    rim_color: [u8; 3],
+    env_tint: Option<[u8; 3]>,
+    shade_boost: f32,
+) -> Vec<u8> {
     if canvas_w == 0 || canvas_h == 0 {
         return Vec::new();
     }
@@ -1214,7 +1299,7 @@ pub fn rasterize_npr3d_meshes(
     let ss: u32 = if canvas_w <= 1280 && canvas_h <= 720 { 2 } else { 1 };
     let rw = canvas_w * ss;
     let rh = canvas_h * ss;
-    let hi_rgba = rasterize_npr3d_internal(rw, rh, meshes, cam_pos, cam_target, fov_deg, light_dir, rim_color);
+    let hi_rgba = rasterize_npr3d_internal(rw, rh, meshes, cam_pos, cam_target, fov_deg, light_dir, rim_color, env_tint, shade_boost);
     if ss == 1 {
         return hi_rgba;
     }
@@ -1260,7 +1345,15 @@ fn rasterize_npr3d_internal(
     fov_deg: f32,
     light_dir: [f32; 3],
     rim_color: [u8; 3],
+    env_tint: Option<[u8; 3]>,
+    shade_boost: f32,
 ) -> Vec<u8> {
+    let env_mul = env_tint.map_or([1.0f32, 1.0, 1.0], |t| [
+        0.35 + 0.65 * (t[0] as f32 / 255.0),
+        0.35 + 0.65 * (t[1] as f32 / 255.0),
+        0.35 + 0.65 * (t[2] as f32 / 255.0),
+    ]);
+    let sboost = shade_boost.clamp(0.5, 2.0);
     let n_px = (canvas_w * canvas_h) as usize;
     let mut rgba = vec![0u8; n_px * 4];
     let mut zbuf = vec![f32::INFINITY; n_px];
@@ -1455,23 +1548,29 @@ fn rasterize_npr3d_internal(
                         n0[2] * pw0 + n1[2] * pw1 + n2[2] * pw2,
                     ]);
                     let ndl = dot3(n, light_dir);
-                    let toon = ((ndl - mat.shade_shift) / 0.12 + 0.5).clamp(0.0, 1.0);
+                    let t_raw = ((ndl - mat.shade_shift) / (0.14 / sboost) + 0.5).clamp(0.0, 1.0);
+                    let toon = t_raw * t_raw * (3.0 - 2.0 * t_raw);
+                    // 将场景环境光色温注入受光面，避免冷白衣服在夕阳等暖场景里出戏
+                    let lit_r = base_r * env_mul[0];
+                    let lit_g = base_g * env_mul[1];
+                    let lit_b = base_b * env_mul[2];
 
                     let (mut r, mut g, mut b) = if tex.is_some() {
-                        // 贴图模式：暗面乘以 MToon shade_color 系数（冷紫/暖粉阴影而非死灰）
-                        let sr = base_r * (mat.shade_color[0] as f32 / 255.0);
-                        let sg = base_g * (mat.shade_color[1] as f32 / 255.0);
-                        let sb = base_b * (mat.shade_color[2] as f32 / 255.0);
+                        // 贴图模式：暗面乘以 MToon shade_color 并结合 shade_boost 拉开赛璐璐明暗层次
+                        let sh_scale = (1.0 - 0.16 * (sboost - 1.0)).clamp(0.72, 1.08);
+                        let sr = lit_r * (mat.shade_color[0] as f32 / 255.0) * sh_scale;
+                        let sg = lit_g * (mat.shade_color[1] as f32 / 255.0) * sh_scale * 0.96;
+                        let sb = lit_b * (mat.shade_color[2] as f32 / 255.0) * sh_scale * 1.02;
                         (
-                            sr * (1.0 - toon) + base_r * toon,
-                            sg * (1.0 - toon) + base_g * toon,
-                            sb * (1.0 - toon) + base_b * toon,
+                            sr * (1.0 - toon) + lit_r * toon,
+                            sg * (1.0 - toon) + lit_g * toon,
+                            sb * (1.0 - toon) + lit_b * toon,
                         )
                     } else {
                         (
-                            mat.shade_color[0] as f32 * (1.0 - toon) + base_r * toon,
-                            mat.shade_color[1] as f32 * (1.0 - toon) + base_g * toon,
-                            mat.shade_color[2] as f32 * (1.0 - toon) + base_b * toon,
+                            mat.shade_color[0] as f32 * env_mul[0] * (1.0 - toon) + lit_r * toon,
+                            mat.shade_color[1] as f32 * env_mul[1] * (1.0 - toon) + lit_g * toon,
+                            mat.shade_color[2] as f32 * env_mul[2] * (1.0 - toon) + lit_b * toon,
                         )
                     };
 
@@ -1983,6 +2082,7 @@ fn evaluate_vrm_skinned_pose(
     u: f32,
     is_walk: bool,
     is_portrait: bool,
+    is_idle_lookback: bool,
 ) -> Vec<NprMesh3D> {
     if vrm.nodes.is_empty() || vrm.skins.is_empty() {
         return vrm.meshes.clone();
@@ -2043,13 +2143,33 @@ fn evaluate_vrm_skinned_pose(
         apply_delta("spine", breath * 1.8, 0.0, 0.0);
         apply_delta("neck", breath * 1.2, (t_sec * 1.1).sin() * 5.0, 0.0);
         apply_delta("head", (t_sec * 0.9).sin() * 4.5, (t_sec * 1.3).sin() * 8.0, (t_sec * 0.8).sin() * 5.5);
+    } else if is_idle_lookback {
+        // 自然放松站姿 + 柔和回头看镜头（打破僵硬 A-Pose：重心微倾、双臂贴身垂落、手肘与手腕自然微曲）
+        let smooth_u = u * u * (3.0 - 2.0 * u);
+        let sway = (t_sec * 1.35).sin();
+        apply_delta("hips", 0.0, 4.0 - smooth_u * 6.0, 2.2 + sway * 0.8);
+        apply_delta("spine", 1.5 + breath * 1.6, -6.0 + smooth_u * 12.0, -1.8);
+        apply_delta("chest", breath * 1.2, -4.0 + smooth_u * 8.0, 0.0);
+        apply_delta("neck", breath * 0.9, -6.0 + smooth_u * 11.0, 1.5);
+        apply_delta("head", 2.0 + breath * 1.2, -16.0 + smooth_u * 20.0, 4.5 * smooth_u + sway * 1.8);
+        // 双臂自然贴身下垂（~74°）+ 手肘前曲（18°）+ 手腕内扣放松
+        apply_delta("leftUpperArm", 6.0 + sway * 2.5, 4.0, -74.0);
+        apply_delta("rightUpperArm", -3.0 - sway * 2.5, -4.0, 74.0);
+        apply_delta("leftLowerArm", 6.0, -20.0, 0.0);
+        apply_delta("rightLowerArm", 4.0, 18.0, 0.0);
+        apply_delta("leftHand", 0.0, 0.0, -8.0);
+        apply_delta("rightHand", 0.0, 0.0, 8.0);
+        // 重心略偏左腿，右腿微松微屈，彻底告别双腿并拢僵尸站
+        apply_delta("leftUpperLeg", -2.5, 2.0, -2.5);
+        apply_delta("rightUpperLeg", 4.5, -5.0, 3.5);
+        apply_delta("rightLowerLeg", 6.5, 0.0, 0.0);
     } else {
-        // 优雅自然站姿转身（微倾胯、双臂自然垂放微摆、呼吸起伏）
+        // 优雅自然站姿转身（微倾胯、双臂贴身垂放微曲、呼吸起伏）
         let sway = (t_sec * 1.6).sin();
-        apply_delta("leftUpperArm", 4.0 + sway * 4.0, 0.0, -67.0);
-        apply_delta("rightUpperArm", 4.0 - sway * 4.0, 0.0, 67.0);
-        apply_delta("leftLowerArm", 0.0, -14.0, 0.0);
-        apply_delta("rightLowerArm", 0.0, 14.0, 0.0);
+        apply_delta("leftUpperArm", 5.0 + sway * 4.0, 0.0, -72.0);
+        apply_delta("rightUpperArm", 5.0 - sway * 4.0, 0.0, 72.0);
+        apply_delta("leftLowerArm", 4.0, -18.0, 0.0);
+        apply_delta("rightLowerArm", 4.0, 18.0, 0.0);
         apply_delta("spine", breath * 1.6, sway * 3.5, 0.0);
         apply_delta("head", breath * 1.5, -sway * 5.0, sway * 4.0);
     }
@@ -2403,6 +2523,7 @@ mod tests {
             rim_color: [255, 198, 122],
             fov_deg: 34.0,
             duration_sec: 4.0,
+            ..Npr3DClipSpec::default()
         };
         let f0 = render_npr3d_clip_frame(&spec, 0, 24.0);
         let f60 = render_npr3d_clip_frame(&spec, 60, 24.0);

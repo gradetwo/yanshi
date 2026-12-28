@@ -1225,10 +1225,10 @@ impl AnimePortraitRigBuilder {
         p.add_part(make_part("iris_R", Some("sclera_R"), 5.0, &self.assets.iris_r, iris_sz, iris_sz, [0.0, 0.0], 2, 2, Some("sclera_R")));
 
         // 6. 100% 彻底闭合上眼睑（严格裁切于眼白内）
-        let lid_w = (sw + 12.0) * sc;
-        let lid_h = (sh + 14.0) * sc;
-        let lid_rest_y = -(sh + 5.0) * sc;
-        let lid_drop_y = (sh + 4.0) * sc;
+        let lid_w = (sw + 14.0) * sc;
+        let lid_h = (sh + 20.0) * sc;
+        let lid_rest_y = -(sh + 7.0) * sc;
+        let lid_drop_y = (sh + 6.5) * sc;
         p.add_part(make_part("eyelid_L", Some("sclera_L"), 6.0, &self.assets.eyelid_l, lid_w, lid_h, [0.0, lid_rest_y], 4, 2, Some("sclera_L")));
         p.add_part(make_part("eyelid_R", Some("sclera_R"), 6.0, &self.assets.eyelid_r, lid_w, lid_h, [0.0, lid_rest_y], 4, 2, Some("sclera_R")));
 
@@ -1259,8 +1259,16 @@ impl AnimePortraitRigBuilder {
 
         // ================= 自动标准 2.5D 参数绑定（使用安全倍率语义 ScaleXMul / ScaleYMul） =================
         let mut p_breath = PuppetParam::new_1d("Breath", 0.0, 1.0, 0.0, vec![0.0, 1.0]);
-        p_breath.bindings.push(ParamBinding::translate_y("torso_neck", vec![0.0, -5.5 * sc]));
-        p_breath.bindings.push(ParamBinding::scale_y_mul("torso_neck", vec![1.0, 1.018]));
+        p_breath.bindings.push(ParamBinding::translate_y("torso_neck", vec![0.0, -4.5 * sc]));
+        p_breath.bindings.push(ParamBinding::scale_y_mul("torso_neck", vec![1.0, 1.016]));
+        // 2×2 柔体呼吸网格形变：肩部与胸口丝带随吸气自然微抬舒展，消除平面卡片僵硬感
+        let torso_neutral = vec![[0.0f32, 0.0]; 9];
+        let torso_inhale = vec![
+            [-2.4 * sc, -3.6 * sc], [0.0, -4.2 * sc], [2.4 * sc, -3.6 * sc],
+            [-3.2 * sc, -1.8 * sc], [0.0, -2.2 * sc], [3.2 * sc, -1.8 * sc],
+            [0.0, 0.0],             [0.0, 0.0],        [0.0, 0.0],
+        ];
+        p_breath.bindings.push(ParamBinding::deform_mesh("torso_neck", vec![torso_neutral, torso_inhale]));
         p_breath.bindings.push(ParamBinding::translate_y("head_root", vec![0.0, -4.0 * sc]));
         p.add_param(p_breath);
 

@@ -31,6 +31,8 @@ pub struct SpriteSliceOptions {
     pub color_match_bg: Option<PathBuf>,
     /// 环境光融合强度（0.0..=1.0，默认 0.42）。
     pub color_match_strength: f32,
+    /// 是否水平镜像所有切片帧（当精灵朝向与镜头行进方向相反时一键翻转，杜绝倒退滑步）。
+    pub flip_horizontal: bool,
 }
 
 impl Default for SpriteSliceOptions {
@@ -45,6 +47,7 @@ impl Default for SpriteSliceOptions {
             cell_inset_ratio: 0.02,
             color_match_bg: None,
             color_match_strength: 0.42,
+            flip_horizontal: false,
         }
     }
 }
@@ -136,6 +139,9 @@ pub fn slice_sprite_sheet_aligned(
             let nw = ((cw as f32) * uniform_scale).round().max(1.0) as u32;
             let nh = ((ch as f32) * uniform_scale).round().max(1.0) as u32;
             let mut resized = resize_rgba_bilinear(&cell, cw, ch, nw, nh);
+            if opts.flip_horizontal {
+                flip_rgba_horizontal(&mut resized, nw, nh);
+            }
 
             if let Some(ref bg) = bg_img {
                 auto_color_match_to_background(
@@ -466,6 +472,377 @@ fn opaque_bbox_rgba(buf: &[u8], w: u32, h: u32, alpha_min: u8) -> Option<(u32, u
     }
 }
 
+
+/// 水平镜像 RGBA8 图像（用于一键纠正精灵图朝向与位移方向冲突，杜绝倒退滑步）。
+pub fn flip_rgba_horizontal(rgba: &mut [u8], w: u32, h: u32) {
+    let wi = w as usize;
+    let hi = h as usize;
+    if wi < 2 || hi == 0 || rgba.len() < wi * hi * 4 {
+        return;
+    }
+    for y in 0..hi {
+        let row = y * wi * 4;
+        for x in 0..(wi / 2) {
+            let lx = row + x * 4;
+            let rx = row + (wi - 1 - x) * 4;
+            for c in 0..4 {
+                rgba.swap(lx + c, rx + c);
+            }
+        }
+    }
+}
+
+/// 采样背景图主环境光色温（RGB），可直接传给 `Npr3DClipSpec.env_tint` 让 3D 角色服装融入场景暖/冷光。
+pub fn sample_bg_env_tint(bg_path: impl AsRef<Path>) -> Result<[u8; 3], String> {
+    let bg = load_image_rgba(bg_path.as_ref().to_string_lossy().as_ref())
+        .map_err(|e| format!("读取背景图采样环境光失败: {e}"))?;
+    let total_px = (bg.width as usize) * (bg.height as usize);
+    if total_px == 0 {
+        return Ok([255, 255, 255]);
+    }
+    let step = (total_px / 4096).max(1);
+    let mut sum = [0.0f64; 3];
+    let mut wsum = 0.0f64;
+    for p in (0..total_px).step_by(step) {
+        let i = p * 4;
+        if i + 3 >= bg.pixels.len() {
+            break;
+        }
+        let r = bg.pixels[i] as f64;
+        let g = bg.pixels[i + 1] as f64;
+        let b = bg.pixels[i + 2] as f64;
+        let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        // 偏重中高亮度区域的环境光色温，避免暗部把整体压太黑
+        let w = 0.35 + (lum / 255.0);
+        sum[0] += r * w;
+        sum[1] += g * w;
+        sum[2] += b * w;
+        wsum += w;
+    }
+    if wsum <= 1e-6 {
+        return Ok([255, 255, 255]);
+    }
+    let avg = [sum[0] / wsum, sum[1] / wsum, sum[2] / wsum];
+    let max_c = avg[0].max(avg[1]).max(avg[2]).max(1.0);
+    // 归一化到高亮度（最大通道约 250），保留色温倾向而不把角色压暗
+    let norm = 250.0 / max_c;
+    // 与纯白做 58% 混合，确保自然柔和而非过度染色
+    let mix = |v: f64| -> u8 {
+        let tinted = (v * norm).clamp(110.0, 255.0);
+        (255.0 * 0.42 + tinted * 0.58).round().clamp(0.0, 255.0) as u8
+    };
+    Ok([mix(avg[0]), mix(avg[1]), mix(avg[2])])
+}
+
+/// 2.5D 立绘分层部件批量清洗报告。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PuppetPrepReport {
+    pub processed_files: usize,
+    pub total_white_holes_cleaned: usize,
+    pub total_hard_edges_feathered: usize,
+    pub color_matched: bool,
+}
+
+/// 柔和羽化图层内部非画布边缘的生硬直线裁剪接缝（如脸颊/麻花辫矩形切痕），消除拼图硬边感。
+fn feather_interior_hard_edges(rgba: &mut [u8], w: u32, h: u32, feather_px: usize) -> usize {
+    let wi = w as usize;
+    let hi = h as usize;
+    if wi < 24 || hi < 24 || rgba.len() < wi * hi * 4 || feather_px == 0 {
+        return 0;
+    }
+    let orig_alpha: Vec<u8> = rgba.chunks_exact(4).map(|p| p[3]).collect();
+    let mut seam_mask = vec![false; wi * hi];
+    let margin = 4usize;
+    let min_run = 14usize;
+
+    // 检测水平硬切边（连续 >= min_run 像素从不透明突变为完全透明）
+    for y in margin..(hi.saturating_sub(margin)) {
+        for dir in [-1isize, 1isize] {
+            let ny = (y as isize + dir) as usize;
+            let mut run_start = None;
+            let mut run_len = 0usize;
+            for x in margin..(wi.saturating_sub(margin)) {
+                let a = orig_alpha[y * wi + x];
+                let na = orig_alpha[ny * wi + x];
+                if a >= 210 && na <= 8 {
+                    if run_start.is_none() {
+                        run_start = Some(x);
+                    }
+                    run_len += 1;
+                } else {
+                    if run_len >= min_run {
+                        if let Some(sx) = run_start {
+                            for rx in sx..(sx + run_len) {
+                                seam_mask[y * wi + rx] = true;
+                            }
+                        }
+                    }
+                    run_start = None;
+                    run_len = 0;
+                }
+            }
+            if run_len >= min_run {
+                if let Some(sx) = run_start {
+                    for rx in sx..(sx + run_len) {
+                        seam_mask[y * wi + rx] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // 检测垂直硬切边
+    for x in margin..(wi.saturating_sub(margin)) {
+        for dir in [-1isize, 1isize] {
+            let nx = (x as isize + dir) as usize;
+            let mut run_start = None;
+            let mut run_len = 0usize;
+            for y in margin..(hi.saturating_sub(margin)) {
+                let a = orig_alpha[y * wi + x];
+                let na = orig_alpha[y * wi + nx];
+                if a >= 210 && na <= 8 {
+                    if run_start.is_none() {
+                        run_start = Some(y);
+                    }
+                    run_len += 1;
+                } else {
+                    if run_len >= min_run {
+                        if let Some(sy) = run_start {
+                            for ry in sy..(sy + run_len) {
+                                seam_mask[ry * wi + x] = true;
+                            }
+                        }
+                    }
+                    run_start = None;
+                    run_len = 0;
+                }
+            }
+            if run_len >= min_run {
+                if let Some(sy) = run_start {
+                    for ry in sy..(sy + run_len) {
+                        seam_mask[ry * wi + x] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut feathered = 0usize;
+    let r = feather_px as isize;
+    for y in 0..hi {
+        for x in 0..wi {
+            if !seam_mask[y * wi + x] {
+                continue;
+            }
+            feathered += 1;
+            for dy in -r..=r {
+                let ty = y as isize + dy;
+                if ty < 0 || ty >= hi as isize {
+                    continue;
+                }
+                for dx in -r..=r {
+                    let tx = x as isize + dx;
+                    if tx < 0 || tx >= wi as isize {
+                        continue;
+                    }
+                    let dist = ((dx * dx + dy * dy) as f32).sqrt();
+                    if dist <= feather_px as f32 {
+                        let factor = (dist / (feather_px as f32 + 0.5)).clamp(0.0, 1.0);
+                        let idx = (ty as usize * wi + tx as usize) * 4 + 3;
+                        let cur = rgba[idx] as f32;
+                        let target = orig_alpha[ty as usize * wi + tx as usize] as f32 * factor;
+                        if target < cur {
+                            rgba[idx] = target.round().clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    feathered
+}
+
+/// 一键批量清洗 2.5D Live2D 立绘分层目录：
+/// 1. 自动清理发丝/颈部/衣领/双辫中的封闭纯白残底孔洞（自动识别并保护眼白/瞳孔/嘴部/面部核心区）；
+/// 2. 自动柔化矩形裁剪硬边（消除脸颊与麻花辫处的生硬方块切痕）；
+/// 3. 自动执行半透明白边消除（Defringe）；
+/// 4. 可选统一按背景参考图融合环境光色温。
+pub fn prepare_puppet_parts(
+    src_dir: impl AsRef<Path>,
+    dst_dir: impl AsRef<Path>,
+    bg_ref: Option<&Path>,
+    color_match_strength: f32,
+) -> Result<PuppetPrepReport, String> {
+    std::fs::create_dir_all(dst_dir.as_ref())
+        .map_err(|e| format!("创建立绘清洗输出目录失败: {e}"))?;
+    let bg_img = if let Some(bgp) = bg_ref {
+        Some(
+            load_image_rgba(bgp.to_string_lossy().as_ref())
+                .map_err(|e| format!("读取背景色温参考图失败: {e}"))?,
+        )
+    } else {
+        None
+    };
+
+    let mut report = PuppetPrepReport {
+        color_matched: bg_img.is_some() && color_match_strength > 0.01,
+        ..PuppetPrepReport::default()
+    };
+
+    let entries = std::fs::read_dir(src_dir.as_ref())
+        .map_err(|e| format!("读取立绘目录失败: {e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("png")) != Some(true) {
+            continue;
+        }
+        let fname = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let img = load_image_rgba(path.to_string_lossy().as_ref())
+            .map_err(|e| format!("读取立绘部件 {fname} 失败: {e}"))?;
+        let (w, h) = (img.width, img.height);
+        let mut pixels = img.pixels.clone();
+
+        let is_eye_or_mouth = fname.contains("sclera")
+            || fname.contains("iris")
+            || fname.contains("eye")
+            || fname.contains("mouth")
+            || fname.contains("brow");
+        let is_head_base = fname.contains("head");
+        let is_torso = fname.contains("torso") || fname.contains("body") || fname.contains("neck");
+
+        if !is_eye_or_mouth {
+            // 清理与外边界连通的浅白背景与封闭白洞（头部保护中心面部区域，躯干保护衣领以下白色针织衫但清理颈部上侧发缝白洞）
+            if is_head_base {
+                let protect = Some([w as f32 * 0.50, h as f32 * 0.56, w as f32 * 0.25, h as f32 * 0.30]);
+                report.total_white_holes_cleaned +=
+                    clean_enclosed_white_holes(&mut pixels, w, h, 240, protect);
+            } else if is_torso {
+                // 仅清理颈部上方与发缝区域的纯白背景残渣（上半部 y < 0.56*h 保护衣领与开衫主体）
+                let protect = Some([w as f32 * 0.50, h as f32 * 0.78, w as f32 * 0.46, h as f32 * 0.36]);
+                report.total_white_holes_cleaned +=
+                    clean_enclosed_white_holes(&mut pixels, w, h, 244, protect);
+            } else {
+                // 头发、双辫、后发、刘海直接清理纯白残底
+                report.total_white_holes_cleaned +=
+                    clean_enclosed_white_holes(&mut pixels, w, h, 236, None);
+            }
+            // 柔化矩形硬切边（消除脸颊与麻花辫处的生硬方块切痕）
+            report.total_hard_edges_feathered += feather_interior_hard_edges(&mut pixels, w, h, 4);
+            crate::text_and_fx::apply_edge_defringe_in_place(&mut pixels, 0.72);
+        }
+
+        if let Some(ref bg) = bg_img {
+            if color_match_strength > 0.01 {
+                let eff_s = if is_eye_or_mouth {
+                    color_match_strength * 0.35
+                } else {
+                    color_match_strength
+                };
+                auto_color_match_to_background(
+                    &mut pixels,
+                    w,
+                    h,
+                    &bg.pixels,
+                    bg.width,
+                    bg.height,
+                    eff_s,
+                );
+            }
+        }
+
+        let out_path = dst_dir.as_ref().join(entry.file_name());
+        let png_bytes = yanshi_render::png::encode_png(w, h, &pixels)
+            .ok_or_else(|| format!("编码立绘部件 {fname} PNG 失败"))?;
+        std::fs::write(&out_path, png_bytes)
+            .map_err(|e| format!("写出立绘部件 {fname} 失败: {e}"))?;
+        report.processed_files += 1;
+    }
+
+    Ok(report)
+}
+
+/// 像素级抠图穿帮自检（供 `audit_project_diagnostics` 自动调用）：
+/// 检测非眼白/嘴部立绘部件中的封闭纯白背景残洞与内部直线硬切痕。
+pub fn audit_image_cutout_artifacts(path: &Path, is_eye_or_mouth: bool) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let Ok(img) = load_image_rgba(path.to_string_lossy().as_ref()) else {
+        return warnings;
+    };
+    let (w, h) = (img.width as usize, img.height as usize);
+    if w < 24 || h < 24 || img.pixels.len() < w * h * 4 {
+        return warnings;
+    }
+
+    let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("part.png");
+    let lower = fname.to_lowercase();
+
+    // 1. 检测透明边缘邻接的纯白残渣像素（白洞/白边穿帮）
+    if !is_eye_or_mouth && !lower.contains("torso") && !lower.contains("body") {
+        let mut white_edge_px = 0usize;
+        let mut opaque_px = 0usize;
+        for y in 1..(h - 1) {
+            for x in 1..(w - 1) {
+                let idx = (y * w + x) * 4;
+                let a = img.pixels[idx + 3];
+                if a < 180 {
+                    continue;
+                }
+                opaque_px += 1;
+                if img.pixels[idx] >= 246 && img.pixels[idx + 1] >= 246 && img.pixels[idx + 2] >= 246 {
+                    let has_trans_neighbor = img.pixels[((y - 1) * w + x) * 4 + 3] < 20
+                        || img.pixels[((y + 1) * w + x) * 4 + 3] < 20
+                        || img.pixels[(y * w + x - 1) * 4 + 3] < 20
+                        || img.pixels[(y * w + x + 1) * 4 + 3] < 20;
+                    if has_trans_neighbor {
+                        white_edge_px += 1;
+                    }
+                }
+            }
+        }
+        if opaque_px > 200 && white_edge_px >= 28 {
+            warnings.push(format!(
+                "部件 `{fname}` 检测到 {white_edge_px} 处边缘纯白残渣/封闭白洞，建议先经 `prepare_puppet_parts` 自动清洗"
+            ));
+        }
+    }
+
+    // 2. 检测内部生硬直线裁剪边（连续 >= 26px 从不透明突变为透明且远离画布四边）
+    let margin = 6usize;
+    let mut hard_runs = 0usize;
+    for y in margin..(h.saturating_sub(margin)) {
+        let mut run = 0usize;
+        for x in margin..(w.saturating_sub(margin)) {
+            let a = img.pixels[(y * w + x) * 4 + 3];
+            let a_dn = img.pixels[((y + 1) * w + x) * 4 + 3];
+            if a >= 220 && a_dn <= 6 {
+                run += 1;
+            } else {
+                if run >= 26 {
+                    hard_runs += 1;
+                }
+                run = 0;
+            }
+        }
+        if run >= 26 {
+            hard_runs += 1;
+        }
+    }
+    if !is_eye_or_mouth && hard_runs >= 2 {
+        warnings.push(format!(
+            "部件 `{fname}` 检测到 {hard_runs} 条内部矩形硬切边（可能产生拼接方块穿帮），建议经 `prepare_puppet_parts` 自动羽化"
+        ));
+    }
+
+    warnings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,5 +900,49 @@ mod tests {
             let (_, _, _, y1) = opaque_bbox_rgba(&im.pixels, im.width, im.height, 20).expect("opaque");
             assert!((y1 as i32 - 89).abs() <= 2, "Foot baseline misaligned: y1={y1}");
         }
+    }
+
+    #[test]
+    fn flip_horizontal_mirrors_pixels_cleanly() {
+        let mut buf = vec![
+            10, 20, 30, 255, 200, 210, 220, 255,
+            40, 50, 60, 255, 100, 110, 120, 255,
+        ];
+        flip_rgba_horizontal(&mut buf, 2, 2);
+        assert_eq!(&buf[0..4], &[200, 210, 220, 255]);
+        assert_eq!(&buf[4..8], &[10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn prepare_puppet_parts_cleans_white_holes_and_feathers_hard_edges() {
+        let tmp = std::env::temp_dir().join("yanshi_test_puppet_prep");
+        let src_dir = tmp.join("src");
+        let dst_dir = tmp.join("dst");
+        let _ = std::fs::create_dir_all(&src_dir);
+        // 构造一个带内部矩形硬切边与边缘纯白残渣的模拟麻花辫部件
+        let w = 64u32;
+        let h = 64u32;
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        for y in 12..42 {
+            for x in 12..52 {
+                let i = ((y * w + x) * 4) as usize;
+                buf[i..i + 4].copy_from_slice(&[95, 65, 50, 255]);
+            }
+        }
+        // 在边界内侧加一排纯白残渣
+        for x in 14..48 {
+            let i = ((12 * w + x) * 4) as usize;
+            buf[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+        let braid_src = src_dir.join("braid_l.png");
+        std::fs::write(&braid_src, yanshi_render::png::encode_png(w, h, &buf).unwrap()).unwrap();
+
+        let pre_warn = audit_image_cutout_artifacts(&braid_src, false);
+        assert!(!pre_warn.is_empty(), "Expected cutout artifact warning before cleaning");
+
+        let rep = prepare_puppet_parts(&src_dir, &dst_dir, None, 0.0).unwrap();
+        assert_eq!(rep.processed_files, 1);
+        assert!(rep.total_white_holes_cleaned >= 30);
+        assert!(rep.total_hard_edges_feathered > 0);
     }
 }

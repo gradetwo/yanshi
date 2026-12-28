@@ -322,7 +322,15 @@ pub struct LayerEffects {
     /// 速度驱动的 Sakuga 动态残影拉扯变形（SmearFrame）。
     #[serde(default)]
     pub smear: Option<crate::sakuga::SmearConfig>,
+    /// 场景感知逆光环境光包边强度（Light Wrap，0.0..=1.0，默认 0.0 关闭；推荐 0.35..0.65 让夕阳/高亮背景自然渗透发丝与肩部边缘）。
+    #[serde(default)]
+    pub light_wrap: f32,
+    /// 场景感知逆光包边渗透半径（像素，默认 6.0）。
+    #[serde(default = "default_light_wrap_radius")]
+    pub light_wrap_radius_px: f32,
 }
+
+fn default_light_wrap_radius() -> f32 { 6.0 }
 
 /// 绿幕/蓝幕/白纸实时色度抠像配置。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -391,6 +399,7 @@ impl LayerEffects {
             && self.chroma_key.is_none()
             && self.defringe_strength < 0.01
             && self.smear.is_none()
+            && self.light_wrap < 0.01
     }
 
     #[must_use]
@@ -2501,6 +2510,159 @@ pub fn apply_chroma_key_in_place(buf: &mut [u8], w: u32, h: u32, ck: ChromaKey) 
                         px[2] = (px[2] as f32 - excess).clamp(0.0, 255.0) as u8;
                     }
                 }
+            }
+        }
+    }
+}
+
+
+/// 场景感知逆光环境光包边（Light Wrap）：
+/// 读取已渲染好的主画布背景 `bg_screen`，将高亮背景光沿前景 Alpha 轮廓向内柔和渗透，
+/// 彻底消除强逆光/夕阳场景下的“硬抠图贴纸感”。
+pub fn apply_scene_light_wrap_in_place(
+    fg_screen: &mut [u8],
+    bg_screen: &[u8],
+    w: u32,
+    h: u32,
+    strength: f32,
+    radius_px: f32,
+) {
+    let s = strength.clamp(0.0, 1.0);
+    let wi = w as usize;
+    let hi = h as usize;
+    if s < 0.01 || wi < 4 || hi < 4 || fg_screen.len() < wi * hi * 4 || bg_screen.len() < wi * hi * 4 {
+        return;
+    }
+    let rad = (radius_px.clamp(2.0, 18.0).round() as usize).max(2);
+
+    // 1. 计算前景紧包围盒，避免对全画布做无效计算
+    let mut min_x = wi;
+    let mut min_y = hi;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut found = false;
+    for y in 0..hi {
+        let row = y * wi * 4;
+        for x in 0..wi {
+            if fg_screen[row + x * 4 + 3] > 8 {
+                found = true;
+                if x < min_x { min_x = x; }
+                if x + 1 > max_x { max_x = x + 1; }
+                if y < min_y { min_y = y; }
+                if y + 1 > max_y { max_y = y + 1; }
+            }
+        }
+    }
+    if !found {
+        return;
+    }
+
+    let bx0 = min_x.saturating_sub(rad);
+    let by0 = min_y.saturating_sub(rad);
+    let bx1 = (max_x + rad).min(wi);
+    let by1 = (max_y + rad).min(hi);
+    let bw = bx1 - bx0;
+    let bh = by1 - by0;
+
+    // 2. 在局部包围盒内提取反向 Alpha (1 - alpha) 并做可分离均值模糊，得到“距外部背景有多近”的柔和内边缘遮罩
+    let mut inv_a = vec![0.0f32; bw * bh];
+    for y in 0..bh {
+        let sy = by0 + y;
+        for x in 0..bw {
+            let sx = bx0 + x;
+            let a = fg_screen[(sy * wi + sx) * 4 + 3] as f32 / 255.0;
+            inv_a[y * bw + x] = 1.0 - a;
+        }
+    }
+
+    // 2-pass separable box blur on inv_a
+    let mut tmp = vec![0.0f32; bw * bh];
+    for _ in 0..2 {
+        // horizontal
+        for y in 0..bh {
+            let row = y * bw;
+            let mut acc = 0.0f32;
+            let win = (rad * 2 + 1) as f32;
+            for dx in 0..=rad {
+                acc += inv_a[row + dx.min(bw - 1)];
+            }
+            acc += inv_a[row] * (rad as f32);
+            for x in 0..bw {
+                tmp[row + x] = acc / win;
+                let add_x = (x + rad + 1).min(bw - 1);
+                let sub_x = x.saturating_sub(rad);
+                acc += inv_a[row + add_x] - inv_a[row + sub_x];
+            }
+        }
+        // vertical
+        for x in 0..bw {
+            let mut acc = 0.0f32;
+            let win = (rad * 2 + 1) as f32;
+            for dy in 0..=rad {
+                acc += tmp[dy.min(bh - 1) * bw + x];
+            }
+            acc += tmp[x] * (rad as f32);
+            for y in 0..bh {
+                inv_a[y * bw + x] = acc / win;
+                let add_y = (y + rad + 1).min(bh - 1);
+                let sub_y = y.saturating_sub(rad);
+                acc += tmp[add_y * bw + x] - tmp[sub_y * bw + x];
+            }
+        }
+    }
+
+    // 3. 沿前景内边缘混合高亮背景色（Screen/Soft-Add，仅对中亮背景生效，暗背景不脏边）
+    let sample_step = (rad / 2).max(2) as isize;
+    for y in 0..bh {
+        let sy = by0 + y;
+        for x in 0..bw {
+            let sx = bx0 + x;
+            let idx = (sy * wi + sx) * 4;
+            let fg_a = fg_screen[idx + 3] as f32 / 255.0;
+            if fg_a < 0.05 {
+                continue;
+            }
+            let edge = (inv_a[y * bw + x] * fg_a * 2.15).clamp(0.0, 1.0);
+            if edge < 0.015 {
+                continue;
+            }
+            // 采样周围背景平均亮度与色温
+            let mut br = 0.0f32;
+            let mut bg = 0.0f32;
+            let mut bb = 0.0f32;
+            let mut cnt = 0.0f32;
+            for &(ox, oy) in &[
+                (0, 0),
+                (-sample_step, 0),
+                (sample_step, 0),
+                (0, -sample_step),
+                (0, sample_step),
+            ] {
+                let nx = (sx as isize + ox).clamp(0, wi as isize - 1) as usize;
+                let ny = (sy as isize + oy).clamp(0, hi as isize - 1) as usize;
+                let bi = (ny * wi + nx) * 4;
+                br += bg_screen[bi] as f32;
+                bg += bg_screen[bi + 1] as f32;
+                bb += bg_screen[bi + 2] as f32;
+                cnt += 1.0;
+            }
+            br /= cnt;
+            bg /= cnt;
+            bb /= cnt;
+            let bg_luma = (0.299 * br + 0.587 * bg + 0.114 * bb) / 255.0;
+            // 仅中高亮度背景产生明显逆光渗透
+            let luma_gate = ((bg_luma - 0.30) / 0.55).clamp(0.0, 1.0);
+            let wrap_w = (edge * luma_gate * s * 0.85).clamp(0.0, 0.78);
+            if wrap_w < 0.01 {
+                continue;
+            }
+            // Screen-like blend toward warm/bright background light
+            for (c, bc) in [(0usize, br), (1, bg), (2, bb)] {
+                let fc = fg_screen[idx + c] as f32 / 255.0;
+                let bcn = (bc / 255.0).clamp(0.0, 1.0);
+                let screened = 1.0 - (1.0 - fc) * (1.0 - bcn * 0.92);
+                let out_c = fc * (1.0 - wrap_w) + screened * wrap_w;
+                fg_screen[idx + c] = (out_c * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
