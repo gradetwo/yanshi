@@ -2677,7 +2677,8 @@ fn sample_morph(keyframes: &[MorphKeyframe], frame: f32, closed: bool) -> Option
         let a = &pair[0];
         let b = &pair[1];
         if frame >= a.frame && frame <= b.frame {
-            let t = ((frame - a.frame) / (b.frame - a.frame).max(1e-6)).clamp(0.0, 1.0);
+            let u = ((frame - a.frame) / (b.frame - a.frame).max(1e-6)).clamp(0.0, 1.0);
+            let t = a.easing.eval(u);
             let (pa, pb) = if closed && a.points.len() >= 3 && b.points.len() >= 3 {
                 let target_n = a.points.len().max(b.points.len()).max(32);
                 let ra = resample_closed_polyline(&a.points, target_n);
@@ -6071,7 +6072,11 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
                     heavy_tracks.push(format!("{}(smoke_flow_fullscreen)", t.id));
                 }
             }
-            TrackKind::GoboShadow { .. } | TrackKind::ImpactFrame { .. } | TrackKind::CelFx { .. } => {
+            TrackKind::GoboShadow { .. } => {
+                dynamic_tracks += 1;
+                heavy_tracks.push(format!("{}(gobo_shadow)", t.id));
+            }
+            TrackKind::ImpactFrame { .. } | TrackKind::CelFx { .. } => {
                 dynamic_tracks += 1;
             }
             TrackKind::Puppet25D { puppet } => {

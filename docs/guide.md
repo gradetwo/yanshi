@@ -753,3 +753,22 @@ allowed ±1 LSB by an approved scope decision), server rendering with thumbnails
 layer, HTTP/WebSocket with capability tokens, the annotation channel and suggestion loop, and the
 browser WASM kernel are implemented. GPU compositing (feasibility measured), plugin hosting and
 collaboration beyond one server are not.
+
+
+## Animation & Video Pipeline (`yanshi-animation`)
+
+The `yanshi-animation` crate provides a pure-Rust, CPU-deterministic 2D animation compositor and video exporter integrated with `yanshi-render` and `yanshi-server` (MCP tools: `create_animation`, `add_animation_track`, `set_animation_keyframes`, `export_animation`; see [docs/tools.md](tools.md)).
+
+### Pure-Native Asset & Rendering Capabilities
+- **Native Brush Canvas (`NativePaintCanvas`)**: Renders layered ink, watercolor wash, and oil impasto strokes directly via `yanshi-render::Buffer`, `BrushSpec`, `stamp_stroke_on`, and `gaussian_blur`, then converts them into `TrackKind::BitmapRgba` tracks without external raster dependencies.
+- **Native SVG Importer (`import_svg_as_tracks`)**: Parses `<g>` hierarchy into `TrackKind::Group`, `<linearGradient>` into `VectorShape::GradientPolygon`, and SVG paths (`M/L/H/V/C/S/Q/T/A/Z`) into vector tracks.
+- **Eased Vector Morphing (`TrackKind::VectorMorph`)**: Per-keyframe `easing` (`Easing::EaseInOutCubic`, etc.) with built-in organic 48-point contour helpers (`morph_droplet`, `morph_seed`, `morph_lotus_petal`, `morph_flying_bird`, `morph_full_moon`).
+- **2D Articulated Rigs & Camera (`Rig2D`, `Camera2D`)**: Multi-bone vector/mesh rigs with 2-bone IK, FABRIK, spring chains, and foot-locking; `Camera2D` supports full `pan`, `zoom`, and `rotation_deg` with per-track `parallax_factor` and `screen_space` lock.
+- **Styled Lighting & Diagnostics**: `Track::gobo_shadow_styled` exposes `intensity`, `softness_px`, and `shadow_color`; `audit_project_diagnostics` flags layout warnings and `heavy_tracks` (including `gobo_shadow`, `ink_physics`, `smoke_flow_fullscreen`, and `volumetric_rays`).
+
+### CLI Usage (`yanshi-anim`)
+`yanshi-anim` enforces strict parameter bounds and refuses silent clamping, unknown extensions, or overwriting existing files without `--force` / `-f`:
+
+```bash
+cargo run --release -p yanshi-animation --bin yanshi-anim --   demo tadpoles out.mp4 --width 1280 --height 720 --fps 24 --frames 96 --force
+```

@@ -24,6 +24,7 @@ pub mod mesh_skinning;
 pub mod rig;
 pub mod skelform;
 pub mod spine;
+pub mod native_paint;
 pub mod svg_import;
 pub mod sequencer;
 pub mod shot_recipes;
@@ -58,6 +59,7 @@ pub use rig::{
 };
 pub use gait_library::{build_biped_gait_poses, build_stylized_biped_rig, import_bvh_2d_sagittal, BipedBoneMap, BipedPalette, Bvh2DImportResult, GaitStyle};
 pub use skelform::{convert_skelform_armature, import_skelform_armature_json, SkelFormArmature};
+pub use native_paint::NativePaintCanvas;
 pub use svg_import::{import_svg_as_tracks, parse_svg_path_d, svg_path_gradient_shapes, svg_path_shapes};
 pub use spine::{import_spine_json, import_spine_json_scaled, list_spine_animations, unpack_spine_atlas};
 pub use media::{extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles, parse_ass, parse_srt, LoadedRgba, SubtitleCue};
@@ -67,7 +69,7 @@ pub use warp_and_vfx::{apply_mesh_warp, apply_perspective_quad, rasterize_volume
 pub use timeline::{
     ComicPanelBuilder, LipSyncTrackBuilder, ParticleTrackBuilder, VectorMorphBuilder, morph_circle, morph_rocket, morph_rounded_rect, morph_star, PostProcessKeyframe, SlotAsset, SlotCue, SpeechBubbleBuilder, SpeechBubbleStyle, SpriteFacing, SubtitleTrackBuilder, TextTrackBuilder, WalkOnGroundPlane,
     decode_base64, encode_base64, AnimationProject, BlendMode, CelFrame, ExposureMode,
-    GradientKind, GradientStop, InkStrokeClip, Oscillate2D, WindWarp, PostProcess, LoopMode, MorphKeyframe, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind,
+    GradientKind, GradientStop, InkStrokeClip, Oscillate2D, WindWarp, PostProcess, LoopMode, morph_droplet, morph_flying_bird, morph_full_moon, morph_lotus_petal, morph_seed, MorphKeyframe, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind,
     RevealMask, TimelineMarker, Track, TrackKind, TransitionClip, TransitionKind, VectorShape,
 };
 

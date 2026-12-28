@@ -777,6 +777,7 @@ fn test_turn9_spring_ribbon_rim_light_tapered_morph_matte_feather_and_recipes() 
                     fill: [220, 70, 70, 255],
                     stroke: Some([255, 240, 220, 255]),
                     stroke_width: 2.0,
+                easing: yanshi_animation::Easing::Linear,
                 },
                 MorphKeyframe {
                     frame: 24.0,
@@ -784,6 +785,7 @@ fn test_turn9_spring_ribbon_rim_light_tapered_morph_matte_feather_and_recipes() 
                     fill: [255, 200, 70, 255],
                     stroke: Some([255, 255, 255, 255]),
                     stroke_width: 2.0,
+                easing: yanshi_animation::Easing::Linear,
                 },
             ],
         },
@@ -2016,7 +2018,7 @@ fn svg_import_groups_and_gradient_polygon_render_animated_frames() {
     let mut tracks = import_svg_as_tracks(svg, 320, 180, 0).expect("import svg");
     // Animate the SVG <g id="crane"> group directly!
     let crane = tracks.iter_mut().find(|t| t.id == "crane").expect("crane group");
-    let mut tf0 = crane.transform.default_value;
+    let tf0 = crane.transform.default_value;
     let mut tf1 = tf0;
     tf1.tx += 90.0;
     tf1.rot_deg = -14.0;
@@ -2040,4 +2042,109 @@ fn svg_import_groups_and_gradient_polygon_render_animated_frames() {
     // Crane moved between frame 0 and frame 10 via SVG Group hierarchy!
     let diff: usize = f0.iter().zip(f10.iter()).filter(|(a, b)| a != b).count();
     assert!(diff > 500, "animated SVG group must produce visibly moving pixels, diff={diff}");
+}
+
+
+#[test]
+fn native_paint_morph_easing_and_gobo_styled_work() {
+    use yanshi_animation::{
+        audit_project_diagnostics, morph_droplet, morph_flying_bird, morph_full_moon,
+        morph_lotus_petal, morph_seed, AnimationEngine, AnimationProject, BlendMode, Easing,
+        GoboPattern, NativePaintCanvas, Track, VectorMorphBuilder,
+    };
+
+    // 1. Built-in organic morph shape helpers all produce valid 48-point closed contours
+    for pts in [
+        morph_droplet(160.0, 90.0, 40.0),
+        morph_seed(160.0, 90.0, 32.0, 46.0),
+        morph_lotus_petal(160.0, 90.0, 34.0, 48.0),
+        morph_flying_bird(160.0, 90.0, 44.0, 0.5),
+        morph_full_moon(160.0, 90.0, 38.0),
+    ] {
+        assert_eq!(pts.len(), 48);
+    }
+
+    // 2. NativePaintCanvas renders a non-empty painted background layer
+    let tmp_png = std::env::temp_dir().join("yanshi_test_native_paint_layer.png");
+    let mut canvas = NativePaintCanvas::new(320, 180);
+    canvas
+        .fill_vertical_gradient([244, 238, 224, 255], [220, 212, 196, 255])
+        .paint_watercolor_wash(
+            &[[30.0, 140.0, 0.7], [160.0, 75.0, 1.0], [290.0, 130.0, 0.6]],
+            [52, 78, 92],
+            44.0,
+            0.55,
+            7,
+        )
+        .paint_ink_stroke(
+            &[[40.0, 145.0, 0.3], [160.0, 62.0, 0.95], [275.0, 118.0, 0.25]],
+            [20, 24, 30],
+            12.0,
+            0.9,
+            0.68,
+            19,
+        );
+    let bg_track = canvas
+        .to_bitmap_track("native_bg", 0, &tmp_png, BlendMode::SrcOver, 1.0)
+        .expect("native paint track");
+
+    // 3. VectorMorph with EaseInOutCubic produces different mid-interpolation pixels than Linear
+    let mut proj_lin = AnimationProject::new("morph_lin", 320, 180, 24, 24);
+    proj_lin.tracks.push(bg_track.clone());
+    proj_lin.tracks.push(
+        VectorMorphBuilder::new(320, 180)
+            .keyframe_eased(0.0, morph_droplet(100.0, 90.0, 36.0), [30, 60, 90, 255], None, 0.0, Easing::Linear)
+            .keyframe_eased(20.0, morph_full_moon(220.0, 90.0, 36.0), [240, 210, 120, 255], None, 0.0, Easing::Linear)
+            .build("morph", "Morph", 10),
+    );
+    proj_lin.tracks.push(Track::gobo_shadow_styled(
+        "gobo",
+        20,
+        320,
+        180,
+        GoboPattern::TreeCanopy,
+        -22.0,
+        64.0,
+        0.28,
+        8.0,
+        [28, 36, 42, 255],
+    ));
+
+    let mut proj_eased = AnimationProject::new("morph_eased", 320, 180, 24, 24);
+    proj_eased.tracks.push(bg_track);
+    proj_eased.tracks.push(
+        VectorMorphBuilder::new(320, 180)
+            .keyframe_eased(0.0, morph_droplet(100.0, 90.0, 36.0), [30, 60, 90, 255], None, 0.0, Easing::EaseInOutCubic)
+            .keyframe_eased(20.0, morph_full_moon(220.0, 90.0, 36.0), [240, 210, 120, 255], None, 0.0, Easing::EaseInOutCubic)
+            .build("morph", "Morph", 10),
+    );
+    proj_eased.tracks.push(Track::gobo_shadow_styled(
+        "gobo",
+        20,
+        320,
+        180,
+        GoboPattern::TreeCanopy,
+        -22.0,
+        64.0,
+        0.28,
+        8.0,
+        [28, 36, 42, 255],
+    ));
+
+    // At frame 4 (u=0.2), EaseInOutCubic(0.2)=0.032 vs Linear(0.2)=0.200 -> pixels must differ
+    let mut eng_lin = AnimationEngine::new(proj_lin);
+    let f_lin = eng_lin.render_frame(4);
+    let diag = audit_project_diagnostics(&proj_eased);
+    let mut eng_eased = AnimationEngine::new(proj_eased);
+    let f_eased = eng_eased.render_frame(4);
+    let diff_bytes = f_lin.iter().zip(f_eased.iter()).filter(|(a, b)| a != b).count();
+    assert!(diff_bytes > 500, "eased morph should differ from linear morph at u=0.2 (diff={diff_bytes})");
+
+    // 4. Diagnostics honestly report GoboShadow in heavy_tracks
+    assert!(
+        diag.heavy_tracks.iter().any(|s| s.contains("gobo_shadow")),
+        "expected gobo_shadow in heavy_tracks, got {:?}",
+        diag.heavy_tracks
+    );
+    let _ = std::fs::remove_file(&tmp_png);
 }

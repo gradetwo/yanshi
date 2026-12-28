@@ -304,6 +304,9 @@ pub struct MorphKeyframe {
     pub stroke: Option<[u8; 4]>,
     #[serde(default)]
     pub stroke_width: f32,
+    /// 本段形变缓动曲线（默认 `Easing::Linear` 保持向后兼容，推荐使用 `Easing::EaseInOutCubic` 获得有机流畅形变）。
+    #[serde(default)]
+    pub easing: Easing,
 }
 
 /// 水墨物理笔触片段（在指定时间区间落笔并逐帧晕染）。
@@ -2334,6 +2337,99 @@ impl SubtitleTrackBuilder {
     }
 }
 
+
+/// 内置有机水滴轮廓（48 点顺时针闭合，供 `TrackKind::VectorMorph` 无扭结丝滑形变）。
+#[must_use]
+pub fn morph_droplet(cx: f32, cy: f32, radius: f32) -> Vec<[f32; 2]> {
+    let n = 48usize;
+    (0..n)
+        .map(|i| {
+            let a = (i as f32 / n as f32) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            let s = (a + std::f32::consts::FRAC_PI_2).sin();
+            let top_pinch = if a < 0.0 { 0.48 + 0.52 * (a.cos().abs()) } else { 1.0 };
+            let rx = radius * 0.86 * top_pinch;
+            let ry = if a < 0.0 { radius * 1.42 } else { radius * 0.96 };
+            [cx + rx * a.cos(), cy + ry * a.sin() + s * radius * 0.04]
+        })
+        .collect()
+}
+
+/// 内置饱满种子轮廓（48 点闭合，平滑过渡水滴→嫩芽）。
+#[must_use]
+pub fn morph_seed(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<[f32; 2]> {
+    let n = 48usize;
+    (0..n)
+        .map(|i| {
+            let a = (i as f32 / n as f32) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            let taper = 0.78 + 0.22 * a.sin().abs();
+            [cx + rx * taper * a.cos(), cy + ry * a.sin()]
+        })
+        .collect()
+}
+
+/// 内置莲瓣/新芽轮廓（48 点闭合，尖端收束、中腹饱满）。
+#[must_use]
+pub fn morph_lotus_petal(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<[f32; 2]> {
+    let n = 48usize;
+    (0..n)
+        .map(|i| {
+            let a = (i as f32 / n as f32) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            let y_norm = a.sin();
+            let bulb = (1.0 - y_norm * y_norm * 0.62).max(0.18).powf(0.65);
+            [cx + rx * bulb * a.cos(), cy + ry * y_norm]
+        })
+        .collect()
+}
+
+/// 内置展翅飞鹤/飞鸟剪影轮廓（48 点闭合，避免“双翼色块”单调感）。
+#[must_use]
+pub fn morph_flying_bird(cx: f32, cy: f32, wing_span: f32, wing_lift: f32) -> Vec<[f32; 2]> {
+    // 关键控制轮廓点（顺时针，48 点线性均匀重采样）
+    let ctrl: &[[f32; 2]] = &[
+        [cx, cy - wing_span * 0.10],                                  // 头顶
+        [cx + wing_span * 0.16, cy - wing_span * 0.06],               // 喙尖
+        [cx + wing_span * 0.08, cy + wing_span * 0.02],               // 颈下
+        [cx + wing_span * 0.26, cy - wing_lift * 0.55],               // 右翼中段上缘
+        [cx + wing_span * 0.54, cy - wing_lift],                      // 右翼尖
+        [cx + wing_span * 0.36, cy - wing_lift * 0.18],               // 右翼后缘
+        [cx + wing_span * 0.14, cy + wing_span * 0.09],               // 右腋
+        [cx + wing_span * 0.08, cy + wing_span * 0.22],               // 尾羽右
+        [cx, cy + wing_span * 0.17],                                  // 尾心
+        [cx - wing_span * 0.08, cy + wing_span * 0.22],               // 尾羽左
+        [cx - wing_span * 0.14, cy + wing_span * 0.09],               // 左腋
+        [cx - wing_span * 0.36, cy - wing_lift * 0.18],               // 左翼后缘
+        [cx - wing_span * 0.54, cy - wing_lift],                      // 左翼尖
+        [cx - wing_span * 0.26, cy - wing_lift * 0.55],               // 左翼中段上缘
+        [cx - wing_span * 0.08, cy + wing_span * 0.02],               // 颈左
+    ];
+    let n = 48usize;
+    let m = ctrl.len();
+    (0..n)
+        .map(|i| {
+            let u = (i as f32 / n as f32) * m as f32;
+            let idx = (u.floor() as usize) % m;
+            let next = (idx + 1) % m;
+            let frac = u - u.floor();
+            [
+                ctrl[idx][0] + (ctrl[next][0] - ctrl[idx][0]) * frac,
+                ctrl[idx][1] + (ctrl[next][1] - ctrl[idx][1]) * frac,
+            ]
+        })
+        .collect()
+}
+
+/// 内置圆满明月轮廓（48 点顺时针闭合）。
+#[must_use]
+pub fn morph_full_moon(cx: f32, cy: f32, radius: f32) -> Vec<[f32; 2]> {
+    let n = 48usize;
+    (0..n)
+        .map(|i| {
+            let a = (i as f32 / n as f32) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            [cx + radius * a.cos(), cy + radius * a.sin()]
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3066,6 +3162,42 @@ impl Track {
 
     /// 快捷创建丁达尔体积光束轨道（默认 Screen 混合）。
     #[allow(clippy::too_many_arguments)]
+        /// 完整可调光影投影（GoboShadow）便捷构造器：显式开放阴影强度、柔边模糊与影色，避免默认过重。
+    #[allow(clippy::too_many_arguments)]
+    pub fn gobo_shadow_styled(
+        id: impl Into<String>,
+        z_index: i32,
+        canvas_w: u32,
+        canvas_h: u32,
+        pattern: crate::atmosphere_and_gauges::GoboPattern,
+        angle_deg: f32,
+        spacing_px: f32,
+        intensity: f32,
+        softness_px: f32,
+        shadow_color: [u8; 4],
+    ) -> Self {
+        let id_s = id.into();
+        Track {
+            id: id_s.clone(),
+            name: id_s,
+            z_index,
+            blend_mode: BlendMode::Multiply,
+            transform: AnimTrack::constant(Transform2D { opacity: intensity.clamp(0.0, 1.0), ..Default::default() }),
+            content: TrackKind::GoboShadow {
+                canvas_w,
+                canvas_h,
+                pattern,
+                angle_deg,
+                spacing_px,
+                bar_width_px: (spacing_px * 0.34).max(8.0),
+                softness_px: softness_px.clamp(0.5, 48.0),
+                shadow_color,
+                drift_speed: 8.0,
+            },
+            ..Default::default()
+        }
+    }
+
     pub fn volumetric_rays(
         id: impl Into<String>,
         z_index: i32,
@@ -3419,6 +3551,27 @@ impl VectorMorphBuilder {
             fill,
             stroke,
             stroke_width,
+            easing: Easing::Linear,
+        });
+        self
+    }
+
+    pub fn keyframe_eased(
+        mut self,
+        frame: f32,
+        points: Vec<[f32; 2]>,
+        fill: [u8; 4],
+        stroke: Option<[u8; 4]>,
+        stroke_width: f32,
+        easing: Easing,
+    ) -> Self {
+        self.keyframes.push(MorphKeyframe {
+            frame,
+            points,
+            fill,
+            stroke,
+            stroke_width,
+            easing,
         });
         self
     }

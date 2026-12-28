@@ -152,7 +152,7 @@ pub fn render_foley_wav(
         let pan = cue.pan.clamp(-1.0, 1.0);
         let gl = gain * ((1.0 - pan) * 0.5).sqrt();
         let gr = gain * ((1.0 + pan) * 0.5).sqrt();
-        let mut rng = Rng32(0x9E37_79B9u32.wrapping_add((ci as u32 + 1) * 747796405));
+        let mut rng = Rng32(0x9E37_79B9u32.wrapping_add((ci as u32 + 1).wrapping_mul(747796405)));
 
         match cue.kind {
             FoleyKind::BambooWind => {

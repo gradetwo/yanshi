@@ -862,6 +862,11 @@ fn parse_layer_effects(val: Option<&Value>, fps: u32, total_frames: u32) -> Resu
                 .flatten()
                 .unwrap_or(48.0),
             repeat: lo.get("repeat").and_then(Value::as_bool).unwrap_or(true),
+            luma_threshold: lo
+                .get("luma_threshold")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0) as f32,
         });
     let reflection = obj
         .get("reflection")
@@ -982,6 +987,16 @@ fn parse_layer_effects(val: Option<&Value>, fps: u32, total_frames: u32) -> Resu
         },
         defringe_strength: obj.get("defringe_strength").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) as f32,
         smear: obj.get("smear").and_then(|v| serde_json::from_value::<yanshi_animation::SmearConfig>(v.clone()).ok()),
+        light_wrap: obj
+            .get("light_wrap")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0) as f32,
+        light_wrap_radius_px: obj
+            .get("light_wrap_radius_px")
+            .and_then(Value::as_f64)
+            .unwrap_or(8.0)
+            .clamp(1.0, 64.0) as f32,
     })
 }
 
@@ -1181,6 +1196,8 @@ fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
         riso_misalign_px: f("riso_misalign_px", 0.0).clamp(0.0, 8.0),
         step_print_smear: f("step_print_smear", 0.0).clamp(0.0, 1.2),
         step_print_angle_deg: f("step_print_angle_deg", -7.0),
+        dof_focus_depth: f("dof_focus_depth", 0.0),
+        dof_strength: f("dof_strength", 0.0).clamp(0.0, 24.0),
     })
 }
 
@@ -1757,6 +1774,7 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                     oscillate: None,
                     matte_track_id: None,
                     matte_inverted: false,
+                    screen_space: false,
                     matte_feather_px: 0.0,
                     wind_warp: None,
                     content: TrackKind::BitmapRgba {
@@ -2407,6 +2425,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                         rim_color: [255, 198, 122],
                         fov_deg,
                         duration_sec,
+                        ..Default::default()
                     }
                 }
             }
@@ -3212,6 +3231,10 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             matte_track_id,
             matte_inverted,
             matte_feather_px,
+            screen_space: args
+                .get("screen_space")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             wind_warp,
             content,
         };

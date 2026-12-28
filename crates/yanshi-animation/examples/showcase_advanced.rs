@@ -383,6 +383,7 @@ fn main() {
                     fill: [242, 198, 104, 235],
                     stroke: Some([255, 244, 210, 255]),
                     stroke_width: 3.0,
+                easing: yanshi_animation::Easing::Linear,
                 },
                 MorphKeyframe {
                     frame: 36.0,
@@ -390,6 +391,7 @@ fn main() {
                     fill: [232, 86, 68, 240],
                     stroke: Some([255, 224, 176, 255]),
                     stroke_width: 3.0,
+                easing: yanshi_animation::Easing::Linear,
                 },
                 MorphKeyframe {
                     frame: 72.0,
@@ -397,6 +399,7 @@ fn main() {
                     fill: [92, 196, 214, 235],
                     stroke: Some([220, 248, 255, 255]),
                     stroke_width: 3.0,
+                easing: yanshi_animation::Easing::Linear,
                 },
                 MorphKeyframe {
                     frame: 95.0,
@@ -404,6 +407,7 @@ fn main() {
                     fill: [242, 198, 104, 235],
                     stroke: Some([255, 244, 210, 255]),
                     stroke_width: 3.0,
+                easing: yanshi_animation::Easing::Linear,
                 },
             ],
         },

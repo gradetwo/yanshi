@@ -893,3 +893,37 @@ abort on a single failure), `reject_suggestion` (records the reason) and `list_s
 **⇒ 我试过在服务端按「笔刷不透明度」自动给 warning，但那个判据是错的** ✗：
 `oil-06-paint.myb` 的 `opaque.base_value` 是 **0.9**（不低！）⇒ 它的淡是**别的原因**（每笔的 dab 数/载荷）
 ⇒ **按 `Opaque` 判会漏报**，一个**永不触发**的 warning 比没有更糟 ⇒ 所以只**写进 summary 与本文** ✓
+
+
+---
+
+## 动画与视频制作工具（`yanshi-animation` MCP）
+
+实验分支 `exp/animation-video` 提供 4 个动画 MCP 工具，用于创建多轨时间轴、添加矢量/位图/文字/骨骼/水墨/特效轨道、设置关键帧与相机运镜，并导出 MP4 / WebM / ProRes / GIF / APNG / PNG 序列。
+
+### 1. `create_animation`
+创建并持久化一个动画工程。
+- 核心参数：`title`（工程名）、`width`（宽，px）、`height`（高，px）、`fps`（帧率，如 `24`）、`total_frames`（总帧数）、`preset`（可选内置模板，如 `"tadpoles"` / `"product-ad"` / `"cartoon"`）、`background_color`（Hex 或 `[r,g,b,a]`）。
+- 相机 `camera`：支持 `pan`（平移 `tx`/`ty`）、`zoom`（缩放）与 `rotation_deg`（旋转）关键帧，`screen_space: true` 的轨道免疫镜头平移与缩放。
+
+### 2. `add_animation_track`
+向当前工程追加新轨道。
+- 通用参数：`id`、`name`、`kind`、`z_index`（越大越靠前）、`parent_id`（父组继承）、`parallax_factor`（景深视差）、`screen_space`（锁屏字幕/标题）、`blend_mode`（`src_over` / `multiply` / `screen` / `add`）、`transform`（`tx`/`ty`/`sx`/`sy`/`rotation_deg`/`opacity`）、`effects`（`blur_px`、`glow`、`light_sweep`、`drop_shadow`、`motion_blur_shutter`）。
+- 常用 `kind`：
+  - `group`：层级父组容器。
+  - `static_shapes`：纯矢量多边形/圆/渐变多边形（`GradientPolygon`）轨道。
+  - `vector_morph`：闭合/开放轮廓连续形变轨道；关键帧支持 `easing`（默认 `Linear`，可设为 `EaseInOutCubic` 等缓动曲线），Rust API 提供 `morph_droplet` / `morph_seed` / `morph_lotus_petal` / `morph_flying_bird` / `morph_full_moon` 内置有机轮廓助手。
+  - `rigged`：2D 矢量/网格骨骼绑定轨道（支持两骨 IK、FABRIK、弹簧骨链与双足接地锁定）。
+  - `bitmap_rgba` / `bitmap_sequence`：位图贴图与序列帧轨道（可通过 `NativePaintCanvas` 直接调用 `yanshi-render` 毛笔/水彩/油画笔刷离屏绘制并接入）。
+  - `text`：横排/竖排 CJK 与西文排版轨道（注意：视觉字高约为名义 `font_size` 的 0.65–0.85×，视字体 ascent/descent 而定，建议导出联系表目检）。
+  - `gobo_shadow`：光影投影轨道（`TreeCanopy` / `WindowBlinds` / `ChainLinkFence` / `DiagonalBars`）；Rust API 提供 `Track::gobo_shadow_styled(id, z, w, h, pattern, angle_deg, spacing_px, intensity, softness_px, shadow_color)` 显式控制强度、柔边模糊与影色。
+  - `ink_physics`、`particles`、`smoke_flow`、`water_reflection`、`cel_fx`、`impact_frame`、`volumetric_rays`。
+
+### 3. `set_animation_keyframes`
+为指定轨道的 `transform`、`opacity`、骨骼角度或相机通道写入关键帧与缓动（`Linear`、`EaseInOutCubic`、`EaseOutBack`、`CubicBezier`、`Spring` 等）。
+- 帧号支持整数帧或秒数字符串（如 `"1.5s"`）；坐标支持像素或相对画布百分比。
+
+### 4. `export_animation`
+将动画工程合成渲染并导出为视频、动图或联系表（Contact Sheet）。
+- 支持格式：`.mp4`（H.264 `yuv420p`）、`.webm`（VP9 Alpha）、`.mov`（ProRes 4444 Alpha）、`.gif`、`.apng` 与 PNG 序列目录。
+- 导出前可通过 `audit_project_diagnostics` 检查文字越界/重叠与 `heavy_tracks`（包含 `ink_physics`、`gobo_shadow`、`smoke_flow_fullscreen`、`volumetric_rays`、高粒子数与运动模糊）。

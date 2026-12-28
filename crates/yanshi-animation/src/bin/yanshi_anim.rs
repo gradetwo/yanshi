@@ -1,13 +1,14 @@
-//! `yanshi-anim` — 偃师动画视频渲染与实验 CLI。
+//! `yanshi-anim` — 偃师动画视频渲染与实验 CLI（严格参数校验，杜绝静默钳位与静默覆盖）。
 //!
 //! 用法示例：
-//! - `yanshi-anim demo tadpoles out.mp4 [--width 640] [--height 360] [--fps 24] [--frames 96] [--save-json proj.json]`
+//! - `yanshi-anim demo tadpoles out.mp4 [--width 1280] [--height 720] [--fps 24] [--frames 96] [--force]`
 //! - `yanshi-anim demo product-ad out.mp4`
 //! - `yanshi-anim demo cartoon out.mp4`
-//! - `yanshi-anim render project.json out.mp4 [--scale 1.0] [--onion-skin]`
+//! - `yanshi-anim render project.json out.mp4 [--scale 1.0] [--onion-skin] [--force]`
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use yanshi_animation::{
     export_animation, presets, AnimationEngine, AnimationProject, ExportFormat, ExportOptions,
@@ -20,15 +21,53 @@ fn usage() {
          \x20 yanshi-anim demo <tadpoles|product-ad|cartoon> <输出路径(.mp4|.webm|.mov|.gif|.apng|目录)> [选项]\n\
          \x20 yanshi-anim render <工程.json> <输出路径> [选项]\n\n\
          选项:\n\
-         \x20 --width <px>        画布宽（默认 640）\n\
-         \x20 --height <px>       画布高（默认 360）\n\
-         \x20 --fps <n>           帧率（默认 24）\n\
-         \x20 --frames <n>        总帧数（默认 96）\n\
-         \x20 --scale <f>         预览缩放倍率（默认 1.0）\n\
-         \x20 --crf <n>           编码质量 CRF（默认 18）\n\
+         \x20 --width <px>        画布宽（16..=7680，默认 640）\n\
+         \x20 --height <px>       画布高（16..=4320，默认 360）\n\
+         \x20 --fps <n>           帧率（1..=120，默认 24）\n\
+         \x20 --frames <n>        总帧数（1..=36000，默认 96）\n\
+         \x20 --scale <f>         预览缩放倍率（0.1..=4.0，默认 1.0）\n\
+         \x20 --crf <n>           编码质量 CRF（0..=51，默认 18）\n\
          \x20 --onion-skin        开启洋葱皮叠加调试\n\
-         \x20 --save-json <path>  导出动画工程 JSON 文件"
+         \x20 --save-json <path>  导出动画工程 JSON 文件\n\
+         \x20 -f, --force         允许覆盖已存在的输出文件"
     );
+}
+
+fn parse_u32_bounded(flag: &str, raw: &str, min: u32, max: u32) -> Result<u32, String> {
+    let v: u32 = raw
+        .parse()
+        .map_err(|_| format!("参数 {flag} 值非法: `{raw}`（必须为整数）"))?;
+    if v < min || v > max {
+        return Err(format!("参数 {flag} 超出合法范围: {v}（允许 {min}..={max}）"));
+    }
+    Ok(v)
+}
+
+fn parse_f32_bounded(flag: &str, raw: &str, min: f32, max: f32) -> Result<f32, String> {
+    let v: f32 = raw
+        .parse()
+        .map_err(|_| format!("参数 {flag} 值非法: `{raw}`（必须为浮点数）"))?;
+    if !v.is_finite() || v < min || v > max {
+        return Err(format!("参数 {flag} 超出合法范围: {v}（允许 {min}..={max}）"));
+    }
+    Ok(v)
+}
+
+/// 严格校验输出路径扩展名：仅接受已知视频/动图扩展名，或无扩展名的 PNG 序列目录（拒绝未知扩展名静默回退）。
+fn resolve_strict_format(path: &Path) -> Result<ExportFormat, String> {
+    match path.extension().and_then(|e| e.to_str()) {
+        None => Ok(ExportFormat::PngSequence),
+        Some(ext) => match ext.to_ascii_lowercase().as_str() {
+            "mp4" | "m4v" => Ok(ExportFormat::Mp4H264),
+            "webm" => Ok(ExportFormat::WebmVp9Alpha),
+            "mov" => Ok(ExportFormat::ProRes4444Alpha),
+            "gif" => Ok(ExportFormat::Gif),
+            "apng" | "png" => Ok(ExportFormat::Apng),
+            other => Err(format!(
+                "不支持的输出扩展名 `.{other}`（支持 .mp4 / .webm / .mov / .gif / .apng，或无扩展名目录导出 PNG 序列）"
+            )),
+        },
+    }
 }
 
 fn main() -> ExitCode {
@@ -46,45 +85,72 @@ fn main() -> ExitCode {
     let mut scale: f32 = 1.0;
     let mut crf: u32 = 18;
     let mut onion_enabled = false;
+    let mut force_overwrite = false;
     let mut save_json: Option<PathBuf> = None;
 
     let mut i = 4;
     while i < args.len() {
-        match args[i].as_str() {
-            "--width" if i + 1 < args.len() => {
-                width = args[i + 1].parse().unwrap_or(width);
-                i += 2;
-            }
-            "--height" if i + 1 < args.len() => {
-                height = args[i + 1].parse().unwrap_or(height);
-                i += 2;
-            }
-            "--fps" if i + 1 < args.len() => {
-                fps = args[i + 1].parse().unwrap_or(fps);
-                i += 2;
-            }
-            "--frames" if i + 1 < args.len() => {
-                frames = args[i + 1].parse().unwrap_or(frames);
-                i += 2;
-            }
-            "--scale" if i + 1 < args.len() => {
-                scale = args[i + 1].parse().unwrap_or(scale);
-                i += 2;
-            }
-            "--crf" if i + 1 < args.len() => {
-                crf = args[i + 1].parse().unwrap_or(crf);
-                i += 2;
-            }
+        let flag = args[i].as_str();
+        let need_val = |flag: &str, idx: usize| -> Result<&str, String> {
+            args.get(idx + 1)
+                .map(|s| s.as_str())
+                .ok_or_else(|| format!("参数 {flag} 缺少取值"))
+        };
+        let res: Result<usize, String> = match flag {
+            "--width" => need_val(flag, i)
+                .and_then(|v| parse_u32_bounded(flag, v, 16, 7680))
+                .map(|v| {
+                    width = v;
+                    2
+                }),
+            "--height" => need_val(flag, i)
+                .and_then(|v| parse_u32_bounded(flag, v, 16, 4320))
+                .map(|v| {
+                    height = v;
+                    2
+                }),
+            "--fps" => need_val(flag, i)
+                .and_then(|v| parse_u32_bounded(flag, v, 1, 120))
+                .map(|v| {
+                    fps = v;
+                    2
+                }),
+            "--frames" => need_val(flag, i)
+                .and_then(|v| parse_u32_bounded(flag, v, 1, 36_000))
+                .map(|v| {
+                    frames = v;
+                    2
+                }),
+            "--scale" => need_val(flag, i)
+                .and_then(|v| parse_f32_bounded(flag, v, 0.1, 4.0))
+                .map(|v| {
+                    scale = v;
+                    2
+                }),
+            "--crf" => need_val(flag, i)
+                .and_then(|v| parse_u32_bounded(flag, v, 0, 51))
+                .map(|v| {
+                    crf = v;
+                    2
+                }),
             "--onion-skin" => {
                 onion_enabled = true;
-                i += 1;
+                Ok(1)
             }
-            "--save-json" if i + 1 < args.len() => {
-                save_json = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
+            "-f" | "--force" => {
+                force_overwrite = true;
+                Ok(1)
             }
-            other => {
-                eprintln!("未知参数: {other}");
+            "--save-json" => need_val(flag, i).map(|v| {
+                save_json = Some(PathBuf::from(v));
+                2
+            }),
+            other => Err(format!("未知参数: {other}")),
+        };
+        match res {
+            Ok(step) => i += step,
+            Err(msg) => {
+                eprintln!("错误: {msg}");
                 usage();
                 return ExitCode::FAILURE;
             }
@@ -133,7 +199,30 @@ fn main() -> ExitCode {
         }
     };
 
+    let format = match resolve_strict_format(&output_path) {
+        Ok(f) => f,
+        Err(msg) => {
+            eprintln!("错误: {msg}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if output_path.exists() && output_path.is_file() && !force_overwrite {
+        eprintln!(
+            "错误: 输出文件已存在 `{}`，拒绝静默覆盖（如需覆盖请追加 --force / -f）",
+            output_path.display()
+        );
+        return ExitCode::FAILURE;
+    }
+
     if let Some(json_out) = save_json {
+        if json_out.exists() && !force_overwrite {
+            eprintln!(
+                "错误: JSON 文件已存在 `{}`，拒绝静默覆盖（如需覆盖请追加 --force / -f）",
+                json_out.display()
+            );
+            return ExitCode::FAILURE;
+        }
         match project.to_json_pretty() {
             Ok(s) => {
                 if let Err(e) = std::fs::write(&json_out, s) {
@@ -149,7 +238,6 @@ fn main() -> ExitCode {
         }
     }
 
-    let format = ExportFormat::from_path(&output_path);
     let onion = OnionSkinConfig {
         enabled: onion_enabled,
         ..Default::default()
@@ -166,17 +254,29 @@ fn main() -> ExitCode {
         end_frame: None,
     };
 
+    let t0 = Instant::now();
+    eprintln!(
+        "开始渲染: {} ({}x{} @ {}fps, {} 帧, 格式 {:?})...",
+        output_path.display(),
+        project.width,
+        project.height,
+        project.fps,
+        project.total_frames,
+        format
+    );
     let mut engine = AnimationEngine::new(project);
     match export_animation(&mut engine, &output_path, opts) {
         Ok(report) => {
+            let elapsed_ms = t0.elapsed().as_millis();
             println!(
-                "渲染完成: {} | {}x{} @ {}fps | 共 {} 帧 | 格式 {:?}",
+                "渲染完成: {} | {}x{} @ {}fps | 共 {} 帧 | 格式 {:?} | 耗时 {}ms",
                 output_path.display(),
                 report.output_width,
                 report.output_height,
                 report.fps,
                 report.frames_rendered,
-                report.format
+                report.format,
+                elapsed_ms
             );
             ExitCode::SUCCESS
         }
