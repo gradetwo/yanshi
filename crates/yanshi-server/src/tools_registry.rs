@@ -1711,6 +1711,8 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("skip_empty_layers", Boolean, false, "配合 import_doc_layers=true 自动跳过全透明空图层（默认 true）"),
             param!("skip_background_layer", Boolean, false, "配合 import_doc_layers=true 跳过背景图层（默认 false）"),
             param!("auto_bleed_px", Integer, false, "配合 import_doc_layers=true 对导出图层自动执行边缘防裂出血填充像素半径（0..16，默认 2）"),
+            param!("import_layer_ids", Array, false, "可选：import_doc_layers=true 时仅导入指定图层 ID 列表"),
+            param!("exclude_layer_ids", Array, false, "可选：import_doc_layers=true 时排除指定图层 ID 列表"),
             param!("project_path", String, false, "从受沙箱保护的本地路径直接加载已保存的 AnimationProject JSON 工程"),
             param!("post_process", Any, false, "全局后期调色与电影特效 {vignette_strength, vignette_softness, contrast, saturation, warmth, shake_amplitude, shake_frequency, bloom_strength, bloom_threshold, bloom_radius, grain_strength, chromatic_aberration, filmic_tone_map, halftone_strength, halftone_scale, posterize_levels, exposure_flash, tint_rgba, selective_hue_deg, selective_hue_tolerance, selective_bg_saturation, radial_blur_strength, radial_blur_center, dust_specks_strength, letterbox_ratio, scanline_strength, riso_misalign_px}"),
             param!("post_process_keyframes", Array, false, "按帧动态调色/闪白/震屏关键帧数组 [{frame, post_process: {...}, easing?}, ...]"),

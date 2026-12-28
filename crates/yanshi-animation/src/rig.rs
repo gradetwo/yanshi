@@ -61,7 +61,7 @@ impl Default for SpringBoneConfig {
 pub struct BoneDef {
     pub id: String,
     /// 父骨骼 ID；`None` 表示根骨骼。
-    #[serde(default)]
+    #[serde(default, alias = "parent_id")]
     pub parent: Option<String>,
     /// 相对父骨骼起点（或世界原点）的局部 X 偏移。
     pub local_x: f32,

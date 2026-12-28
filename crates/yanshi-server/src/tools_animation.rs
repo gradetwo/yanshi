@@ -1793,6 +1793,16 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
             .get("skip_background_layer")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let include_ids: Vec<String> = args
+            .get("import_layer_ids")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
+        let exclude_ids: Vec<String> = args
+            .get("exclude_layer_ids")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
         type LayerMeta = (String, String, i64, f64, String, Option<String>);
         let (doc_w, doc_h, mut layers_meta): (u32, u32, Vec<LayerMeta>) = {
             let doc = ctx.workspace.document_mut(target_doc_id)?;
@@ -1800,7 +1810,11 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
             let list = st
                 .layers
                 .values()
-                .filter(|l| l.visible)
+                .filter(|l| {
+                    l.visible
+                        && (include_ids.is_empty() || include_ids.contains(&l.id))
+                        && !exclude_ids.contains(&l.id)
+                })
                 .map(|l| {
                     (
                         l.id.clone(),
@@ -2545,41 +2559,123 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     let auto_bleed_px = args.get("auto_bleed_px").and_then(Value::as_u64).unwrap_or(2).min(16) as u32;
                     let cols = args.get("mesh_cols").and_then(Value::as_u64).unwrap_or(6).clamp(2, 24) as u32;
                     let rows = args.get("mesh_rows").and_then(Value::as_u64).unwrap_or(6).clamp(2, 24) as u32;
-                    let (doc_w, doc_h, mut doc_layers): (u32, u32, Vec<(String, i64, Option<String>)>) = {
+                    let (doc_w, doc_h, mut doc_layers): (u32, u32, Vec<(String, String, i64, Option<String>)>) = {
                         let doc = ctx.workspace.document_mut(target_doc_id)?;
                         let st = doc.state();
                         let list = st
                             .layers
                             .values()
                             .filter(|l| l.visible && (explicit_layer_ids.is_empty() || explicit_layer_ids.contains(&l.id)))
-                            .map(|l| (l.id.clone(), l.z_index, l.parent_id.clone()))
+                            .map(|l| (l.id.clone(), l.name.clone(), l.z_index, l.parent_id.clone()))
                             .collect();
                         (st.width, st.height, list)
                     };
-                    doc_layers.sort_by_key(|l| l.1);
+                    doc_layers.sort_by_key(|l| l.2);
                     let included: std::collections::HashSet<String> = doc_layers.iter().map(|l| l.0.clone()).collect();
                     let region = Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64);
-                    for (idx, (lid, lz, lparent)) in doc_layers.into_iter().enumerate() {
+                    let mut world_centers: std::collections::HashMap<String, [f32; 2]> = std::collections::HashMap::new();
+                    let mut imported_meta: Vec<(String, String, Option<String>)> = Vec::new();
+                    let doc_cx = doc_w as f32 * 0.5;
+                    let doc_cy = doc_h as f32 * 0.5;
+
+                    for (idx, (lid, lname, lz, lparent)) in doc_layers.into_iter().enumerate() {
                         if let Ok((rw, rh, rgba)) = ctx
                             .workspace
                             .document_mut(target_doc_id)
                             .and_then(|d| d.render_region_layer_rgba(region, lid.as_str()))
                         {
-                            if rgba.chunks_exact(4).all(|px| px[3] == 0) {
+                            // 自动计算非透明像素紧致包围盒，使部件网格围绕自身解剖中心旋转/眨眼缩放
+                            let mut min_x = rw;
+                            let mut min_y = rh;
+                            let mut max_x = 0u32;
+                            let mut max_y = 0u32;
+                            let mut has_px = false;
+                            for y in 0..rh {
+                                let row_off = (y * rw * 4) as usize;
+                                for x in 0..rw {
+                                    if rgba[row_off + (x * 4 + 3) as usize] > 4 {
+                                        has_px = true;
+                                        min_x = min_x.min(x);
+                                        min_y = min_y.min(y);
+                                        max_x = max_x.max(x);
+                                        max_y = max_y.max(y);
+                                    }
+                                }
+                            }
+                            if !has_px {
                                 continue;
                             }
+                            let pad = auto_bleed_px.saturating_add(4);
+                            let x0 = min_x.saturating_sub(pad);
+                            let y0 = min_y.saturating_sub(pad);
+                            let x1 = (max_x + 1 + pad).min(rw);
+                            let y1 = (max_y + 1 + pad).min(rh);
+                            let cw = (x1 - x0).max(2);
+                            let ch = (y1 - y0).max(2);
+                            let mut cropped = vec![0u8; (cw * ch * 4) as usize];
+                            for cy in 0..ch {
+                                let src_row = (((y0 + cy) * rw + x0) * 4) as usize;
+                                let dst_row = (cy * cw * 4) as usize;
+                                let len = (cw * 4) as usize;
+                                cropped[dst_row..dst_row + len].copy_from_slice(&rgba[src_row..src_row + len]);
+                            }
+                            let part_cx = x0 as f32 + cw as f32 * 0.5;
+                            let part_cy = y0 as f32 + ch as f32 * 0.5;
+                            world_centers.insert(lid.clone(), [part_cx, part_cy]);
+
                             let parent = lparent.filter(|p| included.contains(p));
                             puppet.add_layer_part_rgba(
-                                lid,
-                                parent,
+                                lid.clone(),
+                                parent.clone(),
                                 (lz as f32) * 10.0 + idx as f32,
-                                rgba,
-                                rw,
-                                rh,
+                                cropped,
+                                cw,
+                                ch,
                                 cols,
                                 rows,
                                 auto_bleed_px,
                             );
+                            if let Some(last) = puppet.parts.last_mut() {
+                                last.base_offset = [part_cx - doc_cx, part_cy - doc_cy];
+                            }
+                            imported_meta.push((lid, lname, parent));
+                        }
+                    }
+                    // 把有父部件的 base_offset 转换为相对父部件中心的局部偏移
+                    for part in &mut puppet.parts {
+                        if let Some(pid) = &part.parent_id {
+                            if let (Some(&cc), Some(&pc)) = (world_centers.get(&part.id), world_centers.get(pid)) {
+                                part.base_offset = [cc[0] - pc[0], cc[1] - pc[1]];
+                            }
+                        }
+                    }
+                    // 若未显式传入 parameters，按语义名称自动绑定 Breath / EyeOpen / HeadYaw，避免空轨道断线
+                    if puppet.parameters.is_empty() && !imported_meta.is_empty() {
+                        let mut breath = yanshi_animation::PuppetParam::new_1d("Breath", 0.0, 1.0, 0.0, vec![0.0, 1.0]);
+                        let mut eye_open = yanshi_animation::PuppetParam::new_1d("EyeOpen", 0.0, 1.0, 1.0, vec![0.0, 1.0]);
+                        let mut head_yaw = yanshi_animation::PuppetParam::new_1d("HeadYaw", -1.0, 1.0, 0.0, vec![-1.0, 0.0, 1.0]);
+                        for (lid, lname, parent) in &imported_meta {
+                            let tag = format!("{} {}", lid.to_lowercase(), lname.to_lowercase());
+                            if parent.is_none() {
+                                breath.bindings.push(yanshi_animation::ParamBinding::translate_y(lid, vec![0.0, -6.0]));
+                                breath.bindings.push(yanshi_animation::ParamBinding::scale_y_mul(lid, vec![1.0, 1.015]));
+                            }
+                            if tag.contains("eye") || tag.contains("眼") || tag.contains("瞳") {
+                                eye_open.bindings.push(yanshi_animation::ParamBinding::scale_y_mul(lid, vec![0.08, 1.0]));
+                            }
+                            if tag.contains("head") || tag.contains("face") || tag.contains("头") || tag.contains("脸") {
+                                head_yaw.bindings.push(yanshi_animation::ParamBinding::translate_x(lid, vec![-10.0, 0.0, 10.0]));
+                                head_yaw.bindings.push(yanshi_animation::ParamBinding::rotate_deg(lid, vec![-5.0, 0.0, 5.0]));
+                            }
+                        }
+                        if !breath.bindings.is_empty() {
+                            puppet.add_param(breath);
+                        }
+                        if !eye_open.bindings.is_empty() {
+                            puppet.add_param(eye_open);
+                        }
+                        if !head_yaw.bindings.is_empty() {
+                            puppet.add_param(head_yaw);
                         }
                     }
                 }
