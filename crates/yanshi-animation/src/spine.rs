@@ -722,6 +722,7 @@ fn build_spine_mesh_attachment(
                 weights,
             }),
             preserve_volume: true,
+            frame_texture_paths: Vec::new(),
         },
     })
 }

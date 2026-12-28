@@ -356,6 +356,7 @@ where
                                 weights,
                             }),
                             preserve_volume: true,
+                            frame_texture_paths: Vec::new(),
                         },
                     });
                 } else {

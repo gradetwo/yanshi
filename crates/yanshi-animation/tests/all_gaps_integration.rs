@@ -1651,3 +1651,80 @@ fn test_commercial_cutout_dqs_mesh_comic_panel_and_gradient_typography() {
     assert!(inside_r > 120, "inside comic panel should render clipped fill (r={inside_r})");
     assert!(outside_r < 30, "outside comic panel must be clipped to dark bg (r={outside_r})");
 }
+
+#[test]
+fn test_live2d_expression_mesh_editorial_fonts_and_vermilion_seal() {
+    use yanshi_animation::{
+        AnimationEngine, AnimationProject, Rig2D, SubtitleTrackBuilder, TextAlign,
+        TextTrackBuilder, Track, TrackKind,
+    };
+
+    let tmp_dir = std::env::temp_dir().join("yanshi_test_live2d_expr");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let (w, h) = (48u32, 64u32);
+    let make_png = |name: &str, rgba: [u8; 4]| -> String {
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&rgba);
+        }
+        let path = tmp_dir.join(name);
+        std::fs::write(&path, yanshi_render::png::encode_png(w, h, &buf).unwrap()).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let base = make_png("base.png", [40, 80, 160, 255]);
+    let blink = make_png("blink.png", [210, 90, 90, 255]);
+    let speak = make_png("speak.png", [80, 190, 110, 255]);
+
+    let rig = Rig2D::live2d_expression_mesh(
+        &base,
+        &blink,
+        &speak,
+        80.0,
+        30.0,
+        48.0,
+        64.0,
+        24,
+        &[6],
+        &[(12, 18)],
+        1.5,
+        2.0,
+    );
+    let mut tracks = vec![Track {
+        id: "live2d_rig".into(),
+        name: "live2d_rig".into(),
+        z_index: 4,
+        content: TrackKind::Rigged {
+            canvas_w: 240,
+            canvas_h: 135,
+            rig,
+        },
+        ..Default::default()
+    }];
+    tracks.push(
+        TextTrackBuilder::new(240, 135, "青绿江山", 180.0, 20.0)
+            .font_size(24.0)
+            .font_family("serif")
+            .align(TextAlign::Center)
+            .build("serif_title", "serif_title", 10),
+    );
+    tracks.extend(Track::vermilion_seal_tracks("seal", 12, 240, 135, 190.0, 70.0, 28.0, "印", 0));
+    tracks.push(
+        SubtitleTrackBuilder::new(240, 135)
+            .add_line(0.0, 1.0, "商业级字体管线", Some("Editorial Typography"))
+            .font_size(14.0, 10.0)
+            .font_family("serif")
+            .bottom_margin(12.0)
+            .build("sub_serif", "sub_serif", 16),
+    );
+
+    let proj = AnimationProject::new("live2d_seal_test", 240, 135, 24, 24)
+        .with_background([12, 14, 20, 255])
+        .with_tracks(tracks);
+    let mut eng = AnimationEngine::new(proj);
+    let f0 = eng.render_frame(0);   // base blue
+    let f6 = eng.render_frame(6);   // blink red
+    let f13 = eng.render_frame(13); // speak green
+    assert_ne!(f0, f6, "blink frame should swap expression texture");
+    assert_ne!(f6, f13, "speak frame should swap expression texture");
+    assert_ne!(f0, f13, "base and speak frames should differ");
+}

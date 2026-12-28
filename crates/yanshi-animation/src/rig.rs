@@ -347,6 +347,9 @@ pub enum BoneAttachmentShape {
         /// 是否启用 2D 双四元数体积保持蒙皮（默认 `true`，彻底消除屈膝/屈肘时的关节塌陷变细）。
         #[serde(default = "default_true")]
         preserve_volume: bool,
+        /// 可选按帧号切换的贴图路径表（如 Live2D 眨眼/口型表情帧）；非空时优先于 `file_path`。
+        #[serde(default)]
+        frame_texture_paths: Vec<String>,
     },
     /// 矢量路径骨骼蒙皮（借鉴 Moho / Toon Boom Harmony）：
     /// 将闭合或开放的矢量轮廓控制点绑定到骨骼链，经体积保持蒙皮与 Catmull-Rom 平滑细分后光栅化，
@@ -765,8 +768,67 @@ impl Rig2D {
                     max_influences: 3,
                     custom_mesh: None,
                     preserve_volume: true,
+                    frame_texture_paths: Vec::new(),
                 },
             )
+    }
+
+    /// 商业级 2.5D Live2D 表情口型网格绑定：在 DQS 体积保持呼吸与发丝摇曳的同时，
+    /// 按帧精准切换像素锁定的眨眼帧与说话口型帧，彻底消除低质几何贴片感。
+    #[allow(clippy::too_many_arguments)]
+    pub fn live2d_expression_mesh(
+        base_path: impl Into<String>,
+        blink_path: impl Into<String>,
+        speak_path: impl Into<String>,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        total_frames: u32,
+        blink_frames: &[u32],
+        speak_ranges: &[(u32, u32)],
+        sway_deg: f32,
+        breath_px: f32,
+    ) -> Self {
+        let base_str = base_path.into();
+        let blink_str = blink_path.into();
+        let speak_str = speak_path.into();
+        let mut frame_paths = Vec::with_capacity(total_frames.max(1) as usize);
+        for f in 0..total_frames.max(1) {
+            let is_blink = blink_frames.iter().any(|&bf| f >= bf && f < bf.saturating_add(3));
+            if is_blink {
+                frame_paths.push(blink_str.clone());
+            } else {
+                let is_speak = speak_ranges
+                    .iter()
+                    .any(|&(s, e)| f >= s && f <= e && ((f - s) % 5 < 3));
+                if is_speak {
+                    frame_paths.push(speak_str.clone());
+                } else {
+                    frame_paths.push(base_str.clone());
+                }
+            }
+        }
+        let mut rig = Self::textured_mesh_sway(
+            base_str,
+            x,
+            y,
+            width,
+            height,
+            total_frames,
+            sway_deg,
+            breath_px,
+        );
+        if let Some(att) = rig.attachments.first_mut() {
+            if let BoneAttachmentShape::TexturedMesh {
+                frame_texture_paths,
+                ..
+            } = &mut att.visual
+            {
+                *frame_texture_paths = frame_paths;
+            }
+        }
+        rig
     }
 
 }

@@ -2033,6 +2033,8 @@ pub struct TextTrackBuilder {
     outer_stroke_color: Option<[u8; 4]>,
     outer_stroke_width: f32,
     skew_x_deg: f32,
+    font_family: Option<String>,
+    font_path: Option<String>,
 }
 
 impl TextTrackBuilder {
@@ -2064,6 +2066,8 @@ impl TextTrackBuilder {
             outer_stroke_color: None,
             outer_stroke_width: 0.0,
             skew_x_deg: 0.0,
+            font_family: None,
+            font_path: None,
         }
     }
 
@@ -2126,6 +2130,18 @@ impl TextTrackBuilder {
         self
     }
 
+    /// 指定字体族（如 `"serif"` / `"song"` / `"sans-regular"` / `"mono"`）。
+    pub fn font_family(mut self, family: impl Into<String>) -> Self {
+        self.font_family = Some(family.into());
+        self
+    }
+
+    /// 指定显式字体文件路径（如 `Inter-Light.otf` / `PlayfairDisplay-Regular.ttf` / `NotoSerifCJK-Regular.ttc`）。
+    pub fn font_path(mut self, path: impl Into<String>) -> Self {
+        self.font_path = Some(path.into());
+        self
+    }
+
     pub fn build(self, id: impl Into<String>, name: impl Into<String>, z_index: i32) -> Track {
         let mut effects = LayerEffects::default();
         effects.glow = self.outer_glow;
@@ -2145,8 +2161,8 @@ impl TextTrackBuilder {
                 x: self.x,
                 y: self.y,
                 font_size: self.font_size,
-                font_family: None,
-                font_path: None,
+                font_family: self.font_family,
+                font_path: self.font_path,
                 color: self.color,
                 stroke_color: self.stroke_color,
                 stroke_width: self.stroke_width,
@@ -2187,6 +2203,8 @@ pub struct SubtitleTrackBuilder {
     stroke_width: f32,
     bg_box_color: Option<[u8; 4]>,
     bottom_margin_px: f32,
+    font_family: Option<String>,
+    font_path: Option<String>,
 }
 
 impl SubtitleTrackBuilder {
@@ -2203,6 +2221,8 @@ impl SubtitleTrackBuilder {
             stroke_width: 2.2,
             bg_box_color: Some([18, 16, 16, 130]),
             bottom_margin_px: 20.0,
+            font_family: None,
+            font_path: None,
         }
     }
 
@@ -2220,6 +2240,16 @@ impl SubtitleTrackBuilder {
     /// 设置字幕底部安全边距（像素），适配宽银幕遮幅（letterbox）避免字幕被黑边裁切。
     pub fn bottom_margin(mut self, px: f32) -> Self {
         self.bottom_margin_px = px.max(0.0);
+        self
+    }
+
+    pub fn font_family(mut self, family: impl Into<String>) -> Self {
+        self.font_family = Some(family.into());
+        self
+    }
+
+    pub fn font_path(mut self, path: impl Into<String>) -> Self {
+        self.font_path = Some(path.into());
         self
     }
 
@@ -2252,8 +2282,8 @@ impl SubtitleTrackBuilder {
                 srt_content: Some(srt),
                 font_size: self.font_size,
                 secondary_font_size: self.secondary_font_size,
-                font_family: None,
-                font_path: None,
+                font_family: self.font_family,
+                font_path: self.font_path,
                 color: self.color,
                 secondary_color: self.secondary_color,
                 stroke_color: self.stroke_color,
@@ -3006,6 +3036,71 @@ impl Track {
 
     /// 快捷创建赛璐璐手绘特效轨道（烟尘 / 闪电 / 火花 / 中村方块 / 月牙斩击）。
     #[allow(clippy::too_many_arguments)]
+    /// 快捷创建国风传统朱文印章轨道组（朱砂圆角外框 + 宋体印文），适配青绿山水/水墨卷轴落款。
+    #[allow(clippy::too_many_arguments)]
+    pub fn vermilion_seal_tracks(
+        id_prefix: impl Into<String>,
+        z_index: i32,
+        canvas_w: u32,
+        canvas_h: u32,
+        x: f32,
+        y: f32,
+        size: f32,
+        glyph: impl Into<String>,
+        start_frame: u32,
+    ) -> Vec<Track> {
+        let prefix = id_prefix.into();
+        let crimson = [178, 38, 28, 228];
+        let mut frame_track = Track {
+            id: format!("{prefix}_box"),
+            name: format!("{prefix}_box"),
+            z_index,
+            in_frame: Some(start_frame),
+            content: TrackKind::StaticShapes {
+                canvas_w,
+                canvas_h,
+                shapes: vec![
+                    VectorShape::RoundedRect {
+                        x,
+                        y,
+                        w: size,
+                        h: size,
+                        rx: (size * 0.10).max(2.0),
+                        fill: [178, 38, 28, 24],
+                        stroke: Some(crimson),
+                        stroke_width: (size * 0.075).max(2.0),
+                    },
+                ],
+            },
+            ..Default::default()
+        };
+        let mut tf_in = Transform2D::default();
+        tf_in.opacity = 0.0;
+        let mut tf_on = Transform2D::default();
+        tf_on.opacity = 0.92;
+        frame_track.transform = AnimTrack {
+            default_value: tf_on,
+            keyframes: vec![
+                crate::keyframe::Keyframe::new(start_frame as f32, tf_in, Easing::EaseOutCubic),
+                crate::keyframe::Keyframe::new((start_frame + 12) as f32, tf_on, Easing::EaseOutCubic),
+            ],
+        };
+        let text_track = TextTrackBuilder::new(
+            canvas_w,
+            canvas_h,
+            glyph,
+            x + size * 0.5,
+            y + size * 0.16,
+        )
+        .font_size(size * 0.62)
+        .font_family("serif")
+        .color(crimson)
+        .align(TextAlign::Center)
+        .stagger(TextStaggerMode::FadeUp, start_frame, 1.0)
+        .build(format!("{prefix}_char"), format!("{prefix}_char"), z_index + 1);
+        vec![frame_track, text_track]
+    }
+
     pub fn cel_fx(
         id: impl Into<String>,
         z_index: i32,

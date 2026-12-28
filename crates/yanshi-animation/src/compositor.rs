@@ -2865,11 +2865,18 @@ fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32, fps: f
             max_influences,
             custom_mesh,
             preserve_volume,
+            frame_texture_paths,
         } = &att.visual
         {
+            let active_path = if !frame_texture_paths.is_empty() {
+                let fidx = (frame.max(0.0).round() as usize).min(frame_texture_paths.len() - 1);
+                Some(frame_texture_paths[fidx].as_str())
+            } else {
+                file_path.as_deref()
+            };
             if let (Some(bp), Some(img)) = (
                 bind_pose.as_ref(),
-                load_bitmap_source(file_path.as_deref(), rgba_b64.as_deref(), *width, *height),
+                load_bitmap_source(active_path, rgba_b64.as_deref(), *width, *height),
             ) {
                 let mesh = match custom_mesh {
                     Some(cm) => cm.clone(),
