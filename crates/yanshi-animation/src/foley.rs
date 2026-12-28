@@ -49,6 +49,10 @@ pub enum FoleyKind {
     GuqinPluck,
     /// 池塘清澈水滴与涟漪荡漾声（适合《小蝌蚪找妈妈》/《牧笛》水墨荷塘意境）。
     WaterRipple,
+    /// 盛唐琵琶清脆轮指/弹挑拨弦（适合敦煌飞天壁画乐舞配乐）。
+    PipaPluck,
+    /// 宋代编磬/玉磬清越空灵余韵（适合工笔花鸟与敦煌天界转场）。
+    JadeChime,
 }
 
 /// 单个时间轴音效事件。
@@ -492,6 +496,50 @@ pub fn render_foley_wav(
                     lp += 0.09 * (rng.next_f32() - lp);
                     let lap = lp * (1.0 - u).powf(1.8) * (u / 0.15).min(1.0) * 0.18;
                     let s = bubble + lap;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::PipaPluck => {
+                let len_sec = if cue.duration_sec > 0.1 { cue.duration_sec } else { 1.15 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let f0 = 329.63 * pitch;
+                let mut lp = 0.0f32;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let atk = (t / 0.004).min(1.0);
+                    let dec = (-t * 4.2).exp();
+                    // 义甲弹挑瞬态清脆声
+                    lp += 0.35 * (rng.next_f32() - lp);
+                    let pick = lp * (-t * 85.0).exp() * 0.42;
+                    // 琵琶明亮高次泛音 + 轻微轮指颤动
+                    let trem = 0.88 + 0.12 * (tau * 11.5 * t).sin();
+                    let body = ((tau * f0 * t).sin() * 0.48
+                        + (tau * f0 * 2.0 * t).sin() * 0.32 * (-t * 2.0).exp()
+                        + (tau * f0 * 3.01 * t).sin() * 0.18 * (-t * 3.6).exp()
+                        + (tau * f0 * 4.98 * t).sin() * 0.09 * (-t * 5.2).exp())
+                        * trem;
+                    let s = (body + pick) * atk * dec * 0.68;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::JadeChime => {
+                let len_sec = if cue.duration_sec > 0.15 { cue.duration_sec } else { 2.6 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let f0 = 880.0 * pitch;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let atk = (t / 0.008).min(1.0);
+                    let dec = (-t * 1.55).exp();
+                    let shimmer = 0.92 + 0.08 * (tau * 3.8 * t).sin();
+                    let s = ((tau * f0 * t).sin() * 0.52
+                        + (tau * f0 * 2.756 * t).sin() * 0.24 * (-t * 2.4).exp()
+                        + (tau * f0 * 4.12 * t).sin() * 0.12 * (-t * 4.2).exp())
+                        * shimmer
+                        * atk
+                        * dec
+                        * 0.56;
                     left[start_idx + i] += s * gl;
                     right[start_idx + i] += s * gr;
                 }

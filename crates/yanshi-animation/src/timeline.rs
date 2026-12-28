@@ -2956,6 +2956,7 @@ impl Track {
     }
 
     /// 快捷创建屏幕空间水面倒影与动态波纹轨道。
+    /// 若 `horizon_y` 在 `(0.0, 1.0]` 区间，自动按画布高度比例换算为像素纵坐标，防止误传比例导致全屏条纹。
     pub fn water_reflection(
         id: impl Into<String>,
         z_index: i32,
@@ -2964,7 +2965,38 @@ impl Track {
         horizon_y: f32,
         reflection_strength: f32,
     ) -> Self {
+        Self::water_reflection_tinted(
+            id,
+            z_index,
+            canvas_w,
+            canvas_h,
+            horizon_y,
+            reflection_strength,
+            default_water_tint(),
+            default_ripple_amp(),
+            default_water_sheen(),
+        )
+    }
+
+    /// 快捷创建带自定义水色与波纹参数的屏幕空间水面倒影轨道（适配宣纸暖调、熟绢古金色与暮色江水）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn water_reflection_tinted(
+        id: impl Into<String>,
+        z_index: i32,
+        canvas_w: u32,
+        canvas_h: u32,
+        horizon_y: f32,
+        reflection_strength: f32,
+        tint: [u8; 4],
+        ripple_amp: f32,
+        sheen_strength: f32,
+    ) -> Self {
         let id_s = id.into();
+        let resolved_y = if horizon_y > 0.0 && horizon_y <= 1.0 {
+            horizon_y * canvas_h as f32
+        } else {
+            horizon_y.clamp(0.0, canvas_h as f32)
+        };
         Track {
             id: id_s.clone(),
             name: id_s,
@@ -2972,13 +3004,13 @@ impl Track {
             content: TrackKind::WaterReflection {
                 canvas_w,
                 canvas_h,
-                horizon_y,
-                ripple_amp: default_ripple_amp(),
+                horizon_y: resolved_y,
+                ripple_amp: ripple_amp.max(0.0),
                 ripple_freq: default_ripple_freq(),
-                ripple_speed: 1.0,
-                tint: default_water_tint(),
-                reflection_strength,
-                sheen_strength: default_water_sheen(),
+                ripple_speed: 0.75,
+                tint,
+                reflection_strength: reflection_strength.clamp(0.0, 1.0),
+                sheen_strength: sheen_strength.clamp(0.0, 1.0),
             },
             ..Default::default()
         }

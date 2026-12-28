@@ -1887,3 +1887,47 @@ fn ink_wash_unmixing_swimming_tail_rig_and_guqin_water_foley_work() {
     let bytes = std::fs::read(&wav_path).expect("read wav");
     assert!(bytes.len() > 44 + 44100 * 4);
 }
+
+#[test]
+fn flowing_ribbon_rig_water_reflection_ratio_guard_and_pipa_jade_foley_work() {
+    use yanshi_animation::{
+        render_foley_wav, FoleyCue, FoleyKind, Rig2D, Track, TrackKind,
+    };
+
+    // 1. Track::water_reflection normalizes ratio horizon_y in (0, 1] into pixels and clamps strength
+    let wr = Track::water_reflection("wr_ratio", 5, 1280, 720, 0.78, 3.2);
+    match wr.content {
+        TrackKind::WaterReflection {
+            horizon_y,
+            reflection_strength,
+            ..
+        } => {
+            assert!((horizon_y - 561.6).abs() < 0.5, "expected pixel horizon_y ~561.6, got {horizon_y}");
+            assert!((reflection_strength - 1.0).abs() < 1e-5, "expected clamped strength 1.0, got {reflection_strength}");
+        }
+        _ => panic!("expected WaterReflection track"),
+    }
+
+    // 2. Rig2D::flowing_ribbon_rig builds 4-bone chain with traveling wave & aerial hover
+    let rig = Rig2D::flowing_ribbon_rig("dummy.png", 100.0, 120.0, 520.0, 280.0, 72, true, 16.0, 14.0, 2.0, 0.0);
+    let bind = rig.evaluate_bind_pose();
+    assert_eq!(bind.len(), 4);
+    let tip_angles: Vec<f32> = (0..36).step_by(3).map(|f| rig.evaluate(f as f32)["ribbon_tip"].world_angle_deg).collect();
+    let min_a = tip_angles.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_a = tip_angles.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        (max_a - min_a) > 10.0,
+        "flowing_ribbon_rig must billow ribbon_tip across frames (span={})",
+        max_a - min_a
+    );
+
+    // 3. PipaPluck & JadeChime synthesize valid stereo WAV
+    let wav = std::env::temp_dir().join("yanshi_pipa_jade_test.wav");
+    let cues = vec![
+        FoleyCue::new(FoleyKind::PipaPluck, 0.0).pitch(1.0).gain(0.65),
+        FoleyCue::new(FoleyKind::JadeChime, 0.25).pitch(1.125).gain(0.55),
+    ];
+    let clip = render_foley_wav(&cues, 1.2, &wav).expect("render pipa + jade wav");
+    assert_eq!(clip.path, wav.to_string_lossy());
+    assert!(std::fs::read(&wav).unwrap().len() > 44 + 44100 * 4);
+}

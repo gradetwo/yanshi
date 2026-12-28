@@ -958,6 +958,166 @@ impl Rig2D {
             )
     }
 
+    /// 敦煌飞天飘带与御风凌空 4 节流动网格绑定（适合飞天飘带、仙袂霓裳、卷轴丝带）：
+    /// 锚点（人物主体/琵琶侧）作轻盈 8 字悬浮起伏，后段 3 节飘带骨骼以相位滞后行波驱动
+    /// `24×16` DQS 体积保持 `TexturedMesh`，呈现盛唐壁画“吴带当风”的舒展律动。
+    #[allow(clippy::too_many_arguments)]
+    pub fn flowing_ribbon_rig(
+        file_path: impl Into<String>,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        total_frames: u32,
+        anchor_on_right: bool,
+        wave_deg: f32,
+        hover_px: f32,
+        cycles: f32,
+        phase_offset: f32,
+    ) -> Self {
+        let cy = y + height * 0.5;
+        let seg = (width * 0.22).max(16.0);
+        let anchor_x = if anchor_on_right {
+            x + width * 0.78
+        } else {
+            x + width * 0.22
+        };
+        let base_dir = if anchor_on_right { 180.0 } else { 0.0 };
+        let f_end = total_frames.saturating_sub(1).max(1) as f32;
+        let samples = 24u32;
+        let tau = std::f32::consts::TAU;
+
+        let mut k_anc = Vec::with_capacity((samples + 1) as usize);
+        let mut k_ox = Vec::with_capacity((samples + 1) as usize);
+        let mut k_oy = Vec::with_capacity((samples + 1) as usize);
+        let mut k_s1 = Vec::with_capacity((samples + 1) as usize);
+        let mut k_s2 = Vec::with_capacity((samples + 1) as usize);
+        let mut k_tip = Vec::with_capacity((samples + 1) as usize);
+
+        for i in 0..=samples {
+            let u = i as f32 / samples as f32;
+            let frame = u * f_end;
+            let theta = u * cycles * tau + phase_offset;
+            k_anc.push(crate::keyframe::Keyframe::new(
+                frame,
+                base_dir + wave_deg * 0.10 * theta.sin(),
+                Easing::Linear,
+            ));
+            k_ox.push(crate::keyframe::Keyframe::new(
+                frame,
+                hover_px * 0.35 * (theta * 0.5).cos(),
+                Easing::Linear,
+            ));
+            k_oy.push(crate::keyframe::Keyframe::new(
+                frame,
+                hover_px * theta.sin(),
+                Easing::Linear,
+            ));
+            k_s1.push(crate::keyframe::Keyframe::new(
+                frame,
+                wave_deg * 0.40 * (theta - 0.95).sin(),
+                Easing::Linear,
+            ));
+            k_s2.push(crate::keyframe::Keyframe::new(
+                frame,
+                wave_deg * 0.78 * (theta - 1.95).sin(),
+                Easing::Linear,
+            ));
+            k_tip.push(crate::keyframe::Keyframe::new(
+                frame,
+                wave_deg * 1.15 * (theta - 2.95).sin(),
+                Easing::Linear,
+            ));
+        }
+
+        let anc = BoneDef::new(
+            "ribbon_anchor",
+            None,
+            anchor_x,
+            cy,
+            seg,
+            AnimTrack {
+                default_value: base_dir,
+                keyframes: k_anc,
+            },
+        )
+        .with_offset_x(AnimTrack {
+            default_value: 0.0,
+            keyframes: k_ox,
+        })
+        .with_offset_y(AnimTrack {
+            default_value: 0.0,
+            keyframes: k_oy,
+        });
+
+        let seg1 = BoneDef::new(
+            "ribbon_seg1",
+            Some("ribbon_anchor"),
+            seg,
+            0.0,
+            seg,
+            AnimTrack {
+                default_value: 0.0,
+                keyframes: k_s1,
+            },
+        );
+        let seg2 = BoneDef::new(
+            "ribbon_seg2",
+            Some("ribbon_seg1"),
+            seg,
+            0.0,
+            seg,
+            AnimTrack {
+                default_value: 0.0,
+                keyframes: k_s2,
+            },
+        );
+        let tip = BoneDef::new(
+            "ribbon_tip",
+            Some("ribbon_seg2"),
+            seg,
+            0.0,
+            seg,
+            AnimTrack {
+                default_value: 0.0,
+                keyframes: k_tip,
+            },
+        );
+
+        Rig2D::new()
+            .with_bone(anc)
+            .with_bone(seg1)
+            .with_bone(seg2)
+            .with_bone(tip)
+            .with_attachment(
+                "ribbon_anchor",
+                0,
+                BoneAttachmentShape::TexturedMesh {
+                    file_path: Some(file_path.into()),
+                    rgba_b64: None,
+                    width: 0,
+                    height: 0,
+                    bone_ids: vec![
+                        "ribbon_anchor".into(),
+                        "ribbon_seg1".into(),
+                        "ribbon_seg2".into(),
+                        "ribbon_tip".into(),
+                    ],
+                    x,
+                    y,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    grid_cols: 24,
+                    grid_rows: 16,
+                    weight_falloff: 2.2,
+                    max_influences: 3,
+                    custom_mesh: None,
+                    preserve_volume: true,
+                    frame_texture_paths: Vec::new(),
+                },
+            )
+    }
+
 }
 
 impl Rig2D {
