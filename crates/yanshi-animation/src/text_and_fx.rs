@@ -58,7 +58,8 @@ pub enum ParticleKind {
     Petal,
     /// 四角星芒高光（适合产品广告）。
     Sparkle,
-    /// 柔和散景光斑（适合高级产品展示背景）。
+    /// 柔和散景光斑 / 微尘 / 萤火虫（支持 `dust` / `firefly` 语义别名）。
+    #[serde(alias = "dust", alias = "firefly", alias = "Dust", alias = "Firefly")]
     Bokeh,
     /// 上浮水下气泡（适合水下/卡通场景）。
     Bubble,

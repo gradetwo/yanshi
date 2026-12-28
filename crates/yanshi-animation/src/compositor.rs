@@ -6225,7 +6225,34 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
         "C"
     };
 
-    ProjectDiagnostics {
+    // 4. 举一反三：推镜裁切风险检测（camera.zoom > 1.05 时，未锁屏的靠边文字极易被裁掉）
+    let max_zoom = project
+        .camera
+        .zoom
+        .keyframes
+        .iter()
+        .map(|k| k.value)
+        .fold(project.camera.zoom.default_value, f32::max);
+    if max_zoom > 1.05 {
+        let margin_x = w * (1.0 - 1.0 / max_zoom) * 0.5;
+        let margin_y = h * (1.0 - 1.0 / max_zoom) * 0.5;
+        for &(tid, bx0, by0, bx1, by1, _, _) in &text_boxes {
+            let is_screen_locked = project
+                .tracks
+                .iter()
+                .find(|t| t.id == tid)
+                .is_some_and(|t| t.screen_space || t.parallax_factor <= 0.01);
+            if !is_screen_locked
+                && (bx0 < margin_x || bx1 > w - margin_x || by0 < margin_y || by1 > h - margin_y)
+            {
+                layout_warnings.push(format!(
+                    "文字轨道 `{tid}` 未开启 screen_space 且靠近画布边缘，camera.zoom={max_zoom:.2} 推镜时存在裁切风险"
+                ));
+            }
+        }
+    }
+
+        ProjectDiagnostics {
         performance_grade,
         cached_tracks,
         dynamic_tracks,

@@ -33,12 +33,45 @@ pub struct CameraSample {
 }
 
 impl Camera2D {
-    /// 创建静止在画布中心的默认摄影机。
+    /// 创建静止在画布中心的默认摄影机（世界绝对坐标：`x = W/2`, `y = H/2`）。
+    ///
+    /// 若想按「相对画面中心的偏移量 `(dx, dy)`」写关键帧，请使用
+    /// [`Self::with_offset_keyframes`]，避免直接覆盖 `x`/`y` 误把画布移出屏幕。
     #[must_use]
     pub fn centered(canvas_w: u32, canvas_h: u32) -> Self {
         Self {
             x: AnimTrack::constant(canvas_w as f32 * 0.5),
             y: AnimTrack::constant(canvas_h as f32 * 0.5),
+            zoom: AnimTrack::constant(1.0),
+            rotation_deg: AnimTrack::constant(0.0),
+            focus_depth: AnimTrack::constant(0.0),
+            dof_strength: AnimTrack::constant(0.0),
+        }
+    }
+
+    /// 按**相对画布中心的偏移量 `(dx, dy)`** 构造摄影机关键帧（自动加上 `(W/2, H/2)`）。
+    #[must_use]
+    pub fn with_offset_keyframes(
+        canvas_w: u32,
+        canvas_h: u32,
+        dx: AnimTrack<f32>,
+        dy: AnimTrack<f32>,
+    ) -> Self {
+        let cx = canvas_w as f32 * 0.5;
+        let cy = canvas_h as f32 * 0.5;
+        let mut x = dx;
+        x.default_value += cx;
+        for kf in &mut x.keyframes {
+            kf.value += cx;
+        }
+        let mut y = dy;
+        y.default_value += cy;
+        for kf in &mut y.keyframes {
+            kf.value += cy;
+        }
+        Self {
+            x,
+            y,
             zoom: AnimTrack::constant(1.0),
             rotation_deg: AnimTrack::constant(0.0),
             focus_depth: AnimTrack::constant(0.0),

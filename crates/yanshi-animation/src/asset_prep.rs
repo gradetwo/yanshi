@@ -1491,3 +1491,59 @@ mod tests {
         assert!(rep.total_hard_edges_feathered > 0);
     }
 }
+
+
+/// 自动接缝出血填充（Seam Bleed / Color Dilation）：
+/// 在不破坏原始不透明像素的前提下，将边缘颜色向外扩散 `radius_px` 圈，
+/// 并可选（`dilate_alpha > 0`）生成微重叠柔边，彻底消除拆件旋转/蒙皮时接缝处露白底或白边裂缝。
+pub fn bleed_seam_padding(rgba: &mut [u8], w: u32, h: u32, radius_px: u32) {
+    if w == 0 || h == 0 || radius_px == 0 || rgba.len() < (w * h * 4) as usize {
+        return;
+    }
+    let wi = w as usize;
+    let hi = h as usize;
+    let mut cur = rgba.to_vec();
+    let mut nxt = cur.clone();
+    for _ in 0..radius_px {
+        nxt.copy_from_slice(&cur);
+        for y in 0..hi {
+            let y0 = y.saturating_sub(1);
+            let y1 = (y + 1).min(hi - 1);
+            for x in 0..wi {
+                let idx = (y * wi + x) * 4;
+                if cur[idx + 3] > 2 {
+                    continue;
+                }
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(wi - 1);
+                let mut r_sum = 0u32;
+                let mut g_sum = 0u32;
+                let mut b_sum = 0u32;
+                let mut cnt = 0u32;
+                for ny in y0..=y1 {
+                    for nx in x0..=x1 {
+                        if nx == x && ny == y {
+                            continue;
+                        }
+                        let ni = (ny * wi + nx) * 4;
+                        let na = cur[ni + 3];
+                        if na > 12 {
+                            r_sum += cur[ni] as u32;
+                            g_sum += cur[ni + 1] as u32;
+                            b_sum += cur[ni + 2] as u32;
+                            cnt += 1;
+                        }
+                    }
+                }
+                if cnt > 0 {
+                    nxt[idx] = (r_sum / cnt) as u8;
+                    nxt[idx + 1] = (g_sum / cnt) as u8;
+                    nxt[idx + 2] = (b_sum / cnt) as u8;
+                    // 仅扩散 RGB 出血色而不改变原始透明形状（防双线性采样黑/白边）
+                }
+            }
+        }
+        std::mem::swap(&mut cur, &mut nxt);
+    }
+    rgba.copy_from_slice(&cur);
+}

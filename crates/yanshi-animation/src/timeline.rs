@@ -1076,6 +1076,25 @@ fn default_feather_px() -> f32 {
     16.0
 }
 
+impl RevealMask {
+    /// 简洁构造揭示遮罩（默认 `invert = false`）。
+    #[must_use]
+    pub fn new(kind: RevealKind, progress: AnimTrack<f32>, feather_px: f32) -> Self {
+        Self {
+            kind,
+            progress,
+            feather_px,
+            invert: false,
+        }
+    }
+
+    /// 快捷构造画卷展开遮罩（`RevealKind::ScrollUnroll`，默认 `invert = false`）。
+    #[must_use]
+    pub fn scroll_unroll(progress: AnimTrack<f32>, feather_px: f32) -> Self {
+        Self::new(RevealKind::ScrollUnroll, progress, feather_px)
+    }
+}
+
 /// 动画轨道定义。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Track {
@@ -2097,6 +2116,12 @@ impl TextTrackBuilder {
         }
     }
 
+    /// 链式设置文字锚点位置（与构造函数传入的 `(x, y)` 等价）。
+    pub fn position(mut self, x: f32, y: f32) -> Self {
+        self.x = x;
+        self.y = y;
+        self
+    }
     pub fn font_size(mut self, sz: f32) -> Self { self.font_size = sz; self }
     pub fn color(mut self, rgba: [u8; 4]) -> Self { self.color = rgba; self }
     pub fn stroke(mut self, rgba: [u8; 4], width: f32) -> Self {

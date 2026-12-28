@@ -11,21 +11,25 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use yanshi_animation::{
-    export_animation, presets, AnimationEngine, AnimationProject, ExportFormat, ExportOptions,
-    OnionSkinConfig,
+    export_animation, export_shot_sequence, presets, AnimationEngine, AnimationProject,
+    ExportFormat, ExportOptions, OnionSkinConfig, ShotSequence,
 };
 
 fn usage() {
     eprintln!(
         "用法:\n\
          \x20 yanshi-anim demo <tadpoles|product-ad|cartoon> <输出路径(.mp4|.webm|.mov|.gif|.apng|目录)> [选项]\n\
-         \x20 yanshi-anim render <工程.json> <输出路径> [选项]\n\n\
+         \x20 yanshi-anim render <工程.json> <输出路径> [选项]\n\
+         \x20 yanshi-anim render-seq <多镜头序列.json> <输出路径> [选项]\n\n\
          选项:\n\
          \x20 --width <px>        画布宽（16..=7680，默认 640）\n\
          \x20 --height <px>       画布高（16..=4320，默认 360）\n\
          \x20 --fps <n>           帧率（1..=120，默认 24）\n\
          \x20 --frames <n>        总帧数（1..=36000，默认 96）\n\
          \x20 --scale <f>         预览缩放倍率（0.1..=4.0，默认 1.0）\n\
+         \x20 --draft             草稿预览模式（自动设为 0.5x 分辨率以快速试错）\n\
+         \x20 --from-frame <n>    起始渲染帧（含，单镜头区间重渲）\n\
+         \x20 --to-frame <n>      结束渲染帧（含，单镜头区间重渲）\n\
          \x20 --crf <n>           编码质量 CRF（0..=51，默认 18）\n\
          \x20 --onion-skin        开启洋葱皮叠加调试\n\
          \x20 --save-json <path>  导出动画工程 JSON 文件\n\
@@ -87,6 +91,8 @@ fn main() -> ExitCode {
     let mut onion_enabled = false;
     let mut force_overwrite = false;
     let mut save_json: Option<PathBuf> = None;
+    let mut from_frame: Option<u32> = None;
+    let mut to_frame: Option<u32> = None;
 
     let mut i = 4;
     while i < args.len() {
@@ -127,6 +133,22 @@ fn main() -> ExitCode {
                     scale = v;
                     2
                 }),
+            "--draft" => {
+                scale = 0.5;
+                Ok(1)
+            }
+            "--from-frame" => need_val(flag, i)
+                .and_then(|v| parse_u32_bounded(flag, v, 0, 36_000))
+                .map(|v| {
+                    from_frame = Some(v);
+                    2
+                }),
+            "--to-frame" => need_val(flag, i)
+                .and_then(|v| parse_u32_bounded(flag, v, 0, 36_000))
+                .map(|v| {
+                    to_frame = Some(v);
+                    2
+                }),
             "--crf" => need_val(flag, i)
                 .and_then(|v| parse_u32_bounded(flag, v, 0, 51))
                 .map(|v| {
@@ -155,6 +177,81 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+    }
+
+    if sub == "render-seq" {
+        let json_path = PathBuf::from(&args[2]);
+        let output_path = PathBuf::from(&args[3]);
+        let format = match resolve_strict_format(&output_path) {
+            Ok(f) => f,
+            Err(msg) => {
+                eprintln!("错误: {msg}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if output_path.exists() && output_path.is_file() && !force_overwrite {
+            eprintln!(
+                "错误: 输出文件已存在 `{}`，拒绝静默覆盖（如需覆盖请追加 --force / -f）",
+                output_path.display()
+            );
+            return ExitCode::FAILURE;
+        }
+        let raw = match std::fs::read_to_string(&json_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("读取多镜头序列文件失败: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let seq: ShotSequence = match serde_json::from_str(&raw) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("解析 ShotSequence JSON 失败: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let opts = ExportOptions {
+            format,
+            scale,
+            crf,
+            onion_skin: OnionSkinConfig {
+                enabled: onion_enabled,
+                ..Default::default()
+            },
+            fast_png: true,
+            motion_blur_samples: 1,
+            shutter_angle_deg: 180.0,
+            start_frame: from_frame,
+            end_frame: to_frame,
+        };
+        let t0 = Instant::now();
+        eprintln!(
+            "开始渲染多镜头序列: {} ({}x{} @ {}fps, {} 镜头, scale={:.2}, 格式 {:?})...",
+            output_path.display(),
+            seq.width,
+            seq.height,
+            seq.fps,
+            seq.shots.len(),
+            scale,
+            format
+        );
+        return match export_shot_sequence(&seq, &output_path, opts, None) {
+            Ok(report) => {
+                println!(
+                    "序列渲染完成: {} | {}x{} | 共 {} 帧 | 耗时 {}ms",
+                    output_path.display(),
+                    report.width,
+                    report.height,
+                    report.total_frames,
+                    t0.elapsed().as_millis()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("序列导出失败: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
 
     let (project, output_path) = match sub {
@@ -250,8 +347,8 @@ fn main() -> ExitCode {
         fast_png: true,
         motion_blur_samples: 1,
         shutter_angle_deg: 180.0,
-        start_frame: None,
-        end_frame: None,
+        start_frame: from_frame,
+        end_frame: to_frame,
     };
 
     let t0 = Instant::now();

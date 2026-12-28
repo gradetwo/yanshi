@@ -3105,7 +3105,10 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
     let started = std::time::Instant::now();
     let doc_id = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
     crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &doc_id)?;
-    let path = guarded_output_path(ctx, &require_str(args, "path")?)?;
+    let raw_path = optional_str(args, "path")
+        .or_else(|| optional_str(args, "output_path"))
+        .ok_or_else(|| crate::tools::err_detail!(InvalidArgument, "缺少必填参数 path（或别名 output_path）"))?;
+    let path = guarded_output_path(ctx, &raw_path)?;
     let mut delete_on_failure = DeleteTargetOnFailure::new(Some(path.clone()));
 
     let fps = optional_count(args, "fps")?
@@ -3119,10 +3122,13 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite() && *v > 0.0)
         .map(|v| v.clamp(1.0, 600.0));
-    let width_cap = optional_count(args, "width")?
-        .map(|value| value as u32)
-        .unwrap_or(DEFAULT_WIDTH)
-        .max(16);
+    let width_cap = match optional_count(args, "width")? {
+        Some(v) => v as u32,
+        None => optional_count(args, "max_dim")?
+            .map(|v| v as u32)
+            .unwrap_or(DEFAULT_WIDTH),
+    }
+    .max(16);
     let crf = optional_count(args, "crf")?
         .map(|value| value as u32)
         .unwrap_or(DEFAULT_CRF)
@@ -3164,10 +3170,11 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let cursor_style = match optional_str(args, "cursor_style") {
+        Some(s) if s == "brush_tip" => "brush_silhouette".to_owned(),
         Some(s) => {
             if !matches!(s.as_str(), "ring" | "brush_silhouette" | "auto") {
                 crate::tools::bail_invalid!(
-                    "未知 cursor_style「{s}」⇒ 可用：ring / brush_silhouette / auto"
+                    "未知 cursor_style「{s}」⇒ 可用：ring / brush_silhouette / brush_tip / auto"
                 );
             }
             s

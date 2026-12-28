@@ -1010,7 +1010,12 @@ pub fn export_qa_sequence_sheet(
                 mid_rgba = rgba.clone();
             }
             let resized = crate::asset_prep::resize_rgba_bilinear(&rgba, proj.width, proj.height, tw, th);
-            crate::asset_prep::blit_rgba(&mut sheet, sheet_w, sheet_h, &resized, tw, th, col_idx as u32 * tw, row_idx as u32 * th);
+            let dx = col_idx as u32 * tw;
+            let dy = row_idx as u32 * th;
+            crate::asset_prep::blit_rgba(&mut sheet, sheet_w, sheet_h, &resized, tw, th, dx, dy);
+            let sec = f as f32 / proj.fps.max(1) as f32;
+            let tag = format!("{} f{} {:.2}s", clip.id, f, sec);
+            draw_qa_hud_label(&mut sheet, sheet_w, sheet_h, dx + 6, dy + 6, &tag);
             labels.push(format!("{}:f{}", clip.id, f));
         }
 
@@ -1055,7 +1060,11 @@ pub fn export_qa_sequence_sheet(
                 crop[d0..d0 + (crop_w as usize * 4)].copy_from_slice(&mid_rgba[s0..s0 + (crop_w as usize * 4)]);
             }
             let zoomed = crate::asset_prep::resize_rgba_bilinear(&crop, crop_w, crop_h, tw, th);
-            crate::asset_prep::blit_rgba(&mut sheet, sheet_w, sheet_h, &zoomed, tw, th, 3 * tw, row_idx as u32 * th);
+            let dx = 3 * tw;
+            let dy = row_idx as u32 * th;
+            crate::asset_prep::blit_rgba(&mut sheet, sheet_w, sheet_h, &zoomed, tw, th, dx, dy);
+            let tag = format!("{} zoom2x", clip.id);
+            draw_qa_hud_label(&mut sheet, sheet_w, sheet_h, dx + 6, dy + 6, &tag);
             labels.push(format!("{}:zoom2x", clip.id));
         }
     }
@@ -1069,4 +1078,110 @@ pub fn export_qa_sequence_sheet(
         .ok_or_else(|| ExportError::Png("全片 QA 接触表 PNG 编码失败".into()))?;
     std::fs::write(output_png.as_ref(), png_bytes)?;
     Ok(labels)
+}
+
+/// 顶层单镜头 QA 接触表导出便捷函数（无需手动包装 `ShotSequence`）。
+pub fn export_qa_sheet(
+    project: &crate::timeline::AnimationProject,
+    output_png: impl AsRef<Path>,
+    tile_w: u32,
+) -> Result<Vec<String>, ExportError> {
+    let seq = crate::sequencer::ShotSequence::new(
+        project.title.clone(),
+        project.width,
+        project.height,
+        project.fps,
+    )
+    .with_shot(crate::sequencer::ShotClip::new("shot", project.clone()));
+    export_qa_sequence_sheet(&seq, output_png, tile_w)
+}
+
+/// 零字体依赖的 5×7 点阵像素 HUD 标签绘制（用于在 QA 联系表左上角烧录帧号、时间戳与镜头名）。
+fn draw_qa_hud_label(buf: &mut [u8], buf_w: u32, buf_h: u32, x0: u32, y0: u32, text: &str) {
+    let ascii: Vec<char> = text.chars().filter(|c| c.is_ascii()).take(28).collect();
+    if ascii.is_empty() {
+        return;
+    }
+    let pad_x = 4u32;
+    let pad_y = 3u32;
+    let glyph_w = 4u32;
+    let glyph_h = 5u32;
+    let step_x = glyph_w + 1;
+    let box_w = ascii.len() as u32 * step_x + pad_x * 2;
+    let box_h = glyph_h + pad_y * 2;
+    // 半透明深底背板
+    for yy in y0..(y0 + box_h).min(buf_h) {
+        for xx in x0..(x0 + box_w).min(buf_w) {
+            let i = ((yy * buf_w + xx) * 4) as usize;
+            buf[i] = ((buf[i] as u32 * 25 + 12 * 75) / 100) as u8;
+            buf[i + 1] = ((buf[i + 1] as u32 * 25 + 12 * 75) / 100) as u8;
+            buf[i + 2] = ((buf[i + 2] as u32 * 25 + 14 * 75) / 100) as u8;
+            buf[i + 3] = 255;
+        }
+    }
+    for (ci, &ch) in ascii.iter().enumerate() {
+        let rows = glyph_3x5(ch);
+        let gx = x0 + pad_x + ci as u32 * step_x;
+        let gy = y0 + pad_y;
+        for (ry, bits) in rows.iter().enumerate() {
+            for rx in 0..3u32 {
+                if (bits >> (2 - rx)) & 1 == 1 {
+                    let px = gx + rx;
+                    let py = gy + ry as u32;
+                    if px < buf_w && py < buf_h {
+                        let i = ((py * buf_w + px) * 4) as usize;
+                        buf[i] = 248;
+                        buf[i + 1] = 246;
+                        buf[i + 2] = 236;
+                        buf[i + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn glyph_3x5(ch: char) -> [u8; 5] {
+    match ch.to_ascii_uppercase() {
+        '0' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        '1' => [0b010, 0b110, 0b010, 0b010, 0b111],
+        '2' => [0b111, 0b001, 0b111, 0b100, 0b111],
+        '3' => [0b111, 0b001, 0b111, 0b001, 0b111],
+        '4' => [0b101, 0b101, 0b111, 0b001, 0b001],
+        '5' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        '6' => [0b111, 0b100, 0b111, 0b101, 0b111],
+        '7' => [0b111, 0b001, 0b001, 0b010, 0b010],
+        '8' => [0b111, 0b101, 0b111, 0b101, 0b111],
+        '9' => [0b111, 0b101, 0b111, 0b001, 0b111],
+        'A' => [0b010, 0b101, 0b111, 0b101, 0b101],
+        'B' => [0b110, 0b101, 0b110, 0b101, 0b110],
+        'C' => [0b111, 0b100, 0b100, 0b100, 0b111],
+        'D' => [0b110, 0b101, 0b101, 0b101, 0b110],
+        'E' => [0b111, 0b100, 0b110, 0b100, 0b111],
+        'F' => [0b111, 0b100, 0b110, 0b100, 0b100],
+        'G' => [0b111, 0b100, 0b101, 0b101, 0b111],
+        'H' => [0b101, 0b101, 0b111, 0b101, 0b101],
+        'I' => [0b111, 0b010, 0b010, 0b010, 0b111],
+        'J' => [0b001, 0b001, 0b001, 0b101, 0b111],
+        'K' => [0b101, 0b101, 0b110, 0b101, 0b101],
+        'L' => [0b100, 0b100, 0b100, 0b100, 0b111],
+        'M' => [0b101, 0b111, 0b111, 0b101, 0b101],
+        'N' => [0b111, 0b101, 0b101, 0b101, 0b101],
+        'O' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        'P' => [0b111, 0b101, 0b111, 0b100, 0b100],
+        'Q' => [0b111, 0b101, 0b101, 0b111, 0b001],
+        'R' => [0b111, 0b101, 0b110, 0b101, 0b101],
+        'S' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        'T' => [0b111, 0b010, 0b010, 0b010, 0b010],
+        'U' => [0b101, 0b101, 0b101, 0b101, 0b111],
+        'V' => [0b101, 0b101, 0b101, 0b101, 0b010],
+        'W' => [0b101, 0b101, 0b111, 0b111, 0b101],
+        'X' => [0b101, 0b101, 0b010, 0b101, 0b101],
+        'Y' => [0b101, 0b101, 0b010, 0b010, 0b010],
+        'Z' => [0b111, 0b001, 0b010, 0b100, 0b111],
+        '.' => [0b000, 0b000, 0b000, 0b000, 0b010],
+        ':' => [0b000, 0b010, 0b000, 0b010, 0b000],
+        '-' | '_' => [0b000, 0b000, 0b111, 0b000, 0b000],
+        _ => [0b000, 0b000, 0b000, 0b000, 0b000],
+    }
 }
