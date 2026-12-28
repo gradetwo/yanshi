@@ -877,8 +877,8 @@ pub fn serve<R: Read, W: Write>(
         }
     }
     let mut reader = BufReader::new(reader);
-    const MAX_LINE: usize = 64 * 1024;
-    const MAX_DISCARD: usize = 1024 * 1024;
+    const MAX_LINE: usize = 4 * 1024 * 1024;
+    const MAX_DISCARD: usize = 8 * 1024 * 1024;
     loop {
         let mut bytes: Vec<u8> = Vec::new();
         let mut one = [0u8; 1];

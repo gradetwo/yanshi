@@ -1578,6 +1578,84 @@ fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bo
 }
 
 /// 1. `create_animation`：创建/重置动画工程（空白、预设或导入完整 JSON）。
+
+fn map_doc_blend_mode(raw: &str) -> BlendMode {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "multiply" => BlendMode::Multiply,
+        "screen" => BlendMode::Screen,
+        "add" | "linear_dodge" | "plus" => BlendMode::Add,
+        "overlay" => BlendMode::Overlay,
+        "soft_light" | "softlight" => BlendMode::SoftLight,
+        _ => BlendMode::SrcOver,
+    }
+}
+
+/// 将动画工程中带有 `source_layer_id` 的位图轨道与当前偃师文档实时同步（重新渲染该图层并应用防裂出血）。
+fn sync_animation_tracks_from_doc(
+    ctx: &mut ToolContext<'_>,
+    doc_key: &str,
+    target_doc_id: &str,
+    auto_bleed_px: u32,
+) -> Result<usize> {
+    let linked: Vec<(String, String)> = match store_get_project(doc_key) {
+        Some(proj) => proj
+            .tracks
+            .iter()
+            .filter_map(|t| match &t.content {
+                TrackKind::BitmapRgba {
+                    source_layer_id: Some(lid),
+                    ..
+                } => Some((t.id.clone(), lid.clone())),
+                _ => None,
+            })
+            .collect(),
+        None => return Ok(0),
+    };
+    if linked.is_empty() {
+        return Ok(0);
+    }
+    let (doc_w, doc_h) = {
+        let doc = ctx.workspace.document_mut(target_doc_id)?;
+        (doc.state().width, doc.state().height)
+    };
+    let region = Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64);
+    let mut refreshed: Vec<(String, u32, u32, String)> = Vec::new();
+    for (track_id, lid) in linked {
+        if let Ok((rw, rh, mut rgba)) = ctx
+            .workspace
+            .document_mut(target_doc_id)
+            .and_then(|d| d.render_region_layer_rgba(region, lid.as_str()))
+        {
+            if auto_bleed_px > 0 {
+                yanshi_animation::bleed_seam_padding(&mut rgba, rw, rh, auto_bleed_px);
+            }
+            refreshed.push((track_id, rw, rh, encode_bitmap_png_b64(rw, rh, &rgba)));
+        }
+    }
+    let count = refreshed.len();
+    if count > 0 {
+        let _ = store_with_project_mut(doc_key, |proj| {
+            for (tid, rw, rh, b64) in refreshed {
+                if let Some(tr) = proj.tracks.iter_mut().find(|t| t.id == tid) {
+                    if let TrackKind::BitmapRgba {
+                        width,
+                        height,
+                        rgba_b64,
+                        ..
+                    } = &mut tr.content
+                    {
+                        *width = rw;
+                        *height = rh;
+                        *rgba_b64 = b64;
+                    }
+                }
+            }
+            Ok(json!({}))
+        });
+    }
+    Ok(count)
+}
+
 pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let args = args
         .as_object()
@@ -1715,7 +1793,7 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
             .get("skip_background_layer")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        type LayerMeta = (String, String, i64, f64);
+        type LayerMeta = (String, String, i64, f64, String, Option<String>);
         let (doc_w, doc_h, mut layers_meta): (u32, u32, Vec<LayerMeta>) = {
             let doc = ctx.workspace.document_mut(target_doc_id)?;
             let st = doc.state();
@@ -1723,7 +1801,16 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                 .layers
                 .values()
                 .filter(|l| l.visible)
-                .map(|l| (l.id.clone(), l.name.clone(), l.z_index, l.opacity))
+                .map(|l| {
+                    (
+                        l.id.clone(),
+                        l.name.clone(),
+                        l.z_index,
+                        l.opacity,
+                        l.blend_mode.clone(),
+                        l.parent_id.clone(),
+                    )
+                })
                 .collect();
             (st.width, st.height, list)
         };
@@ -1731,6 +1818,8 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
         if skip_bg && !layers_meta.is_empty() {
             layers_meta.remove(0);
         }
+        let imported_ids: std::collections::HashSet<String> =
+            layers_meta.iter().map(|l| l.0.clone()).collect();
         let total_l = layers_meta.len().max(1);
         let region = Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64);
         let auto_bleed_px = args
@@ -1738,7 +1827,7 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
             .and_then(Value::as_u64)
             .unwrap_or(2)
             .min(16) as u32;
-        for (idx, (lid, lname, lz, lopacity)) in layers_meta.into_iter().enumerate() {
+        for (idx, (lid, lname, lz, lopacity, lblend, lparent)) in layers_meta.into_iter().enumerate() {
             if let Ok((rw, rh, mut rgba)) = ctx
                 .workspace
                 .document_mut(target_doc_id)
@@ -1763,11 +1852,13 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                 project.upsert_track(Track {
                     id: format!("layer_{lid}"),
                     name: lname,
-                    parent_id: None,
+                    parent_id: lparent
+                        .filter(|pid| imported_ids.contains(pid))
+                        .map(|pid| format!("layer_{pid}")),
                     z_index: (lz as i32) * 10 + idx as i32,
                     depth,
                     parallax_factor: parallax,
-                    blend_mode: BlendMode::SrcOver,
+                    blend_mode: map_doc_blend_mode(&lblend),
                     exposure: ExposureMode::OnOnes,
                     transform: AnimTrack::constant(Transform2D {
                         opacity: (lopacity as f32).clamp(0.0, 1.0),
@@ -2421,15 +2512,89 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             "puppet_25d" | "inochi2d" => {
                 let pw = args.get("canvas_w").and_then(Value::as_u64).unwrap_or(proj_w as u64) as u32;
                 let ph = args.get("canvas_h").and_then(Value::as_u64).unwrap_or(proj_h as u64) as u32;
-                let puppet = if let Some(inp_path) = args.get("inochi2d_path").or_else(|| args.get("file_path")).and_then(Value::as_str) {
+                let mut puppet = if let Some(inp_path) = args.get("inochi2d_path").or_else(|| args.get("file_path")).and_then(Value::as_str) {
                     yanshi_animation::import_inochi2d_file(inp_path, pw, ph)
                         .map_err(|e| err_detail!(InvalidArgument, format!("导入 Inochi2D 失败: {e}")))?.puppet
                 } else if let Some(pv) = args.get("puppet") {
                     serde_json::from_value::<yanshi_animation::Puppet25D>(pv.clone())
                         .map_err(|e| err_detail!(InvalidArgument, format!("解析 Puppet25D JSON 失败: {e}")))?
                 } else {
-                    yanshi_animation::Puppet25D::new("puppet_25d", pw, ph)
+                    yanshi_animation::Puppet25D::new(
+                        args.get("name").and_then(Value::as_str).unwrap_or("puppet_25d"),
+                        pw,
+                        ph,
+                    )
                 };
+
+                // 支持直接把偃师文档的多图层导入为可变形 Puppet25D 部件（带自动防裂出血与父子层级）
+                let from_doc_layers = args.get("from_doc_layers").and_then(Value::as_bool).unwrap_or(false);
+                let explicit_layer_ids: Vec<String> = args
+                    .get("layer_ids")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default();
+                if from_doc_layers || !explicit_layer_ids.is_empty() {
+                    let target_doc_id = if ctx.doc_id.is_empty() { doc_key.as_str() } else { ctx.doc_id.as_str() };
+                    let auto_bleed_px = args.get("auto_bleed_px").and_then(Value::as_u64).unwrap_or(2).min(16) as u32;
+                    let cols = args.get("mesh_cols").and_then(Value::as_u64).unwrap_or(6).clamp(2, 24) as u32;
+                    let rows = args.get("mesh_rows").and_then(Value::as_u64).unwrap_or(6).clamp(2, 24) as u32;
+                    let (doc_w, doc_h, mut doc_layers): (u32, u32, Vec<(String, i64, Option<String>)>) = {
+                        let doc = ctx.workspace.document_mut(target_doc_id)?;
+                        let st = doc.state();
+                        let list = st
+                            .layers
+                            .values()
+                            .filter(|l| l.visible && (explicit_layer_ids.is_empty() || explicit_layer_ids.contains(&l.id)))
+                            .map(|l| (l.id.clone(), l.z_index, l.parent_id.clone()))
+                            .collect();
+                        (st.width, st.height, list)
+                    };
+                    doc_layers.sort_by_key(|l| l.1);
+                    let included: std::collections::HashSet<String> = doc_layers.iter().map(|l| l.0.clone()).collect();
+                    let region = Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64);
+                    for (idx, (lid, lz, lparent)) in doc_layers.into_iter().enumerate() {
+                        if let Ok((rw, rh, rgba)) = ctx
+                            .workspace
+                            .document_mut(target_doc_id)
+                            .and_then(|d| d.render_region_layer_rgba(region, lid.as_str()))
+                        {
+                            if rgba.chunks_exact(4).all(|px| px[3] == 0) {
+                                continue;
+                            }
+                            let parent = lparent.filter(|p| included.contains(p));
+                            puppet.add_layer_part_rgba(
+                                lid,
+                                parent,
+                                (lz as f32) * 10.0 + idx as f32,
+                                rgba,
+                                rw,
+                                rh,
+                                cols,
+                                rows,
+                                auto_bleed_px,
+                            );
+                        }
+                    }
+                }
+
+                // 高层表演快捷参数（呼吸循环 / 眨眼时机）
+                let (p_fps_u32, p_total_u32) = store_get_project(&doc_key)
+                    .map(|pr| (pr.fps, pr.total_frames))
+                    .unwrap_or((24, 72));
+                let p_fps = p_fps_u32.max(1) as f32;
+                let dur_sec = p_total_u32.max(1) as f32 / p_fps;
+                if let Some(cycle) = args.get("breath_cycle_sec").and_then(Value::as_f64) {
+                    if cycle > 0.2 {
+                        puppet.add_breath_cycle(dur_sec, p_fps, cycle as f32);
+                    }
+                }
+                if let Some(blinks) = args.get("blink_at_secs").and_then(Value::as_array) {
+                    for b in blinks {
+                        if let Some(sec) = b.as_f64() {
+                            puppet.blink_at(sec as f32, p_fps);
+                        }
+                    }
+                }
                 TrackKind::Puppet25D { puppet: Box::new(puppet) }
             }
             "npr3d_clip" | "vrm_3d" => {
@@ -3333,6 +3498,32 @@ fn apply_track_keyframe_obj(
         mask.progress.set_keyframe(frame, clamped, easing);
         reveal_prog_out = json!(clamped);
     }
+    if let TrackKind::Puppet25D { puppet } = &mut track.content {
+        let f_u32 = frame.max(0.0).round() as u32;
+        if let Some(pmap) = obj.get("puppet_params").and_then(Value::as_object) {
+            for (pid, pval) in pmap {
+                if let Some(v) = pval.as_f64() {
+                    puppet.set_param_keyframe(pid, f_u32, v as f32, easing);
+                } else if let Some(arr) = pval.as_array() {
+                    if arr.len() >= 2 {
+                        if let (Some(vx), Some(vy)) = (arr[0].as_f64(), arr[1].as_f64()) {
+                            puppet.set_param_keyframe_2d(pid, f_u32, [vx as f32, vy as f32], easing);
+                        }
+                    }
+                }
+            }
+        }
+        if let (Some(pid), Some(vx)) = (
+            obj.get("param_id").and_then(Value::as_str),
+            obj.get("value").and_then(Value::as_f64),
+        ) {
+            if let Some(vy) = obj.get("value_y").and_then(Value::as_f64) {
+                puppet.set_param_keyframe_2d(pid, f_u32, [vx as f32, vy as f32], easing);
+            } else {
+                puppet.set_param_keyframe(pid, f_u32, vx as f32, easing);
+            }
+        }
+    }
     Ok((frame, merged, reveal_prog_out))
 }
 
@@ -3585,6 +3776,16 @@ pub(super) fn read_get_animation_state(ctx: &mut ToolContext<'_>, args: &Value) 
         .get("include_json")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let mut synced_layers = 0usize;
+    if args.get("sync_doc_layers").and_then(Value::as_bool).unwrap_or(false) {
+        let target_doc_id = args
+            .get("doc_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| ctx.doc_id.clone());
+        let bleed = args.get("auto_bleed_px").and_then(Value::as_u64).unwrap_or(2).min(16) as u32;
+        synced_layers = sync_animation_tracks_from_doc(ctx, &doc_key, &target_doc_id, bleed)?;
+    }
     let Some(proj) = store_get_project(&doc_key) else {
         return Err(err_detail!(
             ReferenceNotFound,
@@ -3592,6 +3793,17 @@ pub(super) fn read_get_animation_state(ctx: &mut ToolContext<'_>, args: &Value) 
         ));
     };
     let mut out = project_summary_json(&doc_key, &proj, include_json);
+    let diag = yanshi_animation::audit_project_diagnostics(&proj);
+    out["diagnostics"] = json!({
+        "performance_grade": diag.performance_grade,
+        "cached_tracks": diag.cached_tracks,
+        "dynamic_tracks": diag.dynamic_tracks,
+        "heavy_tracks": diag.heavy_tracks,
+        "layout_warnings": diag.layout_warnings,
+    });
+    if synced_layers > 0 {
+        out["synced_doc_layers"] = json!(synced_layers);
+    }
     if let Some(raw_path) = args
         .get("save_path")
         .and_then(Value::as_str)
@@ -3887,6 +4099,15 @@ pub(super) fn write_export_animation_video(
         }));
     }
 
+    if args.get("sync_doc_layers").and_then(Value::as_bool).unwrap_or(false) {
+        let target_doc_id = args
+            .get("doc_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| ctx.doc_id.clone());
+        let bleed = args.get("auto_bleed_px").and_then(Value::as_u64).unwrap_or(2).min(16) as u32;
+        let _ = sync_animation_tracks_from_doc(ctx, &doc_key, &target_doc_id, bleed)?;
+    }
     let Some(proj) = store_get_project(&doc_key) else {
         return Err(err_detail!(
             ReferenceNotFound,
@@ -3905,10 +4126,11 @@ pub(super) fn write_export_animation_video(
         Some("jianying" | "capcut" | "jy") => ExportFormat::JianYingDraft,
         _ => ExportFormat::from_path(&guarded),
     };
+    let draft = args.get("draft").and_then(Value::as_bool).unwrap_or(false);
     let scale = args
         .get("scale")
         .and_then(Value::as_f64)
-        .unwrap_or(1.0)
+        .unwrap_or(if draft { 0.5 } else { 1.0 })
         .clamp(0.1, 2.0) as f32;
     let crf = args
         .get("crf")
@@ -3964,8 +4186,22 @@ pub(super) fn write_export_animation_video(
 
     cleanup_guard.disarm();
 
+    let qa_sheet_out = if let Some(raw_qa) = args
+        .get("qa_sheet_path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        let qa_guarded = guarded_output_path(ctx, raw_qa)?;
+        let tile_w = args.get("qa_tile_w").and_then(Value::as_u64).unwrap_or(420).clamp(160, 1280) as u32;
+        yanshi_animation::export_qa_sheet(&proj, &qa_guarded, tile_w)
+            .map_err(|e| err_detail!(Degraded, format!("导出 QA 接触表失败: {e}")))?;
+        Some(qa_guarded.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+
     let file_bytes = std::fs::metadata(&guarded).map(|m| m.len()).unwrap_or(0);
-    Ok(json!({
+    let mut resp = json!({
         "ok": true,
         "doc_id": doc_key,
         "path": guarded.to_string_lossy(),
@@ -3975,8 +4211,13 @@ pub(super) fn write_export_animation_video(
         "fps": report.fps,
         "frames_rendered": report.frames_rendered,
         "engine_cache_hit": cache_hit,
+        "draft": draft,
         "bytes": file_bytes,
-    }))
+    });
+    if let Some(qp) = qa_sheet_out {
+        resp["qa_sheet_path"] = json!(qp);
+    }
+    Ok(resp)
 }
 
 #[cfg(test)]
@@ -4586,4 +4827,96 @@ mod tests {
         assert_eq!(exp_seq["ok"], json!(true), "shot_sequence by doc_id + fade_black shorthand: {exp_seq}");
         let _ = std::fs::remove_dir_all(&tmp_seq_dir);
     }
+
+    #[test]
+    fn mcp_doc_layers_puppet25d_blend_mode_sync_and_diagnostics_bridge() {
+        let mut ws = Workspace::in_memory(DocumentSettings::default());
+        let doc_id = "anim_bridge_e2e";
+        ws.create_document(NewDocument::new(doc_id, 128, 96), "human:1", "s1")
+            .expect("doc");
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, doc_id, "human:1", "s1");
+
+        // 创建两个带不同混合模式的真实文档图层并落笔
+        let lid1 = "layer_default".to_owned();
+        let sp = registry.call(
+            &mut ctx,
+            "set_property",
+            &json!({"layer_id": lid1, "key": "blend_mode", "value": "multiply"}),
+        );
+        assert_eq!(sp["ok"], json!(true), "set_property failed: {sp}");
+        let st_draw = registry.call(
+            &mut ctx,
+            "draw_stroke",
+            &json!({
+                "layer_id": lid1,
+                "data": {
+                    "color": "#1a2024",
+                    "width": 14.0,
+                    "points": [[30.0, 48.0], [90.0, 48.0]]
+                }
+            }),
+        );
+        assert_eq!(st_draw["ok"], json!(true), "draw_stroke failed: {st_draw}");
+
+        // 1. import_doc_layers 保留 source_layer_id 与 Multiply 混合模式
+        let c_res = registry.call(
+            &mut ctx,
+            "create_animation",
+            &json!({
+                "title": "文档分层桥接测试",
+                "width": 128,
+                "height": 96,
+                "fps": 12,
+                "total_frames": 8,
+                "import_doc_layers": true,
+                "auto_bleed_px": 2
+            }),
+        );
+        assert_eq!(c_res["ok"], json!(true), "create_animation: {c_res}");
+        let proj = super::store_get_project(doc_id).expect("proj");
+        let linked = proj
+            .tracks
+            .iter()
+            .find(|t| matches!(&t.content, yanshi_animation::TrackKind::BitmapRgba { source_layer_id: Some(id), .. } if id == &lid1))
+            .expect("imported layer must retain source_layer_id");
+        assert_eq!(linked.blend_mode, yanshi_animation::BlendMode::Multiply);
+
+        // 2. 直接把文档图层导入为 Puppet25D 轨道并写参数关键帧
+        let p_res = registry.call(
+            &mut ctx,
+            "add_animation_track",
+            &json!({
+                "track_id": "hero_puppet",
+                "name": "文档人偶",
+                "kind": "puppet_25d",
+                "from_doc_layers": true,
+                "breath_cycle_sec": 2.0,
+                "blink_at_secs": [0.3]
+            }),
+        );
+        assert_eq!(p_res["ok"], json!(true), "add puppet_25d: {p_res}");
+
+        let kf_res = registry.call(
+            &mut ctx,
+            "set_animation_keyframe",
+            &json!({
+                "target": "hero_puppet",
+                "frame": 4,
+                "puppet_params": { "HeadYaw": 0.65, "EyeLook": [0.3, -0.2] }
+            }),
+        );
+        assert_eq!(kf_res["ok"], json!(true), "set puppet keyframe: {kf_res}");
+
+        // 3. get_animation_state 支持 sync_doc_layers 实时同步并返回 diagnostics
+        let st_res = registry.call(
+            &mut ctx,
+            "get_animation_state",
+            &json!({ "sync_doc_layers": true }),
+        );
+        assert_eq!(st_res["ok"], json!(true), "get_animation_state: {st_res}");
+        assert!(st_res["diagnostics"]["performance_grade"].is_string());
+        assert!(st_res["synced_doc_layers"].as_u64().unwrap_or(0) >= 1);
+    }
+
 }

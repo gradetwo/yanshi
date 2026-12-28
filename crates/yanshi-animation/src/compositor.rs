@@ -6365,3 +6365,87 @@ fn apply_wind_warp(
     }
     out
 }
+
+/// 像素级文字与主体碰撞审查（采样首/中/尾 3 帧，4× 步进）：
+/// 将所有 `screen_space` 文字轨道与下方非文字动态主体分别光栅化，若文字有效像素与主体不透明区域重叠
+/// 超过 12%，则输出精确帧号与重叠比例告警，解决静态 `audit_project_diagnostics` 漏报压边的问题。
+#[must_use]
+pub fn audit_project_visual_collisions(project: &AnimationProject) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let text_indices: Vec<usize> = project
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.visible && t.screen_space && matches!(t.content, TrackKind::Text { .. }))
+        .map(|(i, _)| i)
+        .collect();
+    if text_indices.is_empty() {
+        return warnings;
+    }
+
+    // 仅保留非背景、非文字的前景/主体轨道（排除 z_index <= 0 的纯纸底/背景层）
+    let mut subject_proj = project.clone();
+    subject_proj.tracks.retain(|t| {
+        t.visible
+            && !t.screen_space
+            && t.z_index > 0
+            && !matches!(t.content, TrackKind::Text { .. } | TrackKind::Gradient { .. })
+    });
+    if subject_proj.tracks.is_empty() {
+        return warnings;
+    }
+
+    let total = project.total_frames.max(1);
+    let sample_frames = if total <= 2 {
+        vec![0]
+    } else {
+        vec![0, total / 2, total - 1]
+    };
+    let mut subject_eng = AnimationEngine::new(subject_proj);
+    let w = project.width as usize;
+    let h = project.height as usize;
+
+    for &ti in &text_indices {
+        let mut text_proj = project.clone();
+        text_proj.tracks = vec![project.tracks[ti].clone()];
+        let tid = project.tracks[ti].id.clone();
+        let mut text_eng = AnimationEngine::new(text_proj);
+
+        let mut worst_ratio = 0.0f32;
+        let mut worst_frame = 0u32;
+        for &f in &sample_frames {
+            let t_buf = text_eng.render_frame(f);
+            let s_buf = subject_eng.render_frame(f);
+            if t_buf.len() != s_buf.len() || t_buf.len() < w * h * 4 {
+                continue;
+            }
+            let mut text_px = 0u32;
+            let mut hit_px = 0u32;
+            for y in (0..h).step_by(4) {
+                for x in (0..w).step_by(4) {
+                    let idx = (y * w + x) * 4 + 3;
+                    if t_buf[idx] > 48 {
+                        text_px += 1;
+                        if s_buf[idx] > 48 {
+                            hit_px += 1;
+                        }
+                    }
+                }
+            }
+            if text_px >= 8 {
+                let ratio = hit_px as f32 / text_px as f32;
+                if ratio > worst_ratio {
+                    worst_ratio = ratio;
+                    worst_frame = f;
+                }
+            }
+        }
+        if worst_ratio >= 0.12 {
+            warnings.push(format!(
+                "屏幕空间文字轨道 `{tid}` 在第 {worst_frame} 帧与前景主体不透明像素重叠约 {:.0}%（存在压边/遮挡风险）",
+                worst_ratio * 100.0
+            ));
+        }
+    }
+    warnings
+}
