@@ -1983,3 +1983,61 @@ fn cutout_options_backlit_translucency_and_opera_percussion_foley_work() {
     assert_eq!(clip.path, wav.to_string_lossy());
     assert!(std::fs::read(&wav).unwrap().len() > 44 + 44100 * 4);
 }
+
+#[test]
+fn svg_import_groups_and_gradient_polygon_render_animated_frames() {
+    use yanshi_animation::{
+        import_svg_as_tracks, AnimTrack, AnimationProject, Easing, Keyframe,
+    };
+
+    let svg = r##"
+    <svg viewBox="0 0 320 180">
+      <defs>
+        <linearGradient id="skyGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="#182848"/>
+          <stop offset="100%" stop-color="#e89a64"/>
+        </linearGradient>
+        <radialGradient id="moonGrad" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#fff8dc"/>
+          <stop offset="100%" stop-color="#f2c464" stop-opacity="0.2"/>
+        </radialGradient>
+      </defs>
+      <g id="bg">
+        <rect x="0" y="0" width="320" height="180" fill="url(#skyGrad)"/>
+        <circle cx="240" cy="54" r="28" fill="url(#moonGrad)"/>
+        <path id="offscreen_neg" d="M -80 -80 L -20 -80 L -20 -20 L -80 -20 Z" fill="url(#moonGrad)"/>
+      </g>
+      <g id="crane" transform="translate(80, 70)">
+        <path d="M -25 0 C -8 -24, 14 -24, 30 0 Q 6 12, -25 0 Z" fill="#faf6ee" stroke="#2a2420" stroke-width="2"/>
+      </g>
+    </svg>
+    "##;
+
+    let mut tracks = import_svg_as_tracks(svg, 320, 180, 0).expect("import svg");
+    // Animate the SVG <g id="crane"> group directly!
+    let crane = tracks.iter_mut().find(|t| t.id == "crane").expect("crane group");
+    let mut tf0 = crane.transform.default_value;
+    let mut tf1 = tf0;
+    tf1.tx += 90.0;
+    tf1.rot_deg = -14.0;
+    crane.transform = AnimTrack {
+        default_value: tf0,
+        keyframes: vec![
+            Keyframe::new(0.0, tf0, Easing::Linear),
+            Keyframe::new(10.0, tf1, Easing::Linear),
+        ],
+    };
+
+    let proj = AnimationProject::new("svg_test", 320, 180, 24, 12).with_tracks(tracks);
+    let mut comp = yanshi_animation::AnimationEngine::new(proj);
+    let f0 = comp.render_frame(0);
+    let f10 = comp.render_frame(10);
+    // Top sky pixel should be deep navy, bottom warm amber (linear gradient worked!)
+    let top_px = ((5 * 320 + 20) * 4) as usize;
+    let bot_px = ((170 * 320 + 20) * 4) as usize;
+    assert!(f0[top_px + 2] > f0[top_px], "sky top should be cool blue");
+    assert!(f0[bot_px] > f0[bot_px + 2], "sky bottom should be warm amber");
+    // Crane moved between frame 0 and frame 10 via SVG Group hierarchy!
+    let diff: usize = f0.iter().zip(f10.iter()).filter(|(a, b)| a != b).count();
+    assert!(diff > 500, "animated SVG group must produce visibly moving pixels, diff={diff}");
+}

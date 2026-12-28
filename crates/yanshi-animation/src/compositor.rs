@@ -3458,6 +3458,146 @@ fn rasterize_shape(buf: &mut [u8], w: u32, h: u32, shape: &VectorShape) {
             *roughness,
             *seed,
         ),
+        VectorShape::GradientPolygon {
+            points,
+            p0,
+            p1,
+            radial,
+            stops,
+            stroke,
+            stroke_width,
+        } => rasterize_gradient_polygon(
+            buf,
+            w,
+            h,
+            points,
+            *p0,
+            *p1,
+            *radial,
+            stops,
+            *stroke,
+            *stroke_width,
+        ),
+    }
+}
+
+/// 抗锯齿线性/径向多色标渐变多边形光栅化器（2×2 超采样边缘抗锯齿 + 可选描边）。
+#[allow(clippy::too_many_arguments)]
+fn rasterize_gradient_polygon(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    points: &[[f32; 2]],
+    p0: [f32; 2],
+    p1: [f32; 2],
+    radial: bool,
+    stops: &[(f32, [u8; 4])],
+    stroke: Option<[u8; 4]>,
+    stroke_width: f32,
+) {
+    if points.len() < 3 || stops.is_empty() {
+        return;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for p in points {
+        min_x = min_x.min(p[0]);
+        min_y = min_y.min(p[1]);
+        max_x = max_x.max(p[0]);
+        max_y = max_y.max(p[1]);
+    }
+    let ix1_i = (max_x.ceil() as i32 + 1).min(w as i32 - 1);
+    let iy1_i = (max_y.ceil() as i32 + 1).min(h as i32 - 1);
+    if ix1_i < 0 || iy1_i < 0 {
+        return;
+    }
+    let ix0 = (min_x.floor() as i32 - 1).max(0) as u32;
+    let iy0 = (min_y.floor() as i32 - 1).max(0) as u32;
+    let ix1 = ix1_i as u32;
+    let iy1 = iy1_i as u32;
+    if ix0 > ix1 || iy0 > iy1 {
+        return;
+    }
+
+    let dx = p1[0] - p0[0];
+    let dy = p1[1] - p0[1];
+    let len_sq = (dx * dx + dy * dy).max(1e-4);
+    let rad = len_sq.sqrt();
+
+    let eval_stop = |t: f32| -> [u8; 4] {
+        let tc = t.clamp(0.0, 1.0);
+        if stops.len() == 1 || tc <= stops[0].0 {
+            return stops[0].1;
+        }
+        for pair in stops.windows(2) {
+            let (t0, c0) = pair[0];
+            let (t1, c1) = pair[1];
+            if tc <= t1 {
+                let f = ((tc - t0) / (t1 - t0).max(1e-5)).clamp(0.0, 1.0);
+                return [
+                    (c0[0] as f32 + (c1[0] as f32 - c0[0] as f32) * f).round() as u8,
+                    (c0[1] as f32 + (c1[1] as f32 - c0[1] as f32) * f).round() as u8,
+                    (c0[2] as f32 + (c1[2] as f32 - c0[2] as f32) * f).round() as u8,
+                    (c0[3] as f32 + (c1[3] as f32 - c0[3] as f32) * f).round() as u8,
+                ];
+            }
+        }
+        stops[stops.len() - 1].1
+    };
+
+    let pip = |px: f32, py: f32| -> bool {
+        let mut inside = false;
+        let n = points.len();
+        let mut j = n - 1;
+        for i in 0..n {
+            let xi = points[i][0];
+            let yi = points[i][1];
+            let xj = points[j][0];
+            let yj = points[j][1];
+            if ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-7) + xi) {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
+    };
+
+    const OFFSETS: [[f32; 2]; 4] = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]];
+    for y in iy0..=iy1 {
+        for x in ix0..=ix1 {
+            let mut hits = 0u32;
+            for [ox, oy] in OFFSETS {
+                if pip(x as f32 + ox, y as f32 + oy) {
+                    hits += 1;
+                }
+            }
+            if hits == 0 {
+                continue;
+            }
+            let cov = hits as f32 * 0.25;
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let t = if radial {
+                ((px - p0[0]).hypot(py - p0[1]) / rad).clamp(0.0, 1.0)
+            } else {
+                (((px - p0[0]) * dx + (py - p0[1]) * dy) / len_sq).clamp(0.0, 1.0)
+            };
+            let c = eval_stop(t);
+            let sa = (c[3] as f32 / 255.0) * cov;
+            if sa > 1e-4 {
+                blend_pixel_src_over(buf, w, x, y, c, cov);
+            }
+        }
+    }
+
+    if let Some(sc) = stroke {
+        if sc[3] > 0 && stroke_width > 0.0 {
+            let mut closed_pts = points.to_vec();
+            closed_pts.push(points[0]);
+            rasterize_polyline(buf, w, h, &closed_pts, stroke_width, stroke_width, sc);
+        }
     }
 }
 

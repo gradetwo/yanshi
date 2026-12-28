@@ -24,6 +24,7 @@ pub mod mesh_skinning;
 pub mod rig;
 pub mod skelform;
 pub mod spine;
+pub mod svg_import;
 pub mod sequencer;
 pub mod shot_recipes;
 pub mod text_and_fx;
@@ -57,6 +58,7 @@ pub use rig::{
 };
 pub use gait_library::{build_biped_gait_poses, build_stylized_biped_rig, import_bvh_2d_sagittal, BipedBoneMap, BipedPalette, Bvh2DImportResult, GaitStyle};
 pub use skelform::{convert_skelform_armature, import_skelform_armature_json, SkelFormArmature};
+pub use svg_import::{import_svg_as_tracks, parse_svg_path_d, svg_path_gradient_shapes, svg_path_shapes};
 pub use spine::{import_spine_json, import_spine_json_scaled, list_spine_animations, unpack_spine_atlas};
 pub use media::{extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles, parse_ass, parse_srt, LoadedRgba, SubtitleCue};
 pub use sequencer::{export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSequence, ShotSequenceReport};

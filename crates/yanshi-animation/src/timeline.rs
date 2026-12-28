@@ -220,6 +220,23 @@ pub enum VectorShape {
         #[serde(default)]
         seed: u64,
     },
+    /// 渐变填充多边形（支持线性与径向多色标渐变 + 抗锯齿描边，原生承接 SVG 渐变与商业矢量插画光影）。
+    GradientPolygon {
+        points: Vec<[f32; 2]>,
+        /// 线性渐变起点 `[x0, y0]`，或径向渐变圆心 `[cx, cy]`。
+        p0: [f32; 2],
+        /// 线性渐变终点 `[x1, y1]`，或径向渐变外半径点 `[cx + r, cy]`。
+        p1: [f32; 2],
+        /// `false` = 线性渐变，`true` = 径向渐变。
+        #[serde(default)]
+        radial: bool,
+        /// 多色标列表 `(offset 0..=1, [r, g, b, a])`。
+        stops: Vec<(f32, [u8; 4])>,
+        #[serde(default)]
+        stroke: Option<[u8; 4]>,
+        #[serde(default)]
+        stroke_width: f32,
+    },
 }
 
 fn default_taper_frac() -> f32 { 0.15 }
