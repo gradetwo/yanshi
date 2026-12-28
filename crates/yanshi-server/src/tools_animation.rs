@@ -3208,21 +3208,25 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     drift_speed: args.get("drift_speed").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 }
             }
-            "volumetric_rays" | "god_rays" => TrackKind::VolumetricRays {
-                canvas_w: proj_w,
-                canvas_h: proj_h,
-                origin_x: args.get("origin_x").and_then(Value::as_f64).unwrap_or(proj_w as f64 * 0.5) as f32,
-                origin_y: args.get("origin_y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                angle_deg: args.get("angle_deg").and_then(Value::as_f64).unwrap_or(80.0) as f32,
-                spread_deg: args.get("spread_deg").and_then(Value::as_f64).unwrap_or(52.0) as f32,
-                ray_count: args.get("ray_count").and_then(Value::as_u64).unwrap_or(9).clamp(2, 48) as u32,
-                length: args.get("length").and_then(Value::as_f64).unwrap_or(proj_h as f64 * 1.15) as f32,
-                color: parse_rgba4(args.get("color"), [255, 242, 205, 220]),
-                intensity: args.get("intensity").and_then(Value::as_f64).unwrap_or(1.0) as f32,
-                shimmer_hz: args.get("shimmer_hz").and_then(Value::as_f64).unwrap_or(0.45) as f32,
-                dust_strength: args.get("dust_strength").and_then(Value::as_f64).unwrap_or(0.6) as f32,
-                seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
-            },
+            "volumetric_rays" | "god_rays" => {
+                let r = args.get("rays").and_then(Value::as_object).unwrap_or(args);
+                let rf = |k: &str| r.get(k).or_else(|| args.get(k));
+                TrackKind::VolumetricRays {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    origin_x: rf("origin_x").and_then(Value::as_f64).unwrap_or(proj_w as f64 * 0.5) as f32,
+                    origin_y: rf("origin_y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    angle_deg: rf("angle_deg").and_then(Value::as_f64).unwrap_or(80.0) as f32,
+                    spread_deg: rf("spread_deg").and_then(Value::as_f64).unwrap_or(52.0) as f32,
+                    ray_count: rf("ray_count").and_then(Value::as_u64).unwrap_or(9).clamp(2, 48) as u32,
+                    length: rf("length").or_else(|| rf("length_px")).and_then(Value::as_f64).unwrap_or(proj_h as f64 * 1.15) as f32,
+                    color: parse_rgba4(rf("color"), [255, 242, 205, 220]),
+                    intensity: rf("intensity").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                    shimmer_hz: rf("shimmer_hz").and_then(Value::as_f64).unwrap_or(0.45) as f32,
+                    dust_strength: rf("dust_strength").and_then(Value::as_f64).unwrap_or(0.6) as f32,
+                    seed: rf("seed").and_then(Value::as_u64).unwrap_or(2026),
+                }
+            }
             "rain_glass" | "window_rain" => TrackKind::RainGlass {
                 canvas_w: proj_w,
                 canvas_h: proj_h,
