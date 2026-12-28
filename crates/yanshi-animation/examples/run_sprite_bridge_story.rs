@@ -1,11 +1,11 @@
-//! 用 `yanshi_animation::motion_bridge` 将 10 张纯 `yanshi-mcp` 关键帧合成为
-//! 质心对齐、零原地分身重影的连续奔跑短片（无声 MP4 + 中间帧 6 宫格审查图）。
+//! 用 `yanshi_animation::motion_bridge` 多连通域独立配对追踪将 10 张纯 `yanshi-mcp`
+//! 关键帧合成为去噪、无分身重影、身体追身体/飞帽追飞帽的连续奔跑短片（无声 MP4 + 中间帧 6 宫格审查图）。
 
 use std::io::Write;
 use std::process::{Command, Stdio};
 use yanshi_animation::load_image_rgba;
 use yanshi_animation::motion_bridge::{
-    extract_foreground_sprite, interpolate_sprite_bridge, MotionBridgeConfig,
+    extract_foreground_components, interpolate_multi_sprite_bridge, MotionBridgeConfig,
 };
 
 fn ease_io(t: f32) -> f32 {
@@ -80,30 +80,40 @@ fn main() {
     ];
 
     let cfg = MotionBridgeConfig {
-        diff_thresh: 14.0,
+        diff_thresh: 24.0,
         feather_px: 2,
+        min_component_area: 260,
+        max_components: 3,
         n_between: 24,
-        stride_bob_px: 5.5,
+        stride_bob_px: 5.0,
         stride_freq: 2.0,
-        lean_deg: 2.2,
+        lean_deg: 2.0,
         ease_in_out: true,
     };
 
-    let mut sprites = Vec::new();
+    let mut comps_all = Vec::new();
     let mut kfs = Vec::new();
     for (lb, p) in &ordered {
         let loaded = load_image_rgba(p).unwrap_or_else(|e| panic!("load {lb}: {e}"));
         assert_eq!((loaded.width, loaded.height), (w, h), "size mismatch for {lb}");
-        let sp = extract_foreground_sprite(&loaded.pixels.clone(), &bg_rgba, w, h, cfg.diff_thresh, cfg.feather_px);
-        if let Some(s) = &sp {
+        let cs = extract_foreground_components(
+            &loaded.pixels,
+            &bg_rgba,
+            w,
+            h,
+            cfg.diff_thresh,
+            cfg.feather_px,
+            cfg.min_component_area,
+            cfg.max_components,
+        );
+        println!("  [SHOT] {lb:10} -> {} components:", cs.len());
+        for (ci, s) in cs.iter().enumerate() {
             println!(
-                "  [SPRITE] {lb:10} bbox=({},{}) {}x{} centroid=({:.1},{:.1}) mass={:.0}",
+                "      #{ci}: bbox=({},{}) {}x{} centroid=({:.1},{:.1}) mass={:.0}",
                 s.x0, s.y0, s.width, s.height, s.cx, s.cy, s.mass
             );
-        } else {
-            println!("  [SPRITE] {lb:10} NONE");
         }
-        sprites.push(sp);
+        comps_all.push(cs);
         kfs.push(loaded.pixels.clone());
     }
 
@@ -112,15 +122,22 @@ fn main() {
         all_frames.push(kfs[0].clone());
     }
 
-    let tmp_qa = "/tmp/sprite_bridge_qa";
+    let tmp_qa = "/tmp/multi_bridge_qa";
     std::fs::create_dir_all(tmp_qa).ok();
     let mut qa_idx = 0usize;
     for i in 0..kfs.len() - 1 {
         let lb0 = ordered[i].0;
         let lb1 = ordered[i + 1].0;
         all_frames.push(kfs[i].clone());
-        if let (Some(sa), Some(sb)) = (&sprites[i], &sprites[i + 1]) {
-            let mids = interpolate_sprite_bridge(&bg_rgba, w, h, sa, sb, &cfg);
+        if !comps_all[i].is_empty() && !comps_all[i + 1].is_empty() {
+            let mids = interpolate_multi_sprite_bridge(
+                &bg_rgba,
+                w,
+                h,
+                &comps_all[i],
+                &comps_all[i + 1],
+                &cfg,
+            );
             if matches!(i, 0 | 2 | 3 | 4 | 5 | 7) {
                 let p = format!("{tmp_qa}/m_{qa_idx}.png");
                 save_raw_png(&p, w, h, &mids[mids.len() / 2]);
@@ -138,7 +155,7 @@ fn main() {
     let total_f = all_frames.len();
     println!("Total frames: {total_f} ({:.2}s @ 24fps)", total_f as f32 / 24.0);
 
-    let out_mp4 = format!("{out_dir}/ghibli_story_sprite_bridge.mp4");
+    let out_mp4 = format!("{out_dir}/ghibli_story_multi_bridge.mp4");
     let mut child = Command::new("ffmpeg")
         .args([
             "-y", "-f", "rawvideo", "-pix_fmt", "rgba",
