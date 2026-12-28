@@ -1800,3 +1800,90 @@ fn test_luma_gated_light_sweep_and_screen_space_camera_lock() {
         "screen_space tracks must be 100% invariant to Camera2D zoom and pan"
     );
 }
+
+#[test]
+fn ink_wash_unmixing_swimming_tail_rig_and_guqin_water_foley_work() {
+    use yanshi_animation::{
+        extract_ink_wash_layer, load_image_rgba, render_foley_wav, FoleyCue, FoleyKind, Rig2D,
+    };
+
+    // 1. Verify extract_ink_wash_layer preserves soft pale-grey wash & vibrant vermilion on white paper
+    let tmp = std::env::temp_dir().join("yanshi_ink_wash_test");
+    let _ = std::fs::create_dir_all(&tmp);
+    let raw_path = tmp.join("ink_raw.png");
+    let out_path = tmp.join("ink_unmixed.png");
+    let w = 64u32;
+    let h = 40u32;
+    let mut img = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            // Warm white Xuan paper background
+            let px = if (16..28).contains(&x) && (14..26).contains(&y) {
+                // Dark sumi ink core
+                [24u8, 24, 24, 255]
+            } else if (28..40).contains(&x) && (14..26).contains(&y) {
+                // Soft pale-grey ink wash
+                [175u8, 173, 168, 255]
+            } else if (40..50).contains(&x) && (14..26).contains(&y) {
+                // Luminous vermilion mineral pigment
+                [235u8, 72, 42, 255]
+            } else {
+                [248u8, 244, 236, 255]
+            };
+            img[i..i + 4].copy_from_slice(&px);
+        }
+    }
+    let png = yanshi_render::png::encode_png(w, h, &img).expect("encode raw ink");
+    std::fs::write(&raw_path, png).expect("write raw ink");
+
+    let (ow, oh, saved) =
+        extract_ink_wash_layer(&raw_path, &out_path, 0.05, 4, 128, false).expect("extract ink wash");
+    assert!(ow > 20 && oh > 10);
+    let unmixed = load_image_rgba(&saved).expect("reload unmixed png");
+    // Corner padding must be 100% transparent
+    assert_eq!(unmixed.pixels[3], 0, "paper corner must be transparent");
+    // Must contain translucent wash pixels (20 < alpha < 220) AND opaque core/vermilion pixels
+    let translucent_cnt = unmixed
+        .pixels
+        .chunks_exact(4)
+        .filter(|p| p[3] > 20 && p[3] < 220)
+        .count();
+    let vermilion_cnt = unmixed
+        .pixels
+        .chunks_exact(4)
+        .filter(|p| p[3] > 180 && p[0] > 180 && p[2] < 80)
+        .count();
+    assert!(
+        translucent_cnt > 40,
+        "soft pale ink wash must retain continuous alpha feathering (got {translucent_cnt})"
+    );
+    assert!(
+        vermilion_cnt > 40,
+        "vermilion mineral pigment must preserve R>>B saturation with high alpha (got {vermilion_cnt})"
+    );
+
+    // 2. Verify Rig2D::swimming_tail_rig bends tail organically across frames
+    let rig = Rig2D::swimming_tail_rig(&saved, 10.0, 20.0, ow as f32, oh as f32, 48, true, 24.0, 2.5, 0.0);
+    let bind = rig.evaluate_bind_pose();
+    assert!(bind.contains_key("swim_head"));
+    assert!(bind.contains_key("swim_mid"));
+    assert!(bind.contains_key("swim_tail"));
+    let f0 = rig.evaluate(0.0);
+    let f6 = rig.evaluate(6.0);
+    assert!(
+        (f0["swim_tail"].world_angle_deg - f6["swim_tail"].world_angle_deg).abs() > 5.0,
+        "swimming_tail_rig must visibly undulate tail angle across frames"
+    );
+
+    // 3. Verify GuqinPluck & WaterRipple foley synthesis
+    let wav_path = tmp.join("guqin_water.wav");
+    let cues = vec![
+        FoleyCue::new(FoleyKind::GuqinPluck, 0.0).pitch(1.0).gain(0.6),
+        FoleyCue::new(FoleyKind::WaterRipple, 0.3).pitch(1.1).gain(0.5),
+    ];
+    let clip = render_foley_wav(&cues, 1.2, &wav_path).expect("render guqin & water wav");
+    assert_eq!(clip.path, wav_path.to_string_lossy());
+    let bytes = std::fs::read(&wav_path).expect("read wav");
+    assert!(bytes.len() > 44 + 44100 * 4);
+}

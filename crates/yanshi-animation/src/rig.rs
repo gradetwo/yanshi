@@ -831,6 +831,133 @@ impl Rig2D {
         rig
     }
 
+    /// 水墨游动生物 3 节水平脊椎 S 形摆尾网格绑定（适合小蝌蚪、水墨河虾、纱尾金鱼）：
+    /// 头部在前、中段与尾梢按相位滞后正弦波驱动 DQS 体积保持 `TexturedMesh`，
+    /// 实现真实自然的 S 形游动摆尾与柔和浮力起伏。
+    #[allow(clippy::too_many_arguments)]
+    pub fn swimming_tail_rig(
+        file_path: impl Into<String>,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        total_frames: u32,
+        head_on_right: bool,
+        wave_deg: f32,
+        cycles: f32,
+        phase_offset: f32,
+    ) -> Self {
+        let cy = y + height * 0.5;
+        let seg = (width * 0.27).max(12.0);
+        let head_x = if head_on_right {
+            x + width * 0.78
+        } else {
+            x + width * 0.22
+        };
+        let base_dir = if head_on_right { 180.0 } else { 0.0 };
+        let f_end = total_frames.saturating_sub(1).max(1) as f32;
+        let samples = 20u32;
+        let tau = std::f32::consts::TAU;
+
+        let mut head_keys = Vec::with_capacity((samples + 1) as usize);
+        let mut head_oy_keys = Vec::with_capacity((samples + 1) as usize);
+        let mut mid_keys = Vec::with_capacity((samples + 1) as usize);
+        let mut tail_keys = Vec::with_capacity((samples + 1) as usize);
+
+        for i in 0..=samples {
+            let u = i as f32 / samples as f32;
+            let frame = u * f_end;
+            let theta = u * cycles * tau + phase_offset;
+            head_keys.push(crate::keyframe::Keyframe::new(
+                frame,
+                base_dir + wave_deg * 0.16 * theta.sin(),
+                Easing::Linear,
+            ));
+            head_oy_keys.push(crate::keyframe::Keyframe::new(
+                frame,
+                (height * 0.032) * (theta + 0.6).sin(),
+                Easing::Linear,
+            ));
+            mid_keys.push(crate::keyframe::Keyframe::new(
+                frame,
+                wave_deg * 0.55 * (theta - 1.15).sin(),
+                Easing::Linear,
+            ));
+            tail_keys.push(crate::keyframe::Keyframe::new(
+                frame,
+                wave_deg * 1.05 * (theta - 2.30).sin(),
+                Easing::Linear,
+            ));
+        }
+
+        let head = BoneDef::new(
+            "swim_head",
+            None,
+            head_x,
+            cy,
+            seg,
+            AnimTrack {
+                default_value: base_dir,
+                keyframes: head_keys,
+            },
+        )
+        .with_offset_y(AnimTrack {
+            default_value: 0.0,
+            keyframes: head_oy_keys,
+        });
+
+        let mid = BoneDef::new(
+            "swim_mid",
+            Some("swim_head"),
+            seg,
+            0.0,
+            seg,
+            AnimTrack {
+                default_value: 0.0,
+                keyframes: mid_keys,
+            },
+        );
+
+        let tail = BoneDef::new(
+            "swim_tail",
+            Some("swim_mid"),
+            seg,
+            0.0,
+            seg,
+            AnimTrack {
+                default_value: 0.0,
+                keyframes: tail_keys,
+            },
+        );
+
+        Rig2D::new()
+            .with_bone(head)
+            .with_bone(mid)
+            .with_bone(tail)
+            .with_attachment(
+                "swim_head",
+                0,
+                BoneAttachmentShape::TexturedMesh {
+                    file_path: Some(file_path.into()),
+                    rgba_b64: None,
+                    width: 0,
+                    height: 0,
+                    bone_ids: vec!["swim_head".into(), "swim_mid".into(), "swim_tail".into()],
+                    x,
+                    y,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    grid_cols: 20,
+                    grid_rows: 12,
+                    weight_falloff: 2.3,
+                    max_influences: 3,
+                    custom_mesh: None,
+                    preserve_volume: true,
+                    frame_texture_paths: Vec::new(),
+                },
+            )
+    }
+
 }
 
 impl Rig2D {

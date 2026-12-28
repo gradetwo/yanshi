@@ -1154,6 +1154,133 @@ pub fn extract_clean_cutout(
     Ok((out_w, out_h, output_png.as_ref().to_string_lossy().into_owned()))
 }
 
+/// 水墨宣纸去底算法（Luminance-to-Alpha Ink Unmixing）：
+/// 专为传统中国水墨写意动画（如 1960 上美影《小蝌蚪找妈妈》/ 齐白石淡墨虾、朱砂金鱼）设计。
+/// 与硬边抠图不同，本算法自动采样四边宣纸底色，按通道吸光度反演连续墨色透明通道（`alpha: 0.0..1.0`）
+/// 并还原真实墨色/矿物质颜料 RGB，彻底保留淡墨洇散与半透明纱尾羽化，合成至暖黄宣纸底图零白边、零矩形晕框。
+#[allow(clippy::too_many_arguments)]
+pub fn extract_ink_wash_layer(
+    input_path: impl AsRef<Path>,
+    output_png: impl AsRef<Path>,
+    noise_floor: f32,
+    pad_px: u32,
+    max_dim: u32,
+    flip_x: bool,
+) -> Result<(u32, u32, String), String> {
+    let img = load_image_rgba(input_path.as_ref().to_string_lossy().as_ref())
+        .map_err(|e| format!("读取水墨原图失败: {e}"))?;
+    let (sw, sh) = (img.width, img.height);
+    if sw < 4 || sh < 4 {
+        return Err("水墨原图尺寸过小".into());
+    }
+
+    // 1. 采样四边像素的 75% 分位数作为宣纸底色 (pr, pg, pb)
+    let mut br = Vec::new();
+    let mut bg = Vec::new();
+    let mut bb = Vec::new();
+    let step_x = (sw / 128).max(1) as usize;
+    let step_y = (sh / 128).max(1) as usize;
+    for x in (0..sw as usize).step_by(step_x) {
+        for y in [0usize, (sh - 1) as usize] {
+            let i = (y * sw as usize + x) * 4;
+            br.push(img.pixels[i]);
+            bg.push(img.pixels[i + 1]);
+            bb.push(img.pixels[i + 2]);
+        }
+    }
+    for y in (0..sh as usize).step_by(step_y) {
+        for x in [0usize, (sw - 1) as usize] {
+            let i = (y * sw as usize + x) * 4;
+            br.push(img.pixels[i]);
+            bg.push(img.pixels[i + 1]);
+            bb.push(img.pixels[i + 2]);
+        }
+    }
+    br.sort_unstable();
+    bg.sort_unstable();
+    bb.sort_unstable();
+    let q = (br.len() * 3 / 4).min(br.len().saturating_sub(1));
+    let pr = (br[q] as f32 / 255.0).clamp(0.65, 1.0);
+    let pg = (bg[q] as f32 / 255.0).clamp(0.65, 1.0);
+    let pb = (bb[q] as f32 / 255.0).clamp(0.65, 1.0);
+
+    // 2. 逐像素按三通道最大吸光度反演连续墨色 Alpha 与去纸底后的真实颜料 RGB
+    let nf = noise_floor.clamp(0.01, 0.35);
+    let inv_span = 1.0 / (1.0 - nf).max(0.05);
+    let mut unmixed = vec![0u8; (sw * sh * 4) as usize];
+    for p in 0..(sw as usize * sh as usize) {
+        let i = p * 4;
+        let r = img.pixels[i] as f32 / 255.0;
+        let g = img.pixels[i + 1] as f32 / 255.0;
+        let b = img.pixels[i + 2] as f32 / 255.0;
+        let ar = ((pr - r) / pr).max(0.0);
+        let ag = ((pg - g) / pg).max(0.0);
+        let ab = ((pb - b) / pb).max(0.0);
+        let raw_density = ar.max(ag).max(ab);
+        let mut alpha = ((raw_density - nf) * inv_span).clamp(0.0, 1.0);
+        if alpha < 0.025 {
+            alpha = 0.0;
+        } else if alpha < 0.12 {
+            // 平滑淡出极浅宣纸噪点，彻底消除淡灰外框
+            let t = (alpha - 0.025) / 0.095;
+            alpha = alpha * t * t * (3.0 - 2.0 * t);
+        }
+        if alpha <= 1e-4 {
+            continue;
+        }
+        let denom = alpha.max(0.06);
+        let fg_r = ((r - (1.0 - alpha) * pr) / denom).clamp(0.0, 1.0);
+        let fg_g = ((g - (1.0 - alpha) * pg) / denom).clamp(0.0, 1.0);
+        let fg_b = ((b - (1.0 - alpha) * pb) / denom).clamp(0.0, 1.0);
+        unmixed[i] = (fg_r * 255.0).round() as u8;
+        unmixed[i + 1] = (fg_g * 255.0).round() as u8;
+        unmixed[i + 2] = (fg_b * 255.0).round() as u8;
+        unmixed[i + 3] = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+
+    if flip_x {
+        flip_rgba_horizontal(&mut unmixed, sw, sh);
+    }
+
+    // 3. 按有效墨迹包络裁剪并等比缩放 + 透明留白
+    let Some((bx0, by0, bx1, by1)) = opaque_bbox_rgba(&unmixed, sw, sh, 10) else {
+        return Err("水墨去底结果为空（未检测到有效墨迹）".into());
+    };
+    let cw = bx1 - bx0 + 1;
+    let ch = by1 - by0 + 1;
+    let cropped = crop_rgba(&unmixed, sw, bx0, by0, cw, ch);
+
+    let max_side = cw.max(ch);
+    let scale = if max_dim > 0 && max_side > max_dim {
+        max_dim as f32 / max_side as f32
+    } else {
+        1.0
+    };
+    let rw = ((cw as f32) * scale).round().max(1.0) as u32;
+    let rh = ((ch as f32) * scale).round().max(1.0) as u32;
+    let resized = if rw != cw || rh != ch {
+        resize_rgba_bilinear(&cropped, cw, ch, rw, rh)
+    } else {
+        cropped
+    };
+
+    let out_w = rw + pad_px * 2;
+    let out_h = rh + pad_px * 2;
+    let mut final_buf = vec![0u8; (out_w * out_h * 4) as usize];
+    blit_rgba(&mut final_buf, out_w, out_h, &resized, rw, rh, pad_px, pad_px);
+
+    if let Some(parent) = output_png.as_ref().parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let png_bytes = yanshi_render::png::encode_png(out_w, out_h, &final_buf)
+        .ok_or_else(|| "水墨透明图层 PNG 编码失败".to_string())?;
+    std::fs::write(output_png.as_ref(), png_bytes)
+        .map_err(|e| format!("写出水墨透明图层 PNG 失败: {e}"))?;
+    Ok((out_w, out_h, output_png.as_ref().to_string_lossy().into_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

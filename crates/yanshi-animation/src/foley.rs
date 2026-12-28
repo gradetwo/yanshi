@@ -45,6 +45,10 @@ pub enum FoleyKind {
     FootstepPatter,
     /// 科幻/科普水晶和弦提示音（适合矢量形变切换与数据卡片揭示）。
     SciFiChime,
+    /// 中国传统五声古琴丝弦拨奏（含温润泛音与吟猱颤音，适合水墨写意动画配乐）。
+    GuqinPluck,
+    /// 池塘清澈水滴与涟漪荡漾声（适合《小蝌蚪找妈妈》/《牧笛》水墨荷塘意境）。
+    WaterRipple,
 }
 
 /// 单个时间轴音效事件。
@@ -440,6 +444,54 @@ pub fn render_foley_wav(
                         + (tau * f * 2.0 * t).sin() * 0.20 * (-t * 5.5).exp())
                         * env
                         * 0.58;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::GuqinPluck => {
+                let len_sec = if cue.duration_sec > 0.15 { cue.duration_sec } else { 2.4 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let f0 = 220.0 * pitch;
+                let mut phase = 0.0f32;
+                let mut lp = 0.0f32;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let atk = (t / 0.014).min(1.0);
+                    let decay = (-t * 1.45).exp();
+                    // 传统古琴吟猱微滑音与轻柔揉弦
+                    let slide = 1.0 - 0.022 * (-t * 18.0).exp();
+                    let yin = 1.0 + 0.0045 * (tau * 4.2 * t).sin() * (t / 0.25).min(1.0);
+                    let freq = f0 * slide * yin;
+                    phase += tau * freq / sr as f32;
+                    // 丝弦拨动瞬态摩擦音
+                    lp += 0.16 * (rng.next_f32() - lp);
+                    let pluck_noise = lp * (-t * 52.0).exp() * 0.22;
+                    let body = phase.sin() * 0.56
+                        + (phase * 2.0).sin() * 0.26 * (-t * 2.3).exp()
+                        + (phase * 3.0).sin() * 0.12 * (-t * 3.8).exp()
+                        + (phase * 4.0).sin() * 0.06 * (-t * 5.4).exp();
+                    let s = (body + pluck_noise) * atk * decay * 0.64;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::WaterRipple => {
+                let len_sec = if cue.duration_sec > 0.08 { cue.duration_sec } else { 0.42 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let mut phase = 0.0f32;
+                let mut lp = 0.0f32;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let u = t / len_sec;
+                    // 水珠入池上扬气泡共振（520Hz -> 1240Hz）
+                    let chirp_f = (520.0 + 720.0 * (1.0 - (-t * 22.0).exp())) * pitch;
+                    phase += tau * chirp_f / sr as f32;
+                    let drop_env = (t / 0.004).min(1.0) * (-t * 19.0).exp();
+                    let bubble = phase.sin() * drop_env * 0.62;
+                    // 涟漪轻漾水纹微噪
+                    lp += 0.09 * (rng.next_f32() - lp);
+                    let lap = lp * (1.0 - u).powf(1.8) * (u / 0.15).min(1.0) * 0.18;
+                    let s = bubble + lap;
                     left[start_idx + i] += s * gl;
                     right[start_idx + i] += s * gr;
                 }
