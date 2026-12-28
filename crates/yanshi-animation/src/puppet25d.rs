@@ -309,6 +309,66 @@ impl Puppet25D {
         self.parts.push(part);
     }
 
+    /// 直接把偃师文档图层导出的 RGBA 像素注册为带防裂出血（`bleed_px`）与网格变形能力的 2.5D 部件。
+    pub fn add_layer_part_rgba(
+        &mut self,
+        id: impl Into<String>,
+        parent_id: Option<String>,
+        z_sort: f32,
+        mut rgba: Vec<u8>,
+        w: u32,
+        h: u32,
+        cols: u32,
+        rows: u32,
+        bleed_px: u32,
+    ) {
+        if bleed_px > 0 {
+            crate::asset_prep::bleed_seam_padding(&mut rgba, w, h, bleed_px);
+        }
+        let png_bytes = yanshi_render::png::encode_png(w, h, &rgba).unwrap_or_default();
+        let png_b64 = crate::timeline::encode_base64(&png_bytes);
+        let id_str = id.into();
+        self.parts.push(PuppetPart {
+            id: id_str.clone(),
+            name: id_str,
+            parent_id,
+            z_sort,
+            texture: PartTexture {
+                width: w,
+                height: h,
+                rgba_b64: png_b64,
+                file_path: None,
+            },
+            mesh: PartMesh::grid(w as f32, h as f32, cols.max(2), rows.max(2)),
+            base_offset: [0.0, 0.0],
+            base_rotation_deg: 0.0,
+            base_scale: [1.0, 1.0],
+            opacity: 1.0,
+            blend_mode: crate::timeline::BlendMode::SrcOver,
+            clip_by_part_id: None,
+            visible: true,
+        });
+    }
+
+    /// 一键转换为时间轴 `Track`（可直接 `project.upsert_track(puppet.to_track(...))`）。
+    #[must_use]
+    pub fn to_track(
+        self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        z_index: i32,
+    ) -> crate::timeline::Track {
+        crate::timeline::Track {
+            id: id.into(),
+            name: name.into(),
+            z_index,
+            content: crate::timeline::TrackKind::Puppet25D {
+                puppet: Box::new(self),
+            },
+            ..Default::default()
+        }
+    }
+
     pub fn add_param(&mut self, param: PuppetParam) {
         self.parameters.push(param);
     }

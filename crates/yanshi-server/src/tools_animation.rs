@@ -1733,14 +1733,22 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
         }
         let total_l = layers_meta.len().max(1);
         let region = Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64);
+        let auto_bleed_px = args
+            .get("auto_bleed_px")
+            .and_then(Value::as_u64)
+            .unwrap_or(2)
+            .min(16) as u32;
         for (idx, (lid, lname, lz, lopacity)) in layers_meta.into_iter().enumerate() {
-            if let Ok((rw, rh, rgba)) = ctx
+            if let Ok((rw, rh, mut rgba)) = ctx
                 .workspace
                 .document_mut(target_doc_id)
                 .and_then(|d| d.render_region_layer_rgba(region, lid.as_str()))
             {
                 if skip_empty && rgba.chunks_exact(4).all(|px| px[3] == 0) {
                     continue;
+                }
+                if auto_bleed_px > 0 {
+                    yanshi_animation::bleed_seam_padding(&mut rgba, rw, rh, auto_bleed_px);
                 }
                 let t = if total_l <= 1 {
                     0.5
@@ -1781,8 +1789,8 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                         width: rw,
                         height: rh,
                         rgba_b64: encode_bitmap_png_b64(rw, rh, &rgba),
-                    file_path: None,
-                    source_layer_id: None,
+                        file_path: None,
+                        source_layer_id: Some(lid.clone()),
                     },
                 });
             }
@@ -2120,14 +2128,22 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         let (cw, ch) = store_get_project(&doc_key)
             .map(|p| (p.width, p.height))
             .unwrap_or((640, 360));
-        let (rw, rh, rgba) =
+        let auto_bleed_px = args
+            .get("auto_bleed_px")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(16) as u32;
+        let (rw, rh, mut rgba) =
             load_image_track_rgba(ctx, img_path, cw, ch, crop_rect, dst_rect, remove_bg)?;
+        if auto_bleed_px > 0 {
+            yanshi_animation::bleed_seam_padding(&mut rgba, rw, rh, auto_bleed_px);
+        }
         TrackKind::BitmapRgba {
             width: rw,
             height: rh,
             rgba_b64: encode_bitmap_png_b64(rw, rh, &rgba),
-                    file_path: None,
-                    source_layer_id: None,
+            file_path: Some(img_path.to_owned()),
+            source_layer_id: None,
         }
     } else if from_layer_id.is_some() || from_canvas {
         let target_doc_id = if ctx.doc_id.is_empty() {
@@ -2140,7 +2156,12 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             (doc.state().width, doc.state().height)
         };
         let region = Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64);
-        let (rw, rh, rgba) = if let Some(lid) = from_layer_id {
+        let auto_bleed_px = args
+            .get("auto_bleed_px")
+            .and_then(Value::as_u64)
+            .unwrap_or(2)
+            .min(16) as u32;
+        let (rw, rh, mut rgba) = if let Some(lid) = from_layer_id {
             ctx.workspace
                 .document_mut(target_doc_id)?
                 .render_region_layer_rgba(region, lid)?
@@ -2148,12 +2169,15 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             ctx.workspace
                 .render_region_raw_active(target_doc_id, region, None)?
         };
+        if auto_bleed_px > 0 {
+            yanshi_animation::bleed_seam_padding(&mut rgba, rw, rh, auto_bleed_px);
+        }
         TrackKind::BitmapRgba {
             width: rw,
             height: rh,
             rgba_b64: encode_bitmap_png_b64(rw, rh, &rgba),
-                    file_path: None,
-                    source_layer_id: None,
+            file_path: None,
+            source_layer_id: from_layer_id.map(str::to_owned),
         }
     } else {
         let kind = args.get("kind").and_then(Value::as_str).unwrap_or("group");
