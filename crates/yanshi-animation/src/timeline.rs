@@ -2371,51 +2371,85 @@ pub fn morph_seed(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<[f32; 2]> {
 #[must_use]
 pub fn morph_lotus_petal(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<[f32; 2]> {
     let n = 48usize;
-    (0..n)
-        .map(|i| {
-            let a = (i as f32 / n as f32) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-            let y_norm = a.sin();
-            let bulb = (1.0 - y_norm * y_norm * 0.62).max(0.18).powf(0.65);
-            [cx + rx * bulb * a.cos(), cy + ry * y_norm]
-        })
-        .collect()
+    let mut pts = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = (i as f32 / n as f32) * std::f32::consts::TAU;
+        // 优雅尖顶丰润荷瓣（顶部修长收尖、中下部柔和饱满，无菱形折角）
+        let s = a.sin();
+        let c = a.cos();
+        let y_norm = -c; // -1 at tip (top), +1 at base (bottom)
+        let taper = if y_norm < 0.0 {
+            // 顶部优雅收尖（平滑三次曲线）
+            (1.0 + y_norm).clamp(0.0, 1.0).powf(0.72)
+        } else {
+            // 底部圆润收敛
+            (1.0 - y_norm * 0.45).clamp(0.3, 1.0)
+        };
+        let x = cx + s * rx * taper;
+        let y = cy + y_norm * ry;
+        pts.push([x, y]);
+    }
+    pts
 }
 
 /// 内置展翅飞鹤/飞鸟剪影轮廓（48 点闭合，避免“双翼色块”单调感）。
 #[must_use]
-pub fn morph_flying_bird(cx: f32, cy: f32, wing_span: f32, wing_lift: f32) -> Vec<[f32; 2]> {
-    // 关键控制轮廓点（顺时针，48 点线性均匀重采样）
+pub fn morph_flying_bird(cx: f32, cy: f32, wingspan: f32, wing_flap: f32) -> Vec<[f32; 2]> {
+    // 48 点舒展国风仙鹤剪影（修长鹤颈与喙、拱形大展翼、柔美尾羽，告别生硬三角块）
+    let hw = wingspan * 0.5;
+    let flap = wing_flap.clamp(-1.0, 1.0);
+    let lift = flap * hw * 0.42;
     let ctrl: &[[f32; 2]] = &[
-        [cx, cy - wing_span * 0.10],                                  // 头顶
-        [cx + wing_span * 0.16, cy - wing_span * 0.06],               // 喙尖
-        [cx + wing_span * 0.08, cy + wing_span * 0.02],               // 颈下
-        [cx + wing_span * 0.26, cy - wing_lift * 0.55],               // 右翼中段上缘
-        [cx + wing_span * 0.54, cy - wing_lift],                      // 右翼尖
-        [cx + wing_span * 0.36, cy - wing_lift * 0.18],               // 右翼后缘
-        [cx + wing_span * 0.14, cy + wing_span * 0.09],               // 右腋
-        [cx + wing_span * 0.08, cy + wing_span * 0.22],               // 尾羽右
-        [cx, cy + wing_span * 0.17],                                  // 尾心
-        [cx - wing_span * 0.08, cy + wing_span * 0.22],               // 尾羽左
-        [cx - wing_span * 0.14, cy + wing_span * 0.09],               // 左腋
-        [cx - wing_span * 0.36, cy - wing_lift * 0.18],               // 左翼后缘
-        [cx - wing_span * 0.54, cy - wing_lift],                      // 左翼尖
-        [cx - wing_span * 0.26, cy - wing_lift * 0.55],               // 左翼中段上缘
-        [cx - wing_span * 0.08, cy + wing_span * 0.02],               // 颈左
+        // 鹤喙尖 -> 鹤头 -> 修长颈部上缘
+        [cx + hw * 0.56, cy - hw * 0.06],
+        [cx + hw * 0.44, cy - hw * 0.11],
+        [cx + hw * 0.28, cy - hw * 0.07],
+        [cx + hw * 0.14, cy - hw * 0.06],
+        // 前翼（左/上展翼）优雅弧形前缘 -> 翼尖
+        [cx + hw * 0.04, cy - hw * 0.24 - lift * 0.55],
+        [cx - hw * 0.22, cy - hw * 0.42 - lift * 0.92],
+        [cx - hw * 0.62, cy - hw * 0.34 - lift],
+        [cx - hw * 0.96, cy - hw * 0.14 - lift * 0.85],
+        // 翼尖飞羽收弧 -> 后缘回收到鹤背
+        [cx - hw * 0.72, cy - hw * 0.04 - lift * 0.48],
+        [cx - hw * 0.42, cy - hw * 0.02 - lift * 0.22],
+        // 柔美尾羽
+        [cx - hw * 0.64, cy + hw * 0.12],
+        [cx - hw * 0.46, cy + hw * 0.16],
+        [cx - hw * 0.22, cy + hw * 0.10],
+        // 后翼（下掠翼）舒展弧度
+        [cx - hw * 0.36, cy + hw * 0.32 + lift * 0.55],
+        [cx - hw * 0.14, cy + hw * 0.44 + lift * 0.72],
+        [cx + hw * 0.08, cy + hw * 0.26 + lift * 0.38],
+        // 鹤腹 -> 颈部下缘回到鹤喙
+        [cx + hw * 0.18, cy + hw * 0.07],
+        [cx + hw * 0.36, cy + hw * 0.01],
     ];
-    let n = 48usize;
+    // 沿闭合控制多边形均匀重采样至 48 点，确保与其它 48 点轮廓无缝形变
     let m = ctrl.len();
-    (0..n)
-        .map(|i| {
-            let u = (i as f32 / n as f32) * m as f32;
-            let idx = (u.floor() as usize) % m;
-            let next = (idx + 1) % m;
-            let frac = u - u.floor();
-            [
-                ctrl[idx][0] + (ctrl[next][0] - ctrl[idx][0]) * frac,
-                ctrl[idx][1] + (ctrl[next][1] - ctrl[idx][1]) * frac,
-            ]
-        })
-        .collect()
+    let mut seg_lens = Vec::with_capacity(m);
+    let mut total = 0.0f32;
+    for i in 0..m {
+        let a = ctrl[i];
+        let b = ctrl[(i + 1) % m];
+        let d = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-4);
+        seg_lens.push(d);
+        total += d;
+    }
+    let mut out = Vec::with_capacity(48);
+    for k in 0..48 {
+        let mut target = (k as f32 / 48.0) * total;
+        let mut idx = 0usize;
+        while idx + 1 < m && target > seg_lens[idx] {
+            target -= seg_lens[idx];
+            idx += 1;
+        }
+        let t = (target / seg_lens[idx]).clamp(0.0, 1.0);
+        let a = ctrl[idx];
+        let b = ctrl[(idx + 1) % m];
+        out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+    out
 }
 
 /// 内置圆满明月轮廓（48 点顺时针闭合）。
