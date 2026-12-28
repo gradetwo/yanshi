@@ -1784,6 +1784,103 @@ fn object_hits_pixel(obj: &yanshi_core::Object, px: f64, py: f64, radius: f64) -
         .or_else(|| d.get("geometry"))
         .or(Some(d));
     if let Some(ro) = rect_opt.and_then(Value::as_object) {
+        // 2a. 标准 draw_shape geometry.bbox: [x, y, w, h] 或 {x, y, w, h}
+        if let Some(bv) = ro.get("bbox") {
+            let parsed_bbox = if let Some(arr) = bv.as_array() {
+                if arr.len() >= 4 {
+                    match (arr[0].as_f64(), arr[1].as_f64(), arr[2].as_f64(), arr[3].as_f64()) {
+                        (Some(x0), Some(y0), Some(w), Some(h)) => Some((x0, y0, w, h)),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            } else if let Some(bo) = bv.as_object() {
+                match (
+                    bo.get("x").and_then(Value::as_f64),
+                    bo.get("y").and_then(Value::as_f64),
+                    bo.get("w").or_else(|| bo.get("width")).and_then(Value::as_f64),
+                    bo.get("h").or_else(|| bo.get("height")).and_then(Value::as_f64),
+                ) {
+                    (Some(x0), Some(y0), Some(w), Some(h)) => Some((x0, y0, w, h)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some((x0, y0, w, h)) = parsed_bbox {
+                if w > 0.0
+                    && h > 0.0
+                    && px >= x0 - radius
+                    && px <= x0 + w + radius
+                    && py >= y0 - radius
+                    && py <= y0 + h + radius
+                {
+                    return Some((0.0, [x0, y0, w, h]));
+                }
+            }
+        }
+        // 2a-bis. 归一化后的 path geometry.subpaths: [{start:[x,y], segments:[{to:[x,y], c1?, c2?}]}]
+        if let Some(subs) = ro.get("subpaths").and_then(Value::as_array) {
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            let mut push_pt = |v: Option<&Value>| {
+                if let Some(a) = v.and_then(Value::as_array) {
+                    if a.len() >= 2 {
+                        if let (Some(x), Some(y)) = (a[0].as_f64(), a[1].as_f64()) {
+                            min_x = min_x.min(x);
+                            max_x = max_x.max(x);
+                            min_y = min_y.min(y);
+                            max_y = max_y.max(y);
+                        }
+                    }
+                }
+            };
+            for sp in subs {
+                push_pt(sp.get("start"));
+                if let Some(segs) = sp.get("segments").and_then(Value::as_array) {
+                    for seg in segs {
+                        push_pt(seg.get("to"));
+                        push_pt(seg.get("c1"));
+                        push_pt(seg.get("c2"));
+                    }
+                }
+            }
+            if min_x.is_finite()
+                && px >= min_x - radius
+                && px <= max_x + radius
+                && py >= min_y - radius
+                && py <= max_y + radius
+            {
+                return Some((0.0, [min_x, min_y, (max_x - min_x).max(1.0), (max_y - min_y).max(1.0)]));
+            }
+        }
+        // 2b. SVG path 字符串 geometry.d: "M x y C ... Z"
+        if let Some(d_str) = ro.get("d").and_then(Value::as_str) {
+            let nums: Vec<f64> = d_str
+                .split(|c: char| !c.is_ascii_digit() && c != '.' && c != '-' && c != '+')
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| s.parse::<f64>().ok())
+                .collect();
+            if nums.len() >= 2 {
+                let mut min_x = f64::INFINITY;
+                let mut min_y = f64::INFINITY;
+                let mut max_x = f64::NEG_INFINITY;
+                let mut max_y = f64::NEG_INFINITY;
+                for pair in nums.chunks_exact(2) {
+                    min_x = min_x.min(pair[0]);
+                    max_x = max_x.max(pair[0]);
+                    min_y = min_y.min(pair[1]);
+                    max_y = max_y.max(pair[1]);
+                }
+                if px >= min_x - radius && px <= max_x + radius && py >= min_y - radius && py <= max_y + radius {
+                    return Some((0.0, [min_x, min_y, (max_x - min_x).max(1.0), (max_y - min_y).max(1.0)]));
+                }
+            }
+        }
+        // 2c. 常规 x/y/w/h 或 cx/cy/rx/ry 或印章 size
         if let (Some(x), Some(y)) = (
             ro.get("x").or_else(|| ro.get("cx")).and_then(Value::as_f64),
             ro.get("y").or_else(|| ro.get("cy")).and_then(Value::as_f64),
@@ -1791,13 +1888,14 @@ fn object_hits_pixel(obj: &yanshi_core::Object, px: f64, py: f64, radius: f64) -
             let w = ro
                 .get("w")
                 .or_else(|| ro.get("width"))
-                .or_else(|| ro.get("rx").map(|_| &Value::Null))
+                .or_else(|| ro.get("size"))
                 .and_then(Value::as_f64)
                 .or_else(|| ro.get("rx").and_then(Value::as_f64).map(|r| r * 2.0))
                 .unwrap_or(0.0);
             let h = ro
                 .get("h")
                 .or_else(|| ro.get("height"))
+                .or_else(|| ro.get("size"))
                 .and_then(Value::as_f64)
                 .or_else(|| ro.get("ry").and_then(Value::as_f64).map(|r| r * 2.0))
                 .unwrap_or(0.0);

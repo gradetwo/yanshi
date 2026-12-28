@@ -86,7 +86,7 @@ pub struct PuppetPart {
     pub id: String,
     #[serde(default)]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, alias = "parent")]
     pub parent_id: Option<String>,
     /// 渲染深度（值越大越靠前，受参数 `ZSort` 叠加影响）。
     #[serde(default)]

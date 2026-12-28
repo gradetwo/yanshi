@@ -440,7 +440,7 @@ fn main() {
     );
     println!(
         "[INSPECT_PIXEL_OPS] hits at (626,328) = {}, top_layer = {:?}",
-        ops["hit_count"], ops["hits"][0]["layer_id"]
+        ops["total_hits"], ops["matches"][0]["layer_id"]
     );
 
     // ========================================================================
@@ -710,11 +710,25 @@ fn main() {
         }),
     );
 
+    // 3.8 验证通过 set_animation_keyframe 直接微调 Rig2D 猫尾骨骼关键帧
+    must_call(
+        &reg,
+        &mut ctx,
+        "set_animation_keyframe",
+        json!({
+            "target": "cat_tail_rig",
+            "frame": 48,
+            "easing": "ease_in_out_cubic",
+            "bone_angles": { "tail_mid": -40.0, "tail_tip": -30.0 }
+        }),
+    );
+
     // ========================================================================
-    // 4. 实时文档图层回流同步验证：建完轨道后再给彩蝶翅膀点上暖金斑纹！
+    // 4. 实时文档图层回流同步验证：建完轨道后再给彩蝶翅膀点暖金斑纹 + 给橘猫头加暖阳高光！
     // ========================================================================
     draw_ellipse(&reg, &mut ctx, "prop_butterfly", 68.0, 80.0, 8.0, 6.0, "#FFF2B2", None);
     draw_ellipse(&reg, &mut ctx, "prop_butterfly", 132.0, 80.0, 8.0, 6.0, "#FFF2B2", None);
+    draw_ellipse(&reg, &mut ctx, "cat_head", 638.0, 290.0, 14.0, 7.0, "#F9C47E", None);
 
     let state = must_call(
         &reg,
@@ -742,13 +756,23 @@ fn main() {
         json!({
             "output_path": mp4_path.to_string_lossy(),
             "qa_sheet_path": qa_path.to_string_lossy(),
-            "sync_doc_layers": true
+            "sync_doc_layers": true,
+            "auto_foley": true,
+            "foley_ambience": "bamboo_wind",
+            "foley_cues": [
+                { "kind": "guqin_pluck", "time_sec": 0.25, "gain": 0.72, "pitch": 1.05, "pan": -0.25 },
+                { "kind": "jade_chime", "time_sec": 1.65, "gain": 0.55, "pitch": 1.12, "pan": 0.20 },
+                { "kind": "guqin_pluck", "time_sec": 3.10, "gain": 0.68, "pitch": 0.94, "pan": 0.15 },
+                { "kind": "water_ripple", "time_sec": 4.20, "gain": 0.48, "pitch": 1.0, "pan": -0.10 }
+            ]
         }),
     );
     println!(
-        "[MCP EXPORT] done in {:.2}s -> mp4={} qa_sheet={}",
+        "[MCP EXPORT] done in {:.2}s -> mp4={} qa_sheet={} foley_cues={} synced_layers={}",
         t0.elapsed().as_secs_f32(),
         exp["output_path"],
-        exp["qa_sheet_path"]
+        exp["qa_sheet_path"],
+        exp["foley_cues_count"],
+        exp["synced_doc_layers"]
     );
 }
