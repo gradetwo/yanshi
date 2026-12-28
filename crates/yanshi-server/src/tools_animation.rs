@@ -15,7 +15,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
 use yanshi_animation::{
-    export_shot_sequence, render_foley_wav, FoleyCue, FoleyKind, GaugeKind, MeshWarp, PartMesh, PerspectiveQuad, ShotClip, ShotSequence, SlotAsset,
+    audit_project_visual_collisions, build_pv_camera, export_qa_sequence_sheet, export_shot_sequence, render_foley_wav, FoleyCue, FoleyKind, GaugeKind, MeshWarp, PartMesh, PerspectiveQuad, PvCameraPreset, ShotClip, ShotSequence, SlotAsset,
     SlotCue,
     audit_project_diagnostics, encode_base64, export_animation, export_animation_with_audio, AudioClip, GoboPattern, presets, shot_recipes, AnimTrack,
     AnimationEngine, AnimationProject,
@@ -1711,6 +1711,128 @@ fn parse_foley_cues_arg(args: &Map<String, Value>) -> Result<Vec<FoleyCue>> {
     Ok(out)
 }
 
+/// 从 MCP 参数解析电影级摄影机预设（支持字符串简写或对象配置）。
+fn parse_camera_preset_arg(val: &Value) -> Result<PvCameraPreset> {
+    let (kind_raw, obj_opt) = if let Some(s) = val.as_str() {
+        (s.to_owned(), None)
+    } else if let Some(o) = val.as_object() {
+        let k = o
+            .get("kind")
+            .or_else(|| o.get("preset"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| err_detail!(InvalidArgument, "camera_preset 对象缺少 kind 字段"))?;
+        (k.to_owned(), Some(o))
+    } else {
+        return Err(err_detail!(
+            InvalidArgument,
+            "camera_preset 必须为预设名字符串或 JSON 对象"
+        ));
+    };
+    let f = |key: &str, default: f32| -> f32 {
+        obj_opt
+            .and_then(|o| o.get(key))
+            .and_then(Value::as_f64)
+            .map(|v| v as f32)
+            .unwrap_or(default)
+    };
+    let norm = kind_raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    match norm.as_str() {
+        "slow_push_in" | "push_in" => Ok(PvCameraPreset::SlowPushIn {
+            start_zoom: f("start_zoom", 1.0),
+            end_zoom: f("end_zoom", 1.18),
+        }),
+        "dutch_tilt_drift" | "dutch_tilt" => Ok(PvCameraPreset::DutchTiltDrift {
+            start_deg: f("start_deg", -4.0),
+            end_deg: f("end_deg", 4.0),
+            pan_x: f("pan_x", 32.0),
+            zoom: f("zoom", 1.08),
+        }),
+        "whip_zoom_beat" | "whip_zoom" => Ok(PvCameraPreset::WhipZoomBeat {
+            start_zoom: f("start_zoom", 1.0),
+            peak_zoom: f("peak_zoom", 1.28),
+            settle_zoom: f("settle_zoom", 1.12),
+        }),
+        "rack_focus_pull" | "rack_focus" => Ok(PvCameraPreset::RackFocusPull {
+            start_focus: f("start_focus", -1.0),
+            end_focus: f("end_focus", 0.0),
+            dof_strength: f("dof_strength", 0.65),
+            start_zoom: f("start_zoom", 1.0),
+            end_zoom: f("end_zoom", 1.12),
+        }),
+        "handheld_breath" | "handheld" => Ok(PvCameraPreset::HandheldBreath {
+            zoom: f("zoom", 1.06),
+            amp_px: f("amp_px", 4.0),
+            rot_amp_deg: f("rot_amp_deg", 0.6),
+        }),
+        other => Err(err_detail!(
+            InvalidArgument,
+            format!("未知 camera_preset `{other}`（支持 slow_push_in / dutch_tilt_drift / whip_zoom_beat / rack_focus_pull / handheld_breath）")
+        )),
+    }
+}
+
+/// 从 MCP 参数解析外部 BGM / 配音音轨（支持 `audio_path` 简写与 `audio_tracks` 数组）。
+fn parse_audio_tracks_arg(ctx: &ToolContext<'_>, args: &Map<String, Value>) -> Result<Vec<AudioClip>> {
+    let mut clips = Vec::new();
+    if let Some(raw_p) = args
+        .get("audio_path")
+        .or_else(|| args.get("bgm_path"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        let guarded = guarded_output_path(ctx, raw_p)?;
+        clips.push(AudioClip {
+            path: guarded.to_string_lossy().into_owned(),
+            volume: args
+                .get("audio_volume")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.85) as f32,
+            loop_audio: args
+                .get("audio_loop")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            fade_in_sec: args
+                .get("audio_fade_in_sec")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.3) as f32,
+            fade_out_sec: args
+                .get("audio_fade_out_sec")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.5) as f32,
+            ..Default::default()
+        });
+    }
+    if let Some(arr) = args.get("audio_tracks").and_then(Value::as_array) {
+        for (idx, item) in arr.iter().enumerate() {
+            let Some(obj) = item.as_object() else {
+                return Err(err_detail!(
+                    InvalidArgument,
+                    format!("audio_tracks[{idx}] 必须为 JSON 对象")
+                ));
+            };
+            let raw_p = obj
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    err_detail!(InvalidArgument, format!("audio_tracks[{idx}] 缺少 path"))
+                })?;
+            let guarded = guarded_output_path(ctx, raw_p)?;
+            clips.push(AudioClip {
+                path: guarded.to_string_lossy().into_owned(),
+                start_sec: obj.get("start_sec").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                trim_in_sec: obj.get("trim_in_sec").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                duration_sec: obj.get("duration_sec").and_then(Value::as_f64).map(|v| v as f32),
+                volume: obj.get("volume").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                fade_in_sec: obj.get("fade_in_sec").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                fade_out_sec: obj.get("fade_out_sec").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                loop_audio: obj.get("loop_audio").and_then(Value::as_bool).unwrap_or(false),
+            });
+        }
+    }
+    Ok(clips)
+}
+
 /// 将动画工程中关联到当前偃师文档的 `BitmapRgba` 与 `Puppet25D` 部件全部实时同步（重绘像素 + 防裂出血 + 同步可见性/混合模式）。
 fn sync_animation_tracks_from_doc(
     ctx: &mut ToolContext<'_>,
@@ -1718,7 +1840,7 @@ fn sync_animation_tracks_from_doc(
     target_doc_id: &str,
     auto_bleed_px: u32,
 ) -> Result<usize> {
-    let (linked_bitmaps, linked_puppets): (Vec<(String, String)>, Vec<(String, Vec<(String, Option<String>)>)>) =
+    let (linked_bitmaps, linked_puppets): (Vec<(String, String, u32, u32)>, Vec<(String, Vec<(String, Option<String>)>)>) =
         match store_get_project(doc_key) {
             Some(proj) => {
                 let mut bm = Vec::new();
@@ -1726,9 +1848,11 @@ fn sync_animation_tracks_from_doc(
                 for t in &proj.tracks {
                     match &t.content {
                         TrackKind::BitmapRgba {
+                            width,
+                            height,
                             source_layer_id: Some(lid),
                             ..
-                        } => bm.push((t.id.clone(), lid.clone())),
+                        } => bm.push((t.id.clone(), lid.clone(), *width, *height)),
                         TrackKind::Puppet25D { puppet } => {
                             let parts: Vec<(String, Option<String>)> = puppet
                                 .parts
@@ -1764,12 +1888,22 @@ fn sync_animation_tracks_from_doc(
     };
     let region = Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64);
     let mut refreshed_bm: Vec<(String, u32, u32, String, Option<(bool, BlendMode)>)> = Vec::new();
-    for (track_id, lid) in linked_bitmaps {
-        if let Ok((rw, rh, mut rgba)) = ctx
+    for (track_id, lid, prev_w, prev_h) in linked_bitmaps {
+        if let Ok((mut rw, mut rh, mut rgba)) = ctx
             .workspace
             .document_mut(target_doc_id)
             .and_then(|d| d.render_region_layer_rgba(region, lid.as_str()))
         {
+            // 若原轨道曾做过紧致裁切（如骨骼锁定道具），同步时保持紧致裁切而非膨胀回全画布
+            let was_cropped = prev_w > 0 && prev_h > 0 && (prev_w < doc_w || prev_h < doc_h);
+            if was_cropped {
+                let pad = auto_bleed_px.saturating_add(4);
+                if let Some((_x0, _y0, cw, ch, cropped)) = crop_rgba_tight_bbox(&rgba, rw, rh, pad) {
+                    rw = cw;
+                    rh = ch;
+                    rgba = cropped;
+                }
+            }
             if auto_bleed_px > 0 {
                 yanshi_animation::bleed_seam_padding(&mut rgba, rw, rh, auto_bleed_px);
             }
@@ -2115,6 +2249,11 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                 });
             }
         }
+    }
+
+    if let Some(cp_val) = args.get("camera_preset").filter(|v| !v.is_null()) {
+        let preset = parse_camera_preset_arg(cp_val)?;
+        project.camera = build_pv_camera(project.width, project.height, project.total_frames, preset);
     }
 
     if let Some(cam_kfs) = args.get("camera_keyframes").and_then(Value::as_array) {
@@ -2530,7 +2669,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             height: rh,
             rgba_b64: encode_bitmap_png_b64(rw, rh, &rgba),
             file_path: None,
-            source_layer_id: if auto_crop { None } else { from_layer_id.map(str::to_owned) },
+            source_layer_id: from_layer_id.map(str::to_owned),
         }
     } else {
         let kind = args.get("kind").and_then(Value::as_str).unwrap_or("group");
@@ -4183,13 +4322,18 @@ pub(super) fn read_get_animation_state(ctx: &mut ToolContext<'_>, args: &Value) 
     };
     let mut out = project_summary_json(&doc_key, &proj, include_json);
     let diag = yanshi_animation::audit_project_diagnostics(&proj);
-    out["diagnostics"] = json!({
+    let mut diag_json = json!({
         "performance_grade": diag.performance_grade,
         "cached_tracks": diag.cached_tracks,
         "dynamic_tracks": diag.dynamic_tracks,
         "heavy_tracks": diag.heavy_tracks,
         "layout_warnings": diag.layout_warnings,
     });
+    if args.get("audit_collisions").and_then(Value::as_bool).unwrap_or(false) {
+        let collisions = audit_project_visual_collisions(&proj);
+        diag_json["visual_collisions"] = json!(collisions);
+    }
+    out["diagnostics"] = diag_json;
     if synced_layers > 0 {
         out["synced_doc_layers"] = json!(synced_layers);
     }
@@ -4385,10 +4529,14 @@ pub(super) fn write_export_animation_video(
                                 .unwrap_or_else(|| format!("shot_{shot_idx}"));
                             so.insert("id".to_owned(), Value::String(inferred_id));
                         }
-                        // 支持直接引用 ANIMATION_STORE 中已建好的 doc_id
+                        // 支持直接引用 ANIMATION_STORE 中已建好的 doc_id（若 sync_doc_layers=true 先实时同步该镜头文档）
                         let mut resolved_total_frames: Option<u32> = None;
                         if so.get("project").map_or(true, Value::is_null) {
                             if let Some(sdoc) = so.get("doc_id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                                if args.get("sync_doc_layers").and_then(Value::as_bool).unwrap_or(false) {
+                                    let bleed = args.get("auto_bleed_px").and_then(Value::as_u64).unwrap_or(2).min(16) as u32;
+                                    let _ = sync_animation_tracks_from_doc(ctx, sdoc, sdoc, bleed);
+                                }
                                 let proj = store_get_project(sdoc).ok_or_else(|| {
                                     err_detail!(
                                         ReferenceNotFound,
@@ -4475,6 +4623,8 @@ pub(super) fn write_export_animation_video(
         if auto_foley {
             foley_cues.extend(seq.auto_generate_foley_cues(foley_ambience));
         }
+        let extra_audio = parse_audio_tracks_arg(ctx, args)?;
+        seq.audio_tracks.extend(extra_audio);
         let foley_cues_count = foley_cues.len();
         let mut _foley_wav_guard: Option<std::path::PathBuf> = None;
         if !foley_cues.is_empty() {
@@ -4525,14 +4675,35 @@ pub(super) fn write_export_animation_video(
         if let Some(wp) = _foley_wav_guard {
             let _ = std::fs::remove_file(wp);
         }
-        return Ok(json!({
+        let (qa_sheet_out, qa_labels) = if let Some(raw_qa) = args
+            .get("qa_sheet_path")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            let qa_guarded = guarded_output_path(ctx, raw_qa)?;
+            let tile_w = args.get("qa_tile_w").and_then(Value::as_u64).unwrap_or(420).clamp(160, 1280) as u32;
+            let labels = export_qa_sequence_sheet(&seq, &qa_guarded, tile_w)
+                .map_err(|e| err_detail!(Degraded, format!("导出多镜头 QA 接触表失败: {e}")))?;
+            (Some(qa_guarded.to_string_lossy().into_owned()), Some(labels))
+        } else {
+            (None, None)
+        };
+        let mut seq_resp = json!({
             "ok": true,
             "mode": "shot_sequence",
             "path": guarded.to_string_lossy(),
             "output_path": guarded.to_string_lossy(),
             "foley_cues_count": foley_cues_count,
+            "audio_tracks_count": seq.audio_tracks.len(),
             "report": rep,
-        }));
+        });
+        if let Some(qp) = qa_sheet_out {
+            seq_resp["qa_sheet_path"] = json!(qp);
+        }
+        if let Some(ql) = qa_labels {
+            seq_resp["qa_labels"] = json!(ql);
+        }
+        return Ok(seq_resp);
     }
 
     let mut synced_doc_layers = 0usize;
@@ -4629,7 +4800,7 @@ pub(super) fn write_export_animation_video(
         }
     }
     let foley_cues_count = foley_cues.len();
-    let mut audio_tracks: Vec<AudioClip> = Vec::new();
+    let mut audio_tracks: Vec<AudioClip> = parse_audio_tracks_arg(ctx, args)?;
     let mut temp_foley_wav: Option<std::path::PathBuf> = None;
     if !foley_cues.is_empty() {
         let dur_sec = (proj.total_frames as f32 / proj.fps.max(1) as f32).max(0.5);
@@ -4703,6 +4874,7 @@ pub(super) fn write_export_animation_video(
         "engine_cache_hit": cache_hit,
         "synced_doc_layers": synced_doc_layers,
         "foley_cues_count": foley_cues_count,
+        "audio_tracks_count": audio_tracks.len(),
         "draft": draft,
         "bytes": file_bytes,
     });
@@ -5550,5 +5722,103 @@ mod tests {
         assert_eq!(exp["output_path"], exp["path"]);
         assert!(exp["foley_cues_count"].as_u64().unwrap_or(0) >= 2);
         let _ = std::fs::remove_file(&out_mp4);
+    }
+
+    #[test]
+    fn mcp_autocrop_sync_visual_collisions_camera_preset_and_multishot_qa() {
+        let mut ws = Workspace::in_memory(DocumentSettings::default());
+        ws.create_document(NewDocument::new("shot_a", 320, 240), "agent:t", "s1")
+            .unwrap();
+        ws.create_document(NewDocument::new("shot_b", 320, 240), "agent:t", "s1")
+            .unwrap();
+        let reg = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, "shot_a", "agent:t", "s1");
+
+        // 1. 画一个道具层并用 auto_crop=true 建轨，验证后续改画后 sync_doc_layers 仍保持紧致裁切
+        assert_eq!(
+            reg.call(&mut ctx, "create_layer", &json!({"layer_id": "prop_fan", "name": "折扇", "type": "raster", "z_index": 10}))["ok"],
+            json!(true)
+        );
+        assert_eq!(
+            reg.call(&mut ctx, "draw_shape", &json!({
+                "layer_id": "prop_fan",
+                "data": { "geometry": { "kind": "ellipse", "bbox": [40.0, 40.0, 50.0, 50.0] }, "color": "#E76F51" }
+            }))["ok"],
+            json!(true)
+        );
+        assert_eq!(
+            reg.call(&mut ctx, "create_animation", &json!({
+                "width": 320,
+                "height": 240,
+                "fps": 12,
+                "total_frames": 12,
+                "camera_preset": { "kind": "slow_push_in", "start_zoom": 1.0, "end_zoom": 1.25 }
+            }))["ok"],
+            json!(true)
+        );
+        assert_eq!(
+            reg.call(&mut ctx, "add_animation_track", &json!({
+                "track_id": "fan_cropped",
+                "kind": "bitmap",
+                "from_layer_id": "prop_fan",
+                "auto_crop": true
+            }))["ok"],
+            json!(true)
+        );
+        // 往文档层补一笔后 sync_doc_layers=true，校验仍保持紧致裁切且同步计数 >= 1
+        assert_eq!(
+            reg.call(&mut ctx, "draw_shape", &json!({
+                "layer_id": "prop_fan",
+                "data": { "geometry": { "kind": "ellipse", "bbox": [55.0, 55.0, 20.0, 20.0] }, "color": "#F4A261" }
+            }))["ok"],
+            json!(true)
+        );
+        let st = reg.call(&mut ctx, "get_animation_state", &json!({
+            "include_json": true,
+            "sync_doc_layers": true,
+            "audit_collisions": true
+        }));
+        assert_eq!(st["ok"], json!(true));
+        assert_eq!(st["synced_doc_layers"], json!(1));
+        assert!(st["diagnostics"]["visual_collisions"].is_array());
+        let fan_tr = st["project"]["tracks"].as_array().unwrap().iter().find(|t| t["id"] == "fan_cropped").unwrap();
+        assert!(fan_tr["content"]["width"].as_u64().unwrap() < 120, "同步后应继续保持紧致裁切");
+        assert!(st["project"]["camera"]["zoom"]["keyframes"].as_array().unwrap().len() >= 2, "camera_preset 应生成真实 zoom 关键帧");
+
+        // 2. 初始化第二个镜头 shot_b，验证 shot_sequence 模式支持 sync_doc_layers + qa_sheet_path + auto_foley
+        let mut ctx_b = ToolContext::new(&mut ws, "shot_b", "agent:t", "s1");
+        assert_eq!(
+            reg.call(&mut ctx_b, "create_animation", &json!({
+                "width": 320,
+                "height": 240,
+                "fps": 12,
+                "total_frames": 12,
+                "camera_preset": "handheld_breath"
+            }))["ok"],
+            json!(true)
+        );
+        let seq_mp4 = std::env::temp_dir().join("yanshi_mcp_seq_qa_test.mp4");
+        let seq_qa = std::env::temp_dir().join("yanshi_mcp_seq_qa_test.png");
+        let exp = reg.call(&mut ctx_b, "export_animation_video", &json!({
+            "output_path": seq_mp4.to_string_lossy(),
+            "qa_sheet_path": seq_qa.to_string_lossy(),
+            "sync_doc_layers": true,
+            "auto_foley": true,
+            "foley_ambience": "bamboo_wind",
+            "shot_sequence": {
+                "title": "Dual Shot QA",
+                "shots": [
+                    { "id": "s1", "doc_id": "shot_a", "transition_out": { "kind": "fade_paper", "duration_frames": 4 } },
+                    { "id": "s2", "doc_id": "shot_b" }
+                ]
+            }
+        }));
+        assert_eq!(exp["ok"], json!(true), "shot_sequence export failed: {exp}");
+        assert_eq!(exp["qa_sheet_path"], json!(seq_qa.to_string_lossy()));
+        assert!(seq_qa.exists(), "多镜头 QA 接触表 PNG 应已落盘");
+        assert!(exp["foley_cues_count"].as_u64().unwrap_or(0) >= 1);
+        assert!(exp["audio_tracks_count"].as_u64().unwrap_or(0) >= 1);
+        let _ = std::fs::remove_file(&seq_mp4);
+        let _ = std::fs::remove_file(&seq_qa);
     }
 }

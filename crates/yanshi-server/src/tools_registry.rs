@@ -1717,6 +1717,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("post_process", Any, false, "全局后期调色与电影特效 {vignette_strength, vignette_softness, contrast, saturation, warmth, shake_amplitude, shake_frequency, bloom_strength, bloom_threshold, bloom_radius, grain_strength, chromatic_aberration, filmic_tone_map, halftone_strength, halftone_scale, posterize_levels, exposure_flash, tint_rgba, selective_hue_deg, selective_hue_tolerance, selective_bg_saturation, radial_blur_strength, radial_blur_center, dust_specks_strength, letterbox_ratio, scanline_strength, riso_misalign_px}"),
             param!("post_process_keyframes", Array, false, "按帧动态调色/闪白/震屏关键帧数组 [{frame, post_process: {...}, easing?}, ...]"),
             param!("tracks", Array, false, "一步建场模式：直接传入完整轨道数组（每项支持 add_animation_track 全部字段，含内联 keyframes/strokes/oscillate）"),
+            param!("camera_preset", Any, false, "电影级摄影机预设：slow_push_in / dutch_tilt_drift / whip_zoom_beat / rack_focus_pull / handheld_breath（字符串或含参数对象）"),
             param!("camera_keyframes", Array, false, "一步建场模式：直接传入摄影机关键帧数组 [{frame, x, y, zoom, rotation_deg, focus_depth, dof_strength, easing}, ...]"),
             param!("transitions", Array, false, "多镜头过场转场数组 [{start_frame, end_frame, kind: fade_color|fade_black|fade_white|ink_wash_wipe|iris_circle|wipe_left|wipe_right, color?}, ...]"),
         ]),
@@ -1882,6 +1883,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("save_path", String, false, "可选：将完整 AnimationProject JSON 持久化保存到受沙箱保护的本地路径"),
             param!("sync_doc_layers", Boolean, false, "true ⇒ 将带有 source_layer_id 的位图轨道与当前偃师文档实时重新渲染同步"),
             param!("auto_bleed_px", Integer, false, "配合 sync_doc_layers=true 的自动防裂出血半径（0..16，默认 2）"),
+            param!("audit_collisions", Boolean, false, "true ⇒ 额外执行像素级视觉遮挡/字幕碰撞审计并返回 diagnostics.visual_collisions"),
         ]),
     tool!("render_animation_frame", Core, false, "渲染动画工程的任意单帧预览（支持洋葱皮叠影、路径沙箱 PNG 落盘与内联 base64 返回供 AI 审图）", &[
             param!("doc_id", String, false, "目标文档 ID（缺省当前文档）"),
@@ -1920,6 +1922,8 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("auto_foley", Boolean, false, "true ⇒ 自动根据转场与环境底噪合成程序化立体声 Foley 音轨并混入输出视频"),
             param!("foley_ambience", String, false, "配合 auto_foley 的环境底噪类型：bamboo_wind / rain_ambience / harbor_bell / synth_pad / water_ripple 等"),
             param!("foley_cues", Array, false, "自定义程序化音效事件数组 [{kind: guqin_pluck|jade_chime|ink_splash|whoosh_transition|comic_pop|..., time_sec, duration_sec?, gain?, pitch?, pan?}]"),
+            param!("audio_path", String, false, "可选外部 BGM/配音音频路径（WAV/MP3/AAC/FLAC/OGG，受沙箱保护；可配 audio_volume / audio_loop / audio_fade_in_sec / audio_fade_out_sec）"),
+            param!("audio_tracks", Array, false, "多条外部 BGM/配音音轨数组 [{path, start_sec?, trim_in_sec?, duration_sec?, volume?, fade_in_sec?, fade_out_sec?, loop_audio?}]"),
         ]),
     tool!("try_stroke", Core, false, "试一笔：算出这一笔的效果但**不写入文档**（不产生原子、不改 seq、不改文件）⇒ 看一眼满意再 commit", &[
             param!("layer_id", String, false, "落在哪个图层（只用于取该图的上下文，不写入）；无 `based_on` 时必填"),
