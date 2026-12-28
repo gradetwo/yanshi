@@ -18,6 +18,50 @@ use crate::media::{load_subtitles, SubtitleCue};
 use crate::text_and_fx::rasterize_subtitle_rgba;
 use crate::timeline::{AnimationProject, TransitionClip};
 
+/// 真正 A/B 双镜头重叠混合转场类型（将上一镜头尾帧与下一镜头首帧像素级融合）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossTransitionKind {
+    /// 平滑交叉叠化（Cross Dissolve）。
+    #[default]
+    CrossDissolve,
+    /// 自右向左软边划像（Wipe Left）。
+    WipeLeft,
+    /// 自左向右软边划像（Wipe Right）。
+    WipeRight,
+    /// 自下向上软边划像（Wipe Up）。
+    WipeUp,
+    /// 自上向下软边划像（Wipe Down）。
+    WipeDown,
+    /// 推拉转场（新镜头自右侧推入，旧镜头向左滑出）。
+    PushLeft,
+    /// 推拉转场（新镜头自左侧推入，旧镜头向右滑出）。
+    PushRight,
+    /// 宣纸水墨渗化叠化（按有机水墨噪点阈值逐层显现下一镜头）。
+    InkWashDissolve,
+}
+
+/// 镜头间 A/B 重叠转场配置。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrossTransition {
+    #[serde(default)]
+    pub kind: CrossTransitionKind,
+    /// 重叠融合帧数（典型 8..24 帧）。
+    #[serde(default = "default_cross_frames")]
+    pub frames: u32,
+    /// 软边过渡宽度像素（划像/水墨溶图有效，默认 48px）。
+    #[serde(default = "default_cross_softness")]
+    pub softness_px: f32,
+}
+
+fn default_cross_frames() -> u32 {
+    12
+}
+
+fn default_cross_softness() -> f32 {
+    48.0
+}
+
 /// 单个镜头分镜条目。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShotClip {
@@ -30,9 +74,12 @@ pub struct ShotClip {
     /// 外部镜头工程 JSON 路径（适合大项目拆分为单镜头文件协作）。
     #[serde(default)]
     pub project_path: Option<String>,
-    /// 本镜头末尾与下一镜头衔接的转场（帧号相对于本镜头末尾，例如持续 12 帧）。
+    /// 本镜头末尾与下一镜头衔接的遮罩/闪白转场（帧号相对于本镜头末尾，例如持续 12 帧）。
     #[serde(default)]
     pub transition_out: Option<TransitionClip>,
+    /// 本镜头末尾与下一镜头首段真正的 A/B 双帧重叠融合转场（交叉叠化/软边划像/推拉/水墨渗化）。
+    #[serde(default)]
+    pub cross_transition_out: Option<CrossTransition>,
 }
 
 /// 全局双语字幕配置（覆盖整个多镜头串片）。
@@ -170,6 +217,7 @@ pub fn export_shot_sequence(
     // 1. 逐镜头准备帧数据（命中镜头级缓存则跳过重算）
     let mut all_frames: Vec<Vec<u8>> = Vec::new();
     let mut transitions_global: Vec<TransitionClip> = Vec::new();
+    let mut pending_cross: Option<CrossTransition> = None;
     let mut cached_shots = 0usize;
     let mut rendered_shots = 0usize;
 
@@ -270,6 +318,28 @@ pub fn export_shot_sequence(
             }
         }
 
+        // 若上一镜头配置了 A/B 双帧重叠转场，将上一镜头尾段与本镜头首段像素级混合
+        if let Some(cross) = pending_cross.take() {
+            let overlap = (cross.frames as usize)
+                .min(all_frames.len())
+                .min(shot_frames.len());
+            if overlap > 0 {
+                let tail_start = all_frames.len() - overlap;
+                let head_b: Vec<Vec<u8>> = shot_frames.drain(0..overlap).collect();
+                let tail_a = &mut all_frames[tail_start..];
+                let soft = cross.softness_px.max(2.0);
+                let kind = cross.kind;
+                std::thread::scope(|scope| {
+                    for (i, (fa, fb)) in tail_a.iter_mut().zip(head_b.iter()).enumerate() {
+                        let raw_t = (i as f32 + 0.5) / overlap as f32;
+                        let t = raw_t * raw_t * (3.0 - 2.0 * raw_t);
+                        scope.spawn(move || {
+                            blend_cross_transition_in_place(fa, fb, out_w, out_h, kind, t, soft);
+                        });
+                    }
+                });
+            }
+        }
         let shot_end_global = (all_frames.len() + shot_frames.len()) as f32;
         if let Some(tr) = &shot.transition_out {
             let dur = (tr.end_frame - tr.start_frame).max(2.0);
@@ -280,6 +350,7 @@ pub fn export_shot_sequence(
                 color: tr.color,
             });
         }
+        pending_cross = shot.cross_transition_out.clone();
         all_frames.extend(shot_frames);
     }
 
@@ -436,6 +507,7 @@ impl ShotClip {
             project: Some(project),
             project_path: None,
             transition_out: None,
+            cross_transition_out: None,
         }
     }
 
@@ -532,5 +604,158 @@ impl ShotSequence {
             );
         }
         cues
+    }
+}
+
+/// 将两帧 RGBA8（`frame_a` 旧镜头、`frame_b` 新镜头）按指定 A/B 转场类型在进度 `t ∈ [0, 1]` 混合写入 `frame_a`。
+pub fn blend_cross_transition_in_place(
+    frame_a: &mut [u8],
+    frame_b: &[u8],
+    w: u32,
+    h: u32,
+    kind: CrossTransitionKind,
+    t: f32,
+    softness_px: f32,
+) {
+    let t = t.clamp(0.0, 1.0);
+    let wi = w as usize;
+    let hi = h as usize;
+    if wi == 0 || hi == 0 || frame_a.len() < wi * hi * 4 || frame_b.len() < wi * hi * 4 {
+        return;
+    }
+    match kind {
+        CrossTransitionKind::CrossDissolve => {
+            let inv = 1.0 - t;
+            for (a, &b) in frame_a.iter_mut().zip(frame_b.iter()) {
+                *a = (*a as f32 * inv + b as f32 * t + 0.5).clamp(0.0, 255.0) as u8;
+            }
+        }
+        CrossTransitionKind::WipeLeft
+        | CrossTransitionKind::WipeRight
+        | CrossTransitionKind::WipeUp
+        | CrossTransitionKind::WipeDown => {
+            let soft = softness_px.max(2.0);
+            for y in 0..hi {
+                for x in 0..wi {
+                    let (coord, span) = match kind {
+                        CrossTransitionKind::WipeRight => (x as f32, wi as f32),
+                        CrossTransitionKind::WipeLeft => ((wi - 1 - x) as f32, wi as f32),
+                        CrossTransitionKind::WipeDown => (y as f32, hi as f32),
+                        CrossTransitionKind::WipeUp => ((hi - 1 - y) as f32, hi as f32),
+                        _ => (0.0, 1.0),
+                    };
+                    let edge = t * (span + soft) - soft * 0.5;
+                    let w_b = ((edge - coord) / soft + 0.5).clamp(0.0, 1.0);
+                    let w_a = 1.0 - w_b;
+                    let off = (y * wi + x) * 4;
+                    for c in 0..4 {
+                        frame_a[off + c] = (frame_a[off + c] as f32 * w_a
+                            + frame_b[off + c] as f32 * w_b
+                            + 0.5)
+                            .clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+        CrossTransitionKind::PushLeft | CrossTransitionKind::PushRight => {
+            let snap_a = frame_a.to_vec();
+            let shift = (t * wi as f32).round() as usize;
+            let row_bytes = wi * 4;
+            for y in 0..hi {
+                let row_off = y * row_bytes;
+                if matches!(kind, CrossTransitionKind::PushLeft) {
+                    let keep_a = wi.saturating_sub(shift);
+                    if keep_a > 0 {
+                        frame_a[row_off..row_off + keep_a * 4]
+                            .copy_from_slice(&snap_a[row_off + shift * 4..row_off + wi * 4]);
+                    }
+                    if shift > 0 {
+                        let s = shift.min(wi);
+                        frame_a[row_off + (wi - s) * 4..row_off + wi * 4]
+                            .copy_from_slice(&frame_b[row_off..row_off + s * 4]);
+                    }
+                } else {
+                    let s = shift.min(wi);
+                    if s > 0 {
+                        frame_a[row_off..row_off + s * 4]
+                            .copy_from_slice(&frame_b[row_off + (wi - s) * 4..row_off + wi * 4]);
+                    }
+                    let keep_a = wi.saturating_sub(s);
+                    if keep_a > 0 {
+                        frame_a[row_off + s * 4..row_off + wi * 4]
+                            .copy_from_slice(&snap_a[row_off..row_off + keep_a * 4]);
+                    }
+                }
+            }
+        }
+        CrossTransitionKind::InkWashDissolve => {
+            let feather = (softness_px / 180.0).clamp(0.08, 0.45);
+            let h2 = |px: u32, py: u32| -> f32 {
+                let mut n = px.wrapping_mul(374_761_393).wrapping_add(py.wrapping_mul(668_265_263));
+                n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
+                n ^= n >> 16;
+                (n & 0xFFFF) as f32 / 65535.0
+            };
+            let vnoise = |gx: f32, gy: f32| -> f32 {
+                let ix = gx.floor() as u32;
+                let iy = gy.floor() as u32;
+                let fx = gx - gx.floor();
+                let fy = gy - gy.floor();
+                let ux = fx * fx * (3.0 - 2.0 * fx);
+                let uy = fy * fy * (3.0 - 2.0 * fy);
+                let n00 = h2(ix, iy);
+                let n10 = h2(ix + 1, iy);
+                let n01 = h2(ix, iy + 1);
+                let n11 = h2(ix + 1, iy + 1);
+                (n00 + (n10 - n00) * ux) * (1.0 - uy) + (n01 + (n11 - n01) * ux) * uy
+            };
+            let inv_w = 1.0 / wi as f32;
+            let inv_h = 1.0 / hi as f32;
+            for y in 0..hi {
+                let ny = y as f32 * inv_h;
+                for x in 0..wi {
+                    // 分辨率无关的双倍频确定性水墨晕染阈值场
+                    let nx = x as f32 * inv_w;
+                    let n_coarse = vnoise(nx * 6.0, ny * 6.0);
+                    let n_fine = vnoise(nx * 18.0 + 13.7, ny * 18.0 + 29.3);
+                    let noise = n_coarse * 0.65 + n_fine * 0.35;
+                    let thresh = t * (1.0 + feather) - feather * 0.5;
+                    let w_b = ((thresh - noise) / feather + 0.5).clamp(0.0, 1.0);
+                    let w_a = 1.0 - w_b;
+                    let off = (y * wi + x) * 4;
+                    for c in 0..4 {
+                        frame_a[off + c] = (frame_a[off + c] as f32 * w_a
+                            + frame_b[off + c] as f32 * w_b
+                            + 0.5)
+                            .clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod cross_transition_tests {
+    use super::*;
+
+    #[test]
+    fn cross_transitions_blend_frames_smoothly() {
+        let w = 16;
+        let h = 16;
+        let black = vec![0u8; (w * h * 4) as usize];
+        let white = vec![255u8; (w * h * 4) as usize];
+        for kind in [
+            CrossTransitionKind::CrossDissolve,
+            CrossTransitionKind::WipeLeft,
+            CrossTransitionKind::WipeRight,
+            CrossTransitionKind::PushLeft,
+            CrossTransitionKind::InkWashDissolve,
+        ] {
+            let mut buf = black.clone();
+            blend_cross_transition_in_place(&mut buf, &white, w, h, kind, 0.5, 4.0);
+            let sum: u64 = buf.iter().map(|&v| u64::from(v)).sum();
+            assert!(sum > 0 && sum < (255u64 * buf.len() as u64), "{kind:?} mid-blend failed");
+        }
     }
 }

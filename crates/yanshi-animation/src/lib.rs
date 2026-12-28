@@ -50,7 +50,7 @@ pub use sakuga::{analyze_timing_from_frames, analyze_timing_from_video, apply_sm
 pub use puppet25d::{AnimePortraitAssets, AnimePortraitRigBuilder, ParamBinding, ParamTarget, PartMesh, PartTexture, Puppet25D, PuppetParam, PuppetPart, PuppetPhysics};
 pub use inochi2d::{export_inochi2d_inp_bytes, import_inochi2d_file, import_inochi2d_inp_bytes, import_inochi2d_json, Inochi2DImportResult};
 pub use npr3d::{build_anime_girl_walk_twirl_meshes, import_glb_vrm_bytes, import_glb_vrm_file, import_npr3d_alpha_sequence, rasterize_npr3d_meshes, rasterize_npr3d_meshes_ex, render_npr3d_clip_frame, sample_gltf_animation_rotations, GltfAnimChannel, GltfAnimPath, GltfAnimationClip, MToonMaterial, Npr3DClipSpec, NprMesh3D, VrmGlbImportResult, VrmSpringChain, VrmSpringJoint};
-pub use keyframe::{oklch_lerp_rgba, Affine2D, AnimTrack, Easing, Interpolate, Keyframe, Transform2D};
+pub use keyframe::{ExtrapolationMode, oklch_lerp_rgba, Affine2D, AnimTrack, Easing, Interpolate, Keyframe, Transform2D};
 pub use mesh_skinning::{
     build_auto_grid_mesh, compute_auto_bone_weights, deform_vertices_dqs, deform_vertices_lbs, rasterize_textured_mesh, subdivide_catmull_rom, SkinnedMeshData,
 };
@@ -63,7 +63,7 @@ pub use native_paint::NativePaintCanvas;
 pub use svg_import::{import_svg_as_tracks, parse_svg_path_d, svg_path_gradient_shapes, svg_path_shapes};
 pub use spine::{import_spine_json, import_spine_json_scaled, list_spine_animations, unpack_spine_atlas};
 pub use media::{extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles, parse_ass, parse_srt, LoadedRgba, SubtitleCue};
-pub use sequencer::{export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSequence, ShotSequenceReport};
+pub use sequencer::{CrossTransition, CrossTransitionKind, export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSequence, ShotSequenceReport};
 pub use atmosphere_and_gauges::{CableParams, GaugeKind, GoboPattern, GoboShadowParams, PointLightParams, ProceduralGaugeParams, RainGlassParams, SmokeFlowParams, WaterReflectionParams};
 pub use warp_and_vfx::{apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays, render_custom_sprite_particles, MeshWarp, MeshWarpKeyframe, PerspectiveQuad, VolumetricRaysParams};
 pub use timeline::{

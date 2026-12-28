@@ -702,8 +702,7 @@ impl Rig2D {
                     crate::keyframe::Keyframe::new(0.0, -90.0 - sway_deg * 0.22, Easing::EaseInOutCubic),
                     crate::keyframe::Keyframe::new(f_mid, -90.0 + sway_deg * 0.28, Easing::EaseInOutCubic),
                     crate::keyframe::Keyframe::new(f_end, -90.0 - sway_deg * 0.22, Easing::EaseInOutCubic),
-                ],
-            },
+                ], extrapolation: crate::keyframe::ExtrapolationMode::Clamp },
         )
         .with_offset_y(AnimTrack {
             default_value: 0.0,
@@ -713,8 +712,7 @@ impl Rig2D {
                 crate::keyframe::Keyframe::new(f_mid, 0.0, Easing::EaseInOutCubic),
                 crate::keyframe::Keyframe::new(f_mid * 1.5, -breath_px, Easing::EaseInOutCubic),
                 crate::keyframe::Keyframe::new(f_end, 0.0, Easing::EaseInOutCubic),
-            ],
-        });
+            ], extrapolation: crate::keyframe::ExtrapolationMode::Clamp });
 
         let mid = BoneDef::new(
             "mesh_mid",
@@ -728,8 +726,7 @@ impl Rig2D {
                     crate::keyframe::Keyframe::new(0.0, -sway_deg * 0.45, Easing::EaseInOutCubic),
                     crate::keyframe::Keyframe::new(f_mid, sway_deg * 0.55, Easing::EaseInOutCubic),
                     crate::keyframe::Keyframe::new(f_end, -sway_deg * 0.45, Easing::EaseInOutCubic),
-                ],
-            },
+                ], extrapolation: crate::keyframe::ExtrapolationMode::Clamp },
         );
 
         let top = BoneDef::new(
@@ -744,8 +741,7 @@ impl Rig2D {
                     crate::keyframe::Keyframe::new(0.0, -sway_deg * 0.65, Easing::EaseInOutCubic),
                     crate::keyframe::Keyframe::new(f_mid, sway_deg * 0.85, Easing::EaseInOutCubic),
                     crate::keyframe::Keyframe::new(f_end, -sway_deg * 0.65, Easing::EaseInOutCubic),
-                ],
-            },
+                ], extrapolation: crate::keyframe::ExtrapolationMode::Clamp },
         );
 
         Rig2D::new()
@@ -901,13 +897,11 @@ impl Rig2D {
             seg,
             AnimTrack {
                 default_value: base_dir,
-                keyframes: head_keys,
-            },
+                keyframes: head_keys, extrapolation: crate::keyframe::ExtrapolationMode::Clamp },
         )
         .with_offset_y(AnimTrack {
             default_value: 0.0,
-            keyframes: head_oy_keys,
-        });
+            keyframes: head_oy_keys, extrapolation: crate::keyframe::ExtrapolationMode::Clamp });
 
         let mid = BoneDef::new(
             "swim_mid",
@@ -917,8 +911,7 @@ impl Rig2D {
             seg,
             AnimTrack {
                 default_value: 0.0,
-                keyframes: mid_keys,
-            },
+                keyframes: mid_keys, extrapolation: crate::keyframe::ExtrapolationMode::Clamp },
         );
 
         let tail = BoneDef::new(
@@ -929,8 +922,7 @@ impl Rig2D {
             seg,
             AnimTrack {
                 default_value: 0.0,
-                keyframes: tail_keys,
-            },
+                keyframes: tail_keys, extrapolation: crate::keyframe::ExtrapolationMode::Clamp },
         );
 
         Rig2D::new()
@@ -1041,17 +1033,14 @@ impl Rig2D {
             seg,
             AnimTrack {
                 default_value: base_dir,
-                keyframes: k_anc,
-            },
+                keyframes: k_anc, extrapolation: crate::keyframe::ExtrapolationMode::Clamp },
         )
         .with_offset_x(AnimTrack {
             default_value: 0.0,
-            keyframes: k_ox,
-        })
+            keyframes: k_ox, extrapolation: crate::keyframe::ExtrapolationMode::Clamp })
         .with_offset_y(AnimTrack {
             default_value: 0.0,
-            keyframes: k_oy,
-        });
+            keyframes: k_oy, extrapolation: crate::keyframe::ExtrapolationMode::Clamp });
 
         let seg1 = BoneDef::new(
             "ribbon_seg1",
@@ -1061,8 +1050,7 @@ impl Rig2D {
             seg,
             AnimTrack {
                 default_value: 0.0,
-                keyframes: k_s1,
-            },
+                keyframes: k_s1, extrapolation: crate::keyframe::ExtrapolationMode::Clamp },
         );
         let seg2 = BoneDef::new(
             "ribbon_seg2",
@@ -1072,8 +1060,7 @@ impl Rig2D {
             seg,
             AnimTrack {
                 default_value: 0.0,
-                keyframes: k_s2,
-            },
+                keyframes: k_s2, extrapolation: crate::keyframe::ExtrapolationMode::Clamp },
         );
         let tip = BoneDef::new(
             "ribbon_tip",
@@ -1083,8 +1070,7 @@ impl Rig2D {
             seg,
             AnimTrack {
                 default_value: 0.0,
-                keyframes: k_tip,
-            },
+                keyframes: k_tip, extrapolation: crate::keyframe::ExtrapolationMode::Clamp },
         );
 
         Rig2D::new()
@@ -1974,8 +1960,7 @@ mod tests {
                         keyframes: vec![
                             Keyframe { frame: 0.0, value: 0.0, easing: Easing::EaseInOutCubic },
                             Keyframe { frame: 10.0, value: 45.0, easing: Easing::EaseInOutCubic },
-                        ],
-                    },
+                        ], extrapolation: crate::keyframe::ExtrapolationMode::Clamp },
                     ..Default::default()
                 },
                 BoneDef {

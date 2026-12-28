@@ -2601,24 +2601,48 @@ fn generate_xuan_paper_rgba(
     offset_x: f32,
     offset_y: f32,
 ) -> Vec<u8> {
-    let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+    let wi = w as usize;
+    let hi = h as usize;
+    let mut out = vec![0u8; wi * hi * 4];
+    if wi == 0 || hi == 0 {
+        return out;
+    }
     let s = strength.clamp(0.0, 1.0);
-    for y in 0..h {
-        let wy = y as f32 + offset_y;
-        for x in 0..w {
-            let wx = x as f32 + offset_x;
-            // 多频柔和宣纸纤维 + 微妙帘纹
-            let n1 = value_noise_2d(wx * 0.045, wy * 0.045);
-            let n2 = value_noise_2d(wx * 0.18, wy * 0.06);
-            let n3 = value_noise_2d(wx * 0.55, wy * 0.55);
-            let fiber = (n1 * 0.50 + n2 * 0.30 + n3 * 0.20) - 0.5;
-            let delta = fiber * 28.0 * s;
-            let off = ((y * w + x) as usize) * 4;
-            out[off] = (base[0] as f32 + delta).clamp(0.0, 255.0) as u8;
-            out[off + 1] = (base[1] as f32 + delta * 0.96).clamp(0.0, 255.0) as u8;
-            out[off + 2] = (base[2] as f32 + delta * 0.88).clamp(0.0, 255.0) as u8;
-            out[off + 3] = base[3];
+    let row_bytes = wi * 4;
+    let render_band = |start_y: usize, band: &mut [u8]| {
+        for (local_y, row_slice) in band.chunks_exact_mut(row_bytes).enumerate() {
+            let wy = (start_y + local_y) as f32 + offset_y;
+            for x in 0..wi {
+                let wx = x as f32 + offset_x;
+                // 多频柔和宣纸纤维 + 微妙帘纹
+                let n1 = value_noise_2d(wx * 0.045, wy * 0.045);
+                let n2 = value_noise_2d(wx * 0.18, wy * 0.06);
+                let n3 = value_noise_2d(wx * 0.55, wy * 0.55);
+                let fiber = (n1 * 0.50 + n2 * 0.30 + n3 * 0.20) - 0.5;
+                let delta = fiber * 28.0 * s;
+                let off = x * 4;
+                row_slice[off] = (base[0] as f32 + delta).clamp(0.0, 255.0) as u8;
+                row_slice[off + 1] = (base[1] as f32 + delta * 0.96).clamp(0.0, 255.0) as u8;
+                row_slice[off + 2] = (base[2] as f32 + delta * 0.88).clamp(0.0, 255.0) as u8;
+                row_slice[off + 3] = base[3];
+            }
         }
+    };
+    if hi >= 256 {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(2, 8);
+        let band_rows = hi.div_ceil(workers);
+        let band_bytes = band_rows * row_bytes;
+        std::thread::scope(|scope| {
+            for (idx, band) in out.chunks_mut(band_bytes).enumerate() {
+                let start_y = idx * band_rows;
+                scope.spawn(move || render_band(start_y, band));
+            }
+        });
+    } else {
+        render_band(0, &mut out);
     }
     out
 }
@@ -4839,22 +4863,44 @@ fn apply_post_process_in_place(
     let ca = pp.chromatic_aberration.clamp(0.0, 4.0);
     if ca > 0.05 && active_y0 < active_y1 {
         let src = buf.to_vec();
-        for y in active_y0..active_y1 {
-            let ny = (y as f32 + 0.5 - cy) * inv_cy;
-            let row = (y as usize) * wi * 4;
-            for x in 0..w {
-                let nx = (x as f32 + 0.5 - cx) * inv_cx;
-                let r2 = (nx * nx + ny * ny).min(2.0);
-                let shift_x = nx * r2 * ca;
-                let shift_y = ny * r2 * ca;
-                let rx = ((x as f32 + shift_x).round() as i32).clamp(0, w as i32 - 1) as usize;
-                let ry = ((y as f32 + shift_y).round() as i32).clamp(0, h as i32 - 1) as usize;
-                let bx = ((x as f32 - shift_x).round() as i32).clamp(0, w as i32 - 1) as usize;
-                let by = ((y as f32 - shift_y).round() as i32).clamp(0, h as i32 - 1) as usize;
-                let off = row + (x as usize) * 4;
-                buf[off] = src[(ry * wi + rx) * 4];
-                buf[off + 2] = src[(by * wi + bx) * 4 + 2];
+        let src_ref = &src;
+        let row_bytes = wi * 4;
+        let active_rows = (active_y1 - active_y0) as usize;
+        let active_slice = &mut buf[(active_y0 as usize) * row_bytes..(active_y1 as usize) * row_bytes];
+        let process_ca_band = |start_y: u32, band: &mut [u8]| {
+            for (local_y, row_slice) in band.chunks_exact_mut(row_bytes).enumerate() {
+                let y = start_y + local_y as u32;
+                let ny = (y as f32 + 0.5 - cy) * inv_cy;
+                for x in 0..w {
+                    let nx = (x as f32 + 0.5 - cx) * inv_cx;
+                    let r2 = (nx * nx + ny * ny).min(2.0);
+                    let shift_x = nx * r2 * ca;
+                    let shift_y = ny * r2 * ca;
+                    let rx = ((x as f32 + shift_x).round() as i32).clamp(0, w as i32 - 1) as usize;
+                    let ry = ((y as f32 + shift_y).round() as i32).clamp(0, h as i32 - 1) as usize;
+                    let bx = ((x as f32 - shift_x).round() as i32).clamp(0, w as i32 - 1) as usize;
+                    let by = ((y as f32 - shift_y).round() as i32).clamp(0, h as i32 - 1) as usize;
+                    let off = (x as usize) * 4;
+                    row_slice[off] = src_ref[(ry * wi + rx) * 4];
+                    row_slice[off + 2] = src_ref[(by * wi + bx) * 4 + 2];
+                }
             }
+        };
+        if active_rows >= 256 {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(2, 8);
+            let band_rows = active_rows.div_ceil(workers);
+            let band_bytes = band_rows * row_bytes;
+            std::thread::scope(|scope| {
+                for (idx, band) in active_slice.chunks_mut(band_bytes).enumerate() {
+                    let start_y = active_y0 + (idx * band_rows) as u32;
+                    scope.spawn(move || process_ca_band(start_y, band));
+                }
+            });
+        } else {
+            process_ca_band(active_y0, active_slice);
         }
     }
 
@@ -4911,16 +4957,22 @@ fn apply_post_process_in_place(
     let filmic = pp.filmic_tone_map;
     let seed_mix = (frame_seed.wrapping_mul(747_796_405)).wrapping_add(2_891_336_453);
 
-    for y in active_y0..active_y1 {
-        let ny = (y as f32 + 0.5 - cy) * inv_cy;
-        let row = (y as usize) * wi * 4;
+    if active_y0 < active_y1 {
+        let row_bytes = wi * 4;
+        let active_rows = (active_y1 - active_y0) as usize;
+        let active_slice = &mut buf[(active_y0 as usize) * row_bytes..(active_y1 as usize) * row_bytes];
+        let bloom_ref = bloom_buf.as_ref();
+        let process_pp_band = |start_y: u32, band: &mut [u8]| {
+            for (local_y, row_slice) in band.chunks_exact_mut(row_bytes).enumerate() {
+                let y = start_y + local_y as u32;
+                let ny = (y as f32 + 0.5 - cy) * inv_cy;
         for x in 0..w {
-            let off = row + (x as usize) * 4;
-            let mut r = buf[off] as f32 / 255.0;
-            let mut g = buf[off + 1] as f32 / 255.0;
-            let mut b = buf[off + 2] as f32 / 255.0;
+            let off = (x as usize) * 4;
+            let mut r = row_slice[off] as f32 / 255.0;
+            let mut g = row_slice[off + 1] as f32 / 255.0;
+            let mut b = row_slice[off + 2] as f32 / 255.0;
 
-            if let Some((bw, bh, ref bdata)) = bloom_buf {
+            if let Some(&(bw, bh, ref bdata)) = bloom_ref {
                 let fx = ((x as f32 + 0.5) * 0.5 - 0.5).clamp(0.0, (bw - 1) as f32);
                 let fy = ((y as f32 + 0.5) * 0.5 - 0.5).clamp(0.0, (bh - 1) as f32);
                 let x0 = fx.floor() as usize;
@@ -5102,9 +5154,27 @@ fn apply_post_process_in_place(
                 g = g + (1.0 - g) * fl;
                 b = b + (1.0 - b) * fl;
             }
-            buf[off] = (r.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            buf[off + 1] = (g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            buf[off + 2] = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            row_slice[off] = (r.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            row_slice[off + 1] = (g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            row_slice[off + 2] = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+            }
+        };
+        if active_rows >= 256 {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(2, 8);
+            let band_rows = active_rows.div_ceil(workers);
+            let band_bytes = band_rows * row_bytes;
+            std::thread::scope(|scope| {
+                for (idx, band) in active_slice.chunks_mut(band_bytes).enumerate() {
+                    let start_y = active_y0 + (idx * band_rows) as u32;
+                    scope.spawn(move || process_pp_band(start_y, band));
+                }
+            });
+        } else {
+            process_pp_band(active_y0, active_slice);
         }
     }
     // 复古丝网印/孔版印刷红青套色错位（均匀方向位移，区别于径向镜头色散）

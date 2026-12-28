@@ -278,12 +278,27 @@ impl<T> Keyframe<T> {
     }
 }
 
-/// 关键帧轨道（支持常量默认值与多关键帧插值）。
+/// 关键帧区间外的时间外推模式（首尾帧之外如何继续采样）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtrapolationMode {
+    /// 保持首尾关键帧定格（默认）。
+    #[default]
+    Clamp,
+    /// 在 `[first, last]` 区间内无限循环重复。
+    Loop,
+    /// 在 `[first, last]` 区间内往返乒乓循环（平滑回弹）。
+    PingPong,
+}
+
+/// 关键帧轨道（支持常量默认值、多关键帧插值、循环/乒乓外推与时间重映射）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnimTrack<T> {
     pub default_value: T,
     #[serde(default)]
     pub keyframes: Vec<Keyframe<T>>,
+    #[serde(default)]
+    pub extrapolation: ExtrapolationMode,
 }
 
 impl<T: Interpolate> AnimTrack<T> {
@@ -293,6 +308,7 @@ impl<T: Interpolate> AnimTrack<T> {
         Self {
             default_value: value,
             keyframes: Vec::new(),
+            extrapolation: ExtrapolationMode::Clamp,
         }
     }
 
@@ -303,7 +319,27 @@ impl<T: Interpolate> AnimTrack<T> {
         Self {
             default_value,
             keyframes,
+            extrapolation: ExtrapolationMode::Clamp,
         }
+    }
+
+    /// 对轨道内全部关键帧执行时间重映射（变速倍率 `scale`、帧偏移 `offset` 与可选倒放 `reverse`）。
+    pub fn time_remap(&mut self, scale: f32, offset: f32, reverse: bool) {
+        if self.keyframes.is_empty() {
+            return;
+        }
+        let s = scale.clamp(0.05, 20.0);
+        let first = self.keyframes.first().map(|k| k.frame).unwrap_or(0.0);
+        let last = self.keyframes.last().map(|k| k.frame).unwrap_or(first);
+        if reverse && self.keyframes.len() >= 2 {
+            for kf in &mut self.keyframes {
+                kf.frame = first + (last - kf.frame);
+            }
+        }
+        for kf in &mut self.keyframes {
+            kf.frame = (first + (kf.frame - first) * s + offset).max(0.0);
+        }
+        self.keyframes.sort_by(|a, b| a.frame.total_cmp(&b.frame));
     }
 
     /// 插入或更新关键帧并保持有序。
@@ -325,25 +361,51 @@ impl<T: Interpolate> AnimTrack<T> {
         }
     }
 
-    /// 在指定帧 `frame` 采样插值结果。
+    /// 在指定帧 `frame` 采样插值结果（自动支持 Clamp / Loop / PingPong 外推）。
     #[must_use]
     pub fn sample(&self, frame: f32) -> T {
         if self.keyframes.is_empty() {
             return self.default_value.clone();
         }
-        if frame <= self.keyframes[0].frame {
+        if self.keyframes.len() == 1 {
             return self.keyframes[0].value.clone();
         }
+        let first_f = self.keyframes[0].frame;
         let last = &self.keyframes[self.keyframes.len() - 1];
-        if frame >= last.frame {
-            return last.value.clone();
-        }
+        let total_span = last.frame - first_f;
+        let eff_frame = if total_span <= 1e-6 {
+            first_f
+        } else {
+            match self.extrapolation {
+                ExtrapolationMode::Clamp => {
+                    if frame <= first_f {
+                        return self.keyframes[0].value.clone();
+                    }
+                    if frame >= last.frame {
+                        return last.value.clone();
+                    }
+                    frame
+                }
+                ExtrapolationMode::Loop => {
+                    first_f + (frame - first_f).rem_euclid(total_span)
+                }
+                ExtrapolationMode::PingPong => {
+                    let period = total_span * 2.0;
+                    let phase = (frame - first_f).rem_euclid(period);
+                    if phase <= total_span {
+                        first_f + phase
+                    } else {
+                        last.frame - (phase - total_span)
+                    }
+                }
+            }
+        };
         for pair in self.keyframes.windows(2) {
             let a = &pair[0];
             let b = &pair[1];
-            if frame >= a.frame && frame <= b.frame {
+            if eff_frame >= a.frame && eff_frame <= b.frame {
                 let span = (b.frame - a.frame).max(1e-6);
-                let raw_t = ((frame - a.frame) / span).clamp(0.0, 1.0);
+                let raw_t = ((eff_frame - a.frame) / span).clamp(0.0, 1.0);
                 let eased = a.easing.eval(raw_t);
                 return a.value.lerp(&b.value, eased);
             }
@@ -846,6 +908,30 @@ mod tests {
         assert!(Easing::EaseOutBack.eval(0.75) > 1.0);
         assert!(Easing::EaseOutElastic.eval(0.15) > 1.0);
         assert!((Easing::EaseInOutSine.eval(0.5) - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn extrapolation_loop_pingpong_and_time_remap_work() {
+        let mut tr = AnimTrack::from_keyframes(
+            0.0_f32,
+            vec![
+                Keyframe::new(0.0, 0.0, Easing::Linear),
+                Keyframe::new(10.0, 100.0, Easing::Linear),
+            ],
+        );
+        tr.extrapolation = ExtrapolationMode::Loop;
+        assert!((tr.sample(15.0) - 50.0).abs() < 1e-3);
+        assert!((tr.sample(22.0) - 20.0).abs() < 1e-3);
+
+        tr.extrapolation = ExtrapolationMode::PingPong;
+        assert!((tr.sample(15.0) - 50.0).abs() < 1e-3);
+        assert!((tr.sample(18.0) - 20.0).abs() < 1e-3);
+        assert!((tr.sample(20.0) - 0.0).abs() < 1e-3);
+
+        tr.extrapolation = ExtrapolationMode::Clamp;
+        tr.time_remap(2.0, 5.0, true);
+        assert!((tr.sample(5.0) - 100.0).abs() < 1e-3);
+        assert!((tr.sample(25.0) - 0.0).abs() < 1e-3);
     }
 
     #[test]

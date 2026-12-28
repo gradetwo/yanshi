@@ -1811,6 +1811,40 @@ impl AnimationProject {
     }
 
     /// 向指定 `InkPhysics` 轨道追加一条水墨笔触片段。
+    /// 克隆指定轨道（完整复制其内容、样式与关键帧，并支持可选时间偏移与变速重映射）。
+    pub fn clone_track(
+        &mut self,
+        src_track_id: &str,
+        new_track_id: &str,
+        new_name: Option<&str>,
+        time_offset: f32,
+        time_scale: f32,
+        reverse: bool,
+    ) -> Result<usize, String> {
+        if self.tracks.iter().any(|t| t.id == new_track_id) {
+            return Err(format!("目标轨道 ID `{new_track_id}` 已存在"));
+        }
+        let Some(mut cloned) = self.tracks.iter().find(|t| t.id == src_track_id).cloned() else {
+            return Err(format!("找不到源轨道 `{src_track_id}`"));
+        };
+        cloned.id = new_track_id.to_owned();
+        if let Some(n) = new_name {
+            cloned.name = n.to_owned();
+        }
+        if time_offset.abs() > 1e-4 || (time_scale - 1.0).abs() > 1e-4 || reverse {
+            cloned.transform.time_remap(time_scale, time_offset, reverse);
+            if let TrackKind::InkPhysics { strokes, .. } = &mut cloned.content {
+                let s = time_scale.clamp(0.05, 20.0);
+                for st in strokes.iter_mut() {
+                    st.start_frame = ((st.start_frame as f32) * s + time_offset).max(0.0).round() as u32;
+                    st.draw_frames = ((st.draw_frames as f32) * s).max(1.0).round() as u32;
+                }
+            }
+        }
+        self.tracks.push(cloned);
+        Ok(self.tracks.len())
+    }
+
     pub fn append_ink_stroke(
         &mut self,
         track_id: &str,
@@ -2838,8 +2872,7 @@ impl SpeechBubbleBuilder {
                     crate::keyframe::Keyframe::new(f0, make_tf(0.18), Easing::EaseOutCubic),
                     crate::keyframe::Keyframe::new(f_peak, make_tf(1.07), Easing::EaseOutCubic),
                     crate::keyframe::Keyframe::new(f_end, make_tf(1.0), Easing::EaseInOutCubic),
-                ],
-            }
+                ], extrapolation: crate::keyframe::ExtrapolationMode::Clamp }
         } else {
             AnimTrack::constant(Transform2D::default())
         };
@@ -3391,8 +3424,7 @@ impl Track {
             keyframes: vec![
                 crate::keyframe::Keyframe::new(start_frame as f32, tf_in, Easing::EaseOutCubic),
                 crate::keyframe::Keyframe::new((start_frame + 12) as f32, tf_on, Easing::EaseOutCubic),
-            ],
-        };
+            ], extrapolation: crate::keyframe::ExtrapolationMode::Clamp };
         let text_track = TextTrackBuilder::new(
             canvas_w,
             canvas_h,
@@ -3783,8 +3815,7 @@ impl RevealMask {
                 keyframes: vec![
                     crate::keyframe::Keyframe::new(start_frame, 0.0, Easing::EaseOutCubic),
                     crate::keyframe::Keyframe::new(end_frame.max(start_frame + 1.0), 1.0, Easing::EaseOutCubic),
-                ],
-            },
+                ], extrapolation: crate::keyframe::ExtrapolationMode::Clamp },
             feather_px: feather_px.max(1.0),
             invert: false,
         }

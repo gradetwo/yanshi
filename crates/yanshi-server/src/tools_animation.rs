@@ -19,7 +19,7 @@ use yanshi_animation::{
     SlotCue,
     audit_project_diagnostics, encode_base64, export_animation, export_animation_with_audio, AudioClip, GoboPattern, presets, shot_recipes, AnimTrack,
     AnimationEngine, AnimationProject,
-    BlendMode, Camera2D, CastShadow, DropShadow, Easing, ExportFormat, ExportOptions, ExposureMode,
+    BlendMode, Camera2D, CastShadow, DropShadow, Easing, ExtrapolationMode, ExportFormat, ExportOptions, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, LayerEffects, LightSweep, LoopMode, MotionPath,
     OnionSkinConfig, Oscillate2D, WindWarp, OuterGlow, PaperLockMode, ParticleKind, PostProcess, Reflection,
     RevealKind, RevealMask, RimLight, TextAlign, TextStaggerMode, Track, TrackColorAdjust, TrackKind, Transform2D,
@@ -311,6 +311,25 @@ fn parse_coord_flexible_opt(val: Option<&Value>, axis_len: f32) -> Option<f32> {
         }
     }
     None
+}
+
+
+fn parse_extrapolation(val: Option<&Value>) -> Result<Option<ExtrapolationMode>> {
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    let Some(s) = v.as_str() else {
+        return Err(err_detail!(InvalidArgument, "extrapolation 必须为字符串（clamp | loop | ping_pong）"));
+    };
+    match s.trim().to_ascii_lowercase().as_str() {
+        "clamp" | "hold" | "none" => Ok(Some(ExtrapolationMode::Clamp)),
+        "loop" | "cycle" | "repeat" => Ok(Some(ExtrapolationMode::Loop)),
+        "ping_pong" | "pingpong" | "bounce_loop" | "mirror" => Ok(Some(ExtrapolationMode::PingPong)),
+        other => Err(err_detail!(
+            InvalidArgument,
+            format!("未知关键帧外推模式: {other}（支持: clamp | loop | ping_pong）")
+        )),
+    }
 }
 
 fn parse_easing(val: Option<&Value>) -> Result<Easing> {
@@ -2538,6 +2557,40 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 track_id"))?
         .to_owned();
+
+    // 快捷轨道克隆：传入 clone_from_track_id 一键复制已有轨道并支持时间偏移/变速/倒放/外推模式
+    if let Some(src_id) = args
+        .get("clone_from_track_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        let new_name = args.get("name").and_then(Value::as_str);
+        let time_offset = args.get("time_offset").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let time_scale = args.get("time_scale").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+        let reverse = args.get("reverse_keyframes").and_then(Value::as_bool).unwrap_or(false);
+        let extrap = parse_extrapolation(args.get("extrapolation"))?;
+        return store_with_project_mut(&doc_key, |proj| {
+            let count = proj
+                .clone_track(src_id, &track_id, new_name, time_offset, time_scale, reverse)
+                .map_err(|e| err_detail!(InvalidArgument, e))?;
+            if let Some(mode) = extrap {
+                if let Some(t) = proj.tracks.iter_mut().find(|t| t.id == track_id) {
+                    t.transform.extrapolation = mode;
+                }
+            }
+            if let Some(z) = args.get("z_index").and_then(Value::as_i64) {
+                if let Some(t) = proj.tracks.iter_mut().find(|t| t.id == track_id) {
+                    t.z_index = z as i32;
+                }
+            }
+            Ok(json!({
+                "ok": true,
+                "track_id": track_id,
+                "cloned_from": src_id,
+                "track_count": count,
+            }))
+        });
+    }
     if args.get("remove").and_then(Value::as_bool).unwrap_or(false) {
         return store_with_project_mut(&doc_key, |proj| {
             let removed = proj.remove_track(&track_id);
@@ -2879,7 +2932,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                         let easing = parse_easing(item.get("easing")).unwrap_or(Easing::Linear);
                         kfs.push(yanshi_animation::Keyframe { frame: f, value: v, easing });
                     }
-                    AnimTrack { default_value: default_v, keyframes: kfs }
+                    AnimTrack { default_value: default_v, keyframes: kfs, extrapolation: yanshi_animation::ExtrapolationMode::Clamp }
                 }),
                 flicker_hz: args.get("flicker_hz").and_then(Value::as_f64).unwrap_or(6.5).clamp(0.0, 30.0) as f32,
                 flicker_amp: args.get("flicker_amp").and_then(Value::as_f64).unwrap_or(0.14).clamp(0.0, 0.8) as f32,
@@ -4117,6 +4170,40 @@ pub(super) fn write_set_animation_keyframe(
         .filter(|s| !s.trim().is_empty());
     let clear_existing = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
 
+    // 快捷模式：对指定轨道直接设置外推模式（loop/ping_pong/clamp）或时间重映射（time_scale/time_offset/reverse_keyframes）
+    let extrap_opt = parse_extrapolation(args.get("extrapolation"))?;
+    let has_remap = args.get("time_scale").is_some()
+        || args.get("time_offset").is_some()
+        || args.get("reverse_keyframes").and_then(Value::as_bool).unwrap_or(false);
+    if (extrap_opt.is_some() || has_remap)
+        && args.get("keyframes").is_none()
+        && args.get("frame").is_none()
+    {
+        let target = default_target.ok_or_else(|| {
+            err_detail!(InvalidArgument, "设置 extrapolation 或时间重映射时必须提供 target（track_id）")
+        })?;
+        let scale = args.get("time_scale").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+        let offset = args.get("time_offset").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let reverse = args.get("reverse_keyframes").and_then(Value::as_bool).unwrap_or(false);
+        return store_with_project_mut(&doc_key, |proj| {
+            let Some(track) = proj.tracks.iter_mut().find(|t| t.id == target) else {
+                return Err(err_detail!(ReferenceNotFound, format!("找不到动画轨道 {target}")));
+            };
+            if let Some(mode) = extrap_opt {
+                track.transform.extrapolation = mode;
+            }
+            if has_remap {
+                track.transform.time_remap(scale, offset, reverse);
+            }
+            Ok(json!({
+                "ok": true,
+                "target": target,
+                "extrapolation": track.transform.extrapolation,
+                "keyframe_count": track.transform.keyframes.len(),
+            }))
+        });
+    }
+
     // 快捷模式：target="camera" + camera_preset 一键套用电影级运镜预设
     if default_target == Some("camera") {
         if let Some(cp_val) = args.get("camera_preset").filter(|v| !v.is_null()) {
@@ -4653,6 +4740,21 @@ pub(super) fn write_export_animation_video(
                                 }
                             }
                         }
+                        // 支持 cross_transition_out 简写（cross_transition + cross_transition_frames + cross_transition_softness_px）
+                        if !so.contains_key("cross_transition_out") {
+                            if let Some(ct_str) = so.get("cross_transition").and_then(Value::as_str) {
+                                let frames = so.get("cross_transition_frames").and_then(Value::as_u64).unwrap_or(12);
+                                let soft = so.get("cross_transition_softness_px").and_then(Value::as_f64).unwrap_or(48.0);
+                                so.insert(
+                                    "cross_transition_out".to_owned(),
+                                    json!({
+                                        "kind": ct_str.trim().to_ascii_lowercase(),
+                                        "frames": frames,
+                                        "softness_px": soft
+                                    }),
+                                );
+                            }
+                        }
                         // 支持 transition_out 简写 { kind, duration_frames, color? } 与别名归一化
                         if let Some(to) = so.get_mut("transition_out").and_then(Value::as_object_mut) {
                             if let Some(k) = to.get("kind").and_then(Value::as_str).map(|s| s.to_ascii_lowercase()) {
@@ -4873,6 +4975,7 @@ pub(super) fn write_export_animation_video(
             project_path: None,
             project: Some(proj.clone()),
             transition_out: None,
+            cross_transition_out: None,
         });
         foley_cues.extend(wrap_seq.auto_generate_foley_cues(foley_ambience));
         // 若单镜头无转场且未指定环境音，则默认补一段柔和宣纸微风底噪，保证 auto_foley=true 必有成音
@@ -5957,5 +6060,97 @@ mod tests {
         assert_eq!(cam["ok"], json!(true));
         assert_eq!(cam["camera_preset_applied"], json!(true));
         assert!(cam["zoom_keyframes"].as_u64().unwrap_or(0) >= 2);
+    }
+
+    #[test]
+    fn mcp_track_clone_extrapolation_and_cross_transition_export() {
+        let mut ws = Workspace::in_memory(DocumentSettings::default());
+        ws.create_document(NewDocument::new("shot_x1", 160, 120), "agent:t", "s1")
+            .unwrap();
+        ws.create_document(NewDocument::new("shot_x2", 160, 120), "agent:t", "s1")
+            .unwrap();
+        let reg = ToolRegistry::full();
+        let mut ctx1 = ToolContext::new(&mut ws, "shot_x1", "agent:t", "s1");
+
+        assert_eq!(
+            reg.call(&mut ctx1, "create_animation", &json!({
+                "width": 160, "height": 120, "fps": 12, "total_frames": 18
+            }))["ok"],
+            json!(true)
+        );
+        let add_lead = reg.call(&mut ctx1, "add_animation_track", &json!({
+            "track_id": "lead_cloud",
+            "name": "主云",
+            "kind": "group"
+        }));
+        assert_eq!(add_lead["ok"], json!(true), "add_lead failed: {add_lead}");
+        // 设置 transform 关键帧 + ping_pong 外推
+        let set_kfs = reg.call(&mut ctx1, "set_animation_keyframe", &json!({
+            "target": "lead_cloud",
+            "keyframes": [
+                { "frame": 0, "transform": { "tx": 0.0 }, "easing": "ease_in_out_sine" },
+                { "frame": 6, "transform": { "tx": 60.0 }, "easing": "ease_out_quart" }
+            ]
+        }));
+        assert_eq!(set_kfs["ok"], json!(true), "set_kfs failed: {set_kfs}");
+        let set_ext = reg.call(&mut ctx1, "set_animation_keyframe", &json!({
+            "target": "lead_cloud",
+            "extrapolation": "ping_pong"
+        }));
+        assert_eq!(set_ext["ok"], json!(true), "set_ext failed: {set_ext}");
+        assert_eq!(set_ext["extrapolation"], json!("ping_pong"));
+
+        // 克隆轨道并做 time_offset + time_scale + reverse_keyframes
+        let cloned = reg.call(&mut ctx1, "add_animation_track", &json!({
+            "track_id": "echo_cloud",
+            "name": "跟云",
+            "clone_from_track_id": "lead_cloud",
+            "time_offset": 2.0,
+            "time_scale": 1.5,
+            "reverse_keyframes": true
+        }));
+        assert_eq!(cloned["ok"], json!(true), "clone_from_track_id failed: {cloned}");
+        assert_eq!(cloned["cloned_from"], json!("lead_cloud"));
+
+        let st = reg.call(&mut ctx1, "get_animation_state", &json!({ "include_json": true }));
+        let tracks = st["project"]["tracks"].as_array().unwrap();
+        let echo = tracks.iter().find(|t| t["id"] == "echo_cloud").unwrap();
+        assert_eq!(echo["transform"]["extrapolation"], json!("ping_pong"));
+        let echo_kfs = echo["transform"]["keyframes"].as_array().unwrap();
+        assert_eq!(echo_kfs.len(), 2);
+        // 原始 [0->0, 6->60] 反转后为 [0->60, 6->0]，再 *1.5 + 2.0 => [2.0->60, 11.0->0]
+        assert!((echo_kfs[0]["frame"].as_f64().unwrap() - 2.0).abs() < 1e-4);
+        assert!((echo_kfs[0]["value"]["tx"].as_f64().unwrap() - 60.0).abs() < 1e-4);
+        assert!((echo_kfs[1]["frame"].as_f64().unwrap() - 11.0).abs() < 1e-4);
+        assert!((echo_kfs[1]["value"]["tx"].as_f64().unwrap() - 0.0).abs() < 1e-4);
+
+        // 第二个镜头 + A/B cross_transition(ink_wash_dissolve) 导出验证
+        let mut ctx2 = ToolContext::new(&mut ws, "shot_x2", "agent:t", "s1");
+        assert_eq!(
+            reg.call(&mut ctx2, "create_animation", &json!({
+                "width": 160, "height": 120, "fps": 12, "total_frames": 12
+            }))["ok"],
+            json!(true)
+        );
+        let out_mp4 = std::env::temp_dir().join("yanshi_mcp_cross_trans_test.mp4");
+        let exp = reg.call(&mut ctx2, "export_animation_video", &json!({
+            "output_path": out_mp4.to_string_lossy(),
+            "shot_sequence": {
+                "title": "Cross Transition Test",
+                "shots": [
+                    {
+                        "id": "s1",
+                        "doc_id": "shot_x1",
+                        "cross_transition": "ink_wash_dissolve",
+                        "cross_transition_frames": 4,
+                        "cross_transition_softness_px": 24.0
+                    },
+                    { "id": "s2", "doc_id": "shot_x2" }
+                ]
+            }
+        }));
+        assert_eq!(exp["ok"], json!(true), "cross_transition export failed: {exp}");
+        assert!(out_mp4.exists(), "cross_transition MP4 should exist");
+        let _ = std::fs::remove_file(&out_mp4);
     }
 }
