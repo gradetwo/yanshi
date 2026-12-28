@@ -97,6 +97,22 @@ pub struct BoneDef {
     pub spring: Option<SpringBoneConfig>,
 }
 
+
+impl SpringBoneConfig {
+    /// 快捷创建轻柔风摆次级物理参数（适合围巾、衣带、尾巴、发丝）。
+    pub fn soft_sway(wind_x: f32, wind_hz: f32, seed: u64) -> Self {
+        Self {
+            stiffness: 18.0,
+            damping: 4.2,
+            gravity_y: 16.0,
+            wind_x,
+            wind_hz,
+            max_angle_deg: 42.0,
+            seed,
+        }
+    }
+}
+
 impl BoneDef {
     /// 将局部旋转角钳制在解剖学关节角度限位 `[min_angle_deg, max_angle_deg]` 内（自动处理 360° 环绕）。
     #[must_use]
@@ -562,6 +578,92 @@ pub struct SolvedBone {
     pub end_y: f32,
     pub world_angle_deg: f32,
     pub world_affine: Affine2D,
+}
+
+
+impl BoneDef {
+    /// 快捷构造一根 2D 骨骼（其余可选物理/缩放字段自动置默认，大幅降低 Agent 样板代码）。
+    pub fn new(
+        id: impl Into<String>,
+        parent: Option<&str>,
+        local_x: f32,
+        local_y: f32,
+        length: f32,
+        angle_deg: AnimTrack<f32>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            parent: parent.map(|s| s.to_string()),
+            local_x,
+            local_y,
+            length,
+            angle_deg,
+            rest_angle_deg: None,
+            offset_x: None,
+            offset_y: None,
+            scale_x: None,
+            scale_y: None,
+            min_angle_deg: None,
+            max_angle_deg: None,
+            spring: None,
+        }
+    }
+
+    pub fn with_spring(mut self, spring: SpringBoneConfig) -> Self {
+        self.spring = Some(spring);
+        self
+    }
+
+    pub fn with_offset_y(mut self, track: AnimTrack<f32>) -> Self {
+        self.offset_y = Some(track);
+        self
+    }
+
+    pub fn with_offset_x(mut self, track: AnimTrack<f32>) -> Self {
+        self.offset_x = Some(track);
+        self
+    }
+
+    pub fn with_angle_limits(mut self, min_deg: f32, max_deg: f32) -> Self {
+        self.min_angle_deg = Some(min_deg);
+        self.max_angle_deg = Some(max_deg);
+        self
+    }
+}
+
+impl Rig2D {
+    /// 创建一个空的 2D 层级骨骼系统，支持链式 `.with_bone()` / `.with_attachment()` 组装。
+    pub fn new() -> Self {
+        Self {
+            bones: Vec::new(),
+            ik_constraints: Vec::new(),
+            fabrik_constraints: Vec::new(),
+            foot_locks: Vec::new(),
+            attachments: Vec::new(),
+            pose_library: BTreeMap::new(),
+            pose_layers: Vec::new(),
+        }
+    }
+
+    pub fn with_bone(mut self, bone: BoneDef) -> Self {
+        self.bones.push(bone);
+        self
+    }
+
+    pub fn with_attachment(mut self, bone_id: impl Into<String>, z_order: i32, visual: BoneAttachmentShape) -> Self {
+        self.attachments.push(BoneAttachment {
+            bone_id: bone_id.into(),
+            z_order,
+            z_order_track: None,
+            visual,
+        });
+        self
+    }
+
+    pub fn with_ik(mut self, ik: TwoBoneIkConstraint) -> Self {
+        self.ik_constraints.push(ik);
+        self
+    }
 }
 
 impl Rig2D {

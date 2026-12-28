@@ -194,6 +194,13 @@ pub struct Keyframe<T> {
     pub easing: Easing,
 }
 
+impl<T> Keyframe<T> {
+    /// 快捷构造关键帧，减少样板结构体书写。
+    pub fn new(frame: f32, value: T, easing: Easing) -> Self {
+        Self { frame, value, easing }
+    }
+}
+
 /// 关键帧轨道（支持常量默认值与多关键帧插值）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnimTrack<T> {

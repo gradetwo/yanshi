@@ -5830,18 +5830,66 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
                     }
                 }
             }
+            TrackKind::WaterReflection { canvas_h, horizon_y, .. } => {
+                dynamic_tracks += 1;
+                if *horizon_y <= 0.0 || *horizon_y >= *canvas_h as f32 {
+                    layout_warnings.push(format!(
+                        "水面倒影轨道 `{}` 的 horizon_y={:.1} 超出画布高度 0..{}，倒影将不可见",
+                        t.id, horizon_y, canvas_h
+                    ));
+                }
+            }
+            TrackKind::ProceduralGauge { width, height, .. } => {
+                dynamic_tracks += 1;
+                if *width <= 0.0 || *height <= 0.0 {
+                    layout_warnings.push(format!(
+                        "程序化仪表轨道 `{}` 宽高非法 ({:.1}x{:.1})",
+                        t.id, width, height
+                    ));
+                }
+            }
+            TrackKind::Rigged { rig, .. } => {
+                dynamic_tracks += 1;
+                let ids: std::collections::HashSet<&str> = rig.bones.iter().map(|b| b.id.as_str()).collect();
+                for b in &rig.bones {
+                    if let Some(ref p) = b.parent {
+                        if !ids.contains(p.as_str()) {
+                            layout_warnings.push(format!(
+                                "骨骼轨道 `{}` 的骨骼 `{}` 引用了不存在的父骨骼 `{}`",
+                                t.id, b.id, p
+                            ));
+                        }
+                    }
+                }
+                for att in &rig.attachments {
+                    if !ids.contains(att.bone_id.as_str()) {
+                        layout_warnings.push(format!(
+                            "骨骼轨道 `{}` 的挂件引用了不存在的骨骼 `{}`",
+                            t.id, att.bone_id
+                        ));
+                    }
+                }
+            }
+            TrackKind::SlotSwitch { slots, cues, .. } => {
+                dynamic_tracks += 1;
+                for c in cues {
+                    if !slots.contains_key(&c.slot) {
+                        layout_warnings.push(format!(
+                            "口型/槽位切换轨道 `{}` 在第 {} 帧引用了未定义槽位 `{}`",
+                            t.id, c.frame, c.slot
+                        ));
+                        break;
+                    }
+                }
+            }
             TrackKind::CelSequence { .. }
             | TrackKind::VectorMorph { .. }
-            | TrackKind::Rigged { .. }
             | TrackKind::SymbolInstance { .. }
             | TrackKind::VideoClip { .. }
-            | TrackKind::SlotSwitch { .. }
             | TrackKind::Precomp { .. }
             | TrackKind::PointLight { .. }
-            | TrackKind::ProceduralGauge { .. }
             | TrackKind::Cable { .. }
             | TrackKind::RainGlass { .. }
-            | TrackKind::WaterReflection { .. }
             | TrackKind::Subtitle { .. } => {
                 dynamic_tracks += 1;
             }

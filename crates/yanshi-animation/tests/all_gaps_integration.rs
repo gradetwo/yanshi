@@ -1378,3 +1378,91 @@ fn diagnostics_catches_npr3d_turntable_and_missing_env_tint() {
     assert!(diag.layout_warnings.iter().any(|w| w.contains("turntable_360")));
     assert!(diag.layout_warnings.iter().any(|w| w.contains("env_tint")));
 }
+
+
+#[test]
+fn cross_genre_builders_speech_bubble_lipsync_ink_curve_and_diagnostics() {
+    use yanshi_animation::{
+        audit_project_diagnostics, AnimTrack, AnimationEngine, AnimationProject, BoneDef,
+        GaugeKind, InkStrokeClip, LipSyncTrackBuilder, Rig2D, SpeechBubbleBuilder,
+        SpeechBubbleStyle, SpringBoneConfig, Track, VectorShape,
+    };
+
+    // 1. SpeechBubbleBuilder + LipSyncTrackBuilder + InkStrokeClip::quadratic_brush_curve + ProceduralGauge theme
+    let mut tracks = vec![
+        Track::procedural_gauge(
+            "g1",
+            1,
+            320,
+            180,
+            GaugeKind::Oscilloscope,
+            20.0,
+            20.0,
+            140.0,
+            80.0,
+            AnimTrack::constant(0.6),
+        )
+        .with_gauge_colors([56, 240, 255, 255], [255, 72, 184, 255], [10, 14, 26, 255], [56, 230, 255, 255]),
+        LipSyncTrackBuilder::new(320, 180)
+            .slot_shapes("closed", vec![VectorShape::Circle { cx: 60.0, cy: 90.0, radius: 4.0, fill: [30, 30, 30, 255], stroke: None, stroke_width: 0.0 }])
+            .slot_shapes("open", vec![VectorShape::Circle { cx: 60.0, cy: 90.0, radius: 10.0, fill: [200, 50, 50, 255], stroke: None, stroke_width: 0.0 }])
+            .idle_slot("closed")
+            .speak_span(2, 12, &["open"], 2)
+            .build("lip", "lip", 5),
+        Track::ink_physics(
+            "ink",
+            6,
+            320,
+            180,
+            vec![InkStrokeClip::quadratic_brush_curve(
+                0,
+                6,
+                [40.0, 140.0],
+                [160.0, 110.0],
+                [280.0, 140.0],
+                12,
+                8.0,
+                "maobi-yanghao-wash",
+            )],
+        ),
+    ];
+    tracks.extend(
+        SpeechBubbleBuilder::new(320, 180, "Hello!", 120.0, 20.0, 160.0, 60.0)
+            .style(SpeechBubbleStyle::CyberHud)
+            .tail_at(90.0, 95.0)
+            .range(0, 15)
+            .pop_in(4)
+            .build_tracks("b1", 10),
+    );
+    let proj = AnimationProject::new("cross_genre_ok", 320, 180, 24, 16).with_tracks(tracks);
+    let diag = audit_project_diagnostics(&proj);
+    assert!(diag.layout_warnings.is_empty(), "unexpected warnings: {:?}", diag.layout_warnings);
+
+    let mut eng = AnimationEngine::new(proj);
+    let f0 = eng.render_frame(0);
+    let f6 = eng.render_frame(6);
+    assert_ne!(f0, f6, "cross-genre builders should animate across frames");
+
+    // 2. Diagnostics catch invalid WaterReflection horizon_y, dangling Rig2D parent, and dangling SlotSwitch cue
+    let bad_rig = Rig2D::new()
+        .with_bone(BoneDef::new("child", Some("missing_parent"), 0.0, 0.0, 20.0, AnimTrack::constant(0.0))
+            .with_spring(SpringBoneConfig::soft_sway(5.0, 1.0, 1)));
+    let bad_proj = AnimationProject::new("cross_genre_bad", 320, 180, 24, 12).with_tracks(vec![
+        Track::water_reflection("bad_water", 1, 320, 180, 260.0, 0.7),
+        Track {
+            id: "bad_rig".into(),
+            name: "bad_rig".into(),
+            z_index: 2,
+            content: yanshi_animation::TrackKind::Rigged { canvas_w: 320, canvas_h: 180, rig: bad_rig },
+            ..Default::default()
+        },
+        LipSyncTrackBuilder::new(320, 180)
+            .slot_shapes("closed", vec![])
+            .cue(3, "nonexistent_mouth")
+            .build("bad_lip", "bad_lip", 3),
+    ]);
+    let bad_diag = audit_project_diagnostics(&bad_proj);
+    assert!(bad_diag.layout_warnings.iter().any(|w| w.contains("bad_water")), "{:?}", bad_diag.layout_warnings);
+    assert!(bad_diag.layout_warnings.iter().any(|w| w.contains("missing_parent")), "{:?}", bad_diag.layout_warnings);
+    assert!(bad_diag.layout_warnings.iter().any(|w| w.contains("nonexistent_mouth")), "{:?}", bad_diag.layout_warnings);
+}

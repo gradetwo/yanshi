@@ -424,3 +424,59 @@ pub fn export_shot_sequence(
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
 }
+
+
+impl ShotClip {
+    /// 快捷创建内嵌镜头片段。
+    pub fn new(id: impl Into<String>, project: AnimationProject) -> Self {
+        let id_s = id.into();
+        Self {
+            id: id_s.clone(),
+            name: id_s,
+            project: Some(project),
+            project_path: None,
+            transition_out: None,
+        }
+    }
+
+    /// 为镜头末尾配置衔接下一镜头的转场。
+    pub fn with_transition(
+        mut self,
+        kind: crate::timeline::TransitionKind,
+        duration_frames: u32,
+        color: [u8; 4],
+    ) -> Self {
+        self.transition_out = Some(TransitionClip {
+            start_frame: 0.0,
+            end_frame: duration_frames as f32,
+            kind,
+            color,
+        });
+        self
+    }
+}
+
+impl ShotSequence {
+    /// 快捷创建多镜头串片工程，支持链式 `.with_shot(...)` 与 `.with_audio(...)`。
+    pub fn new(title: impl Into<String>, width: u32, height: u32, fps: u32) -> Self {
+        Self {
+            title: title.into(),
+            width,
+            height,
+            fps,
+            shots: Vec::new(),
+            global_subtitle: None,
+            audio_tracks: Vec::new(),
+        }
+    }
+
+    pub fn with_shot(mut self, shot: ShotClip) -> Self {
+        self.shots.push(shot);
+        self
+    }
+
+    pub fn with_audio(mut self, clip: AudioClip) -> Self {
+        self.audio_tracks.push(clip);
+        self
+    }
+}

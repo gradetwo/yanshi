@@ -23,6 +23,22 @@ pub enum FoleyKind {
     InkSplash,
     /// 日式/武侠竹筒敲击（鹿威/木梆清脆共鸣，适合转场或定格收尾）。
     BambooClack,
+    /// 雨夜窗玻璃细雨与低频环境铺底（适合赛博雨夜、室内咖啡馆、夜景空镜）。
+    RainAmbience,
+    /// 温暖模拟合成器五度和弦铺底（适合赛博/复古 Motion Graphics 与科技宣传片）。
+    SynthPad,
+    /// 120 BPM 脉冲模拟合成器低音（适合数据 HUD、动态图形节奏推进）。
+    SynthBassPulse,
+    /// 赛博/HUD 双音确认提示音（适合仪表激活、按钮弹窗、数据加载完成）。
+    UiBeep,
+    /// 电影感平滑风切转场音（适合 BlurSlide / ZoomBlur / Wipe 切镜）。
+    WhooshTransition,
+    /// 2D 角色对话气泡轻快拟声发声（复古动画/游戏对话弹泡同步）。
+    SpeechBlip,
+    /// 卡通气泡弹出/喜剧感叹音效（高频上滑波普弹跳音）。
+    ComicPop,
+    /// 港口/灯塔黄铜雾钟余韵（FM 金属钟鸣，适合海港/绘本/回忆开场）。
+    HarborBell,
 }
 
 /// 单个时间轴音效事件。
@@ -234,6 +250,148 @@ pub fn render_foley_wav(
                     right[start_idx + i] += s * gr;
                 }
             }
+            FoleyKind::RainAmbience => {
+                let len_sec = if cue.duration_sec > 0.1 { cue.duration_sec } else { dur };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let mut lp1_l = 0.0f32;
+                let mut lp2_l = 0.0f32;
+                let mut lp1_r = 0.0f32;
+                let mut lp2_r = 0.0f32;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let env = (t / 0.5).min(1.0) * ((len_sec - t) / 0.6).clamp(0.0, 1.0);
+                    let nl = rng.next_f32();
+                    let nr = rng.next_f32();
+                    lp1_l += 0.22 * (nl - lp1_l);
+                    lp2_l += 0.03 * (nl - lp2_l);
+                    lp1_r += 0.22 * (nr - lp1_r);
+                    lp2_r += 0.03 * (nr - lp2_r);
+                    let drop_phase = (t * 7.5 + ci as f32 * 0.23).fract();
+                    let drop = (-drop_phase * 55.0).exp()
+                        * (tau * (1550.0 + ((ci % 5) as f32) * 190.0) * pitch * t).sin()
+                        * 0.07;
+                    left[start_idx + i] += ((lp1_l - lp2_l) * 0.36 + lp2_l * 0.20 + drop) * env * gl;
+                    right[start_idx + i] += ((lp1_r - lp2_r) * 0.36 + lp2_r * 0.20 + drop * 0.8) * env * gr;
+                }
+            }
+            FoleyKind::SynthPad => {
+                let len_sec = if cue.duration_sec > 0.1 { cue.duration_sec } else { dur };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let root = 110.0 * pitch;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let env = (t / 0.65).min(1.0) * ((len_sec - t) / 0.85).clamp(0.0, 1.0);
+                    let lfo = 0.55 + 0.45 * (tau * 0.35 * t).sin();
+                    let sl = (tau * root * t).sin() * 0.36
+                        + (tau * root * 1.004 * t).sin() * 0.22
+                        + (tau * root * 1.498 * t).sin() * 0.22
+                        + (tau * root * 2.0 * t).sin() * 0.14 * lfo;
+                    let sr_sig = (tau * root * t).sin() * 0.36
+                        + (tau * root * 0.996 * t).sin() * 0.22
+                        + (tau * root * 1.502 * t).sin() * 0.22
+                        + (tau * root * 2.0 * t).sin() * 0.14 * lfo;
+                    left[start_idx + i] += sl * 0.48 * env * gl;
+                    right[start_idx + i] += sr_sig * 0.48 * env * gr;
+                }
+            }
+            FoleyKind::SynthBassPulse => {
+                let len_sec = if cue.duration_sec > 0.1 { cue.duration_sec } else { 4.0 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let base_f = 55.0 * pitch;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let env = (t / 0.12).min(1.0) * ((len_sec - t) / 0.3).clamp(0.0, 1.0);
+                    let beat_t = (t * 2.0).fract();
+                    let gate = (-beat_t * 7.2).exp();
+                    let s = ((tau * base_f * t).sin() * 0.65
+                        + (tau * base_f * 2.0 * t).sin() * 0.28 * gate
+                        + (tau * base_f * 3.0 * t).sin() * 0.12 * gate * gate)
+                        * gate
+                        * 0.58
+                        * env;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::UiBeep => {
+                let len_sec = if cue.duration_sec > 0.03 { cue.duration_sec } else { 0.18 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let env = (t / 0.006).min(1.0) * (-t * 20.0).exp();
+                    let f = if t < 0.06 { 880.0 * pitch } else { 1318.5 * pitch };
+                    let s = ((tau * f * t).sin() * 0.72 + (tau * f * 2.0 * t).sin() * 0.18) * env * 0.52;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::WhooshTransition => {
+                let len_sec = if cue.duration_sec > 0.05 { cue.duration_sec } else { 0.45 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let mut lp1 = 0.0f32;
+                let mut lp2 = 0.0f32;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let norm = (t / len_sec).clamp(0.0, 1.0);
+                    let bell = (std::f32::consts::PI * norm).sin();
+                    let cutoff = 0.04 + 0.30 * bell;
+                    let wn = rng.next_f32();
+                    lp1 += cutoff * (wn - lp1);
+                    lp2 += (cutoff * 0.35) * (lp1 - lp2);
+                    let s = ((lp1 - lp2) * 1.15 + (tau * (180.0 + 440.0 * norm) * pitch * t).sin() * 0.14) * bell * 0.62;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::SpeechBlip => {
+                let len_sec = if cue.duration_sec > 0.05 { cue.duration_sec } else { 0.9 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let syl = (t * 10.5).floor() as u32;
+                    let st = (t * 10.5).fract();
+                    let env = (st / 0.08).min(1.0) * (-st * 7.5).exp();
+                    let fade_out = ((len_sec - t) / 0.08).clamp(0.0, 1.0);
+                    let f = (380.0 + ((syl.wrapping_mul(73) + ci as u32 * 19) % 5) as f32 * 52.0) * pitch;
+                    let s = ((tau * f * t).sin() * 0.65
+                        + (tau * f * 2.0 * t).sin() * 0.25
+                        + (tau * f * 3.0 * t).sin() * 0.10)
+                        * env
+                        * fade_out
+                        * 0.45;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::ComicPop => {
+                let len_sec = if cue.duration_sec > 0.03 { cue.duration_sec } else { 0.16 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let env = (t / 0.005).min(1.0) * (-t * 28.0).exp();
+                    let f = (260.0 + t * 2300.0) * pitch;
+                    let s = ((tau * f * t).sin() * 0.8 + (tau * f * 1.5 * t).sin() * 0.2) * env * 0.68;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::HarborBell => {
+                let len_sec = if cue.duration_sec > 0.1 { cue.duration_sec } else { 2.2 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let f = 293.66 * pitch;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let env = (t / 0.012).min(1.0) * (-t * 1.65).exp();
+                    let mod_sig = (tau * f * 2.41 * t).sin() * (-t * 3.5).exp() * 1.8;
+                    let s = ((tau * f * t + mod_sig).sin() * 0.58
+                        + (tau * f * 2.0 * t).sin() * 0.24 * (-t * 2.6).exp()
+                        + (tau * f * 3.12 * t).sin() * 0.12 * (-t * 4.5).exp())
+                        * env
+                        * 0.62;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
         }
     }
 
@@ -296,6 +454,14 @@ mod tests {
             FoleyCue::new(FoleyKind::SwordSlash, 0.6).pan(0.3),
             FoleyCue::new(FoleyKind::ImpactBoom, 0.72),
             FoleyCue::new(FoleyKind::BambooClack, 1.1),
+            FoleyCue::new(FoleyKind::RainAmbience, 0.0).duration(1.5).gain(0.25),
+            FoleyCue::new(FoleyKind::SynthPad, 0.0).duration(1.5).gain(0.3),
+            FoleyCue::new(FoleyKind::SynthBassPulse, 0.0).duration(1.5).gain(0.35),
+            FoleyCue::new(FoleyKind::UiBeep, 0.3),
+            FoleyCue::new(FoleyKind::WhooshTransition, 0.5),
+            FoleyCue::new(FoleyKind::SpeechBlip, 0.7).duration(0.5),
+            FoleyCue::new(FoleyKind::ComicPop, 0.9),
+            FoleyCue::new(FoleyKind::HarborBell, 0.1).duration(1.2),
         ];
         let clip = render_foley_wav(&cues, 1.5, &out).expect("render foley wav");
         assert_eq!(clip.path, out.to_string_lossy());

@@ -2022,8 +2022,12 @@ pub struct TextTrackBuilder {
     stagger_mode: TextStaggerMode,
     stagger_start_frame: u32,
     stagger_delay_frames: f32,
+    max_width: Option<f32>,
     in_frame: Option<u32>,
     out_frame: Option<u32>,
+    outer_glow: Option<crate::text_and_fx::OuterGlow>,
+    drop_shadow: Option<crate::text_and_fx::DropShadow>,
+    blend_mode: BlendMode,
 }
 
 impl TextTrackBuilder {
@@ -2044,8 +2048,12 @@ impl TextTrackBuilder {
             stagger_mode: TextStaggerMode::None,
             stagger_start_frame: 0,
             stagger_delay_frames: 3.0,
+            max_width: None,
             in_frame: None,
             out_frame: None,
+            outer_glow: None,
+            drop_shadow: None,
+            blend_mode: BlendMode::default(),
         }
     }
 
@@ -2071,11 +2079,36 @@ impl TextTrackBuilder {
         self
     }
 
+    pub fn max_width(mut self, w: f32) -> Self {
+        self.max_width = Some(w);
+        self
+    }
+
+    pub fn outer_glow(mut self, color: [u8; 4], radius: f32, intensity: f32) -> Self {
+        self.outer_glow = Some(crate::text_and_fx::OuterGlow { color, radius_px: radius, intensity });
+        self
+    }
+
+    pub fn drop_shadow(mut self, color: [u8; 4], offset_x: f32, offset_y: f32, blur_radius: f32) -> Self {
+        self.drop_shadow = Some(crate::text_and_fx::DropShadow { color, dx: offset_x, dy: offset_y, blur_px: blur_radius });
+        self
+    }
+
+    pub fn blend_mode(mut self, mode: BlendMode) -> Self {
+        self.blend_mode = mode;
+        self
+    }
+
     pub fn build(self, id: impl Into<String>, name: impl Into<String>, z_index: i32) -> Track {
+        let mut effects = LayerEffects::default();
+        effects.glow = self.outer_glow;
+        effects.drop_shadow = self.drop_shadow;
         Track {
             id: id.into(),
             name: name.into(),
             z_index,
+            blend_mode: self.blend_mode,
+            effects,
             in_frame: self.in_frame,
             out_frame: self.out_frame,
             content: TrackKind::Text {
@@ -2097,7 +2130,7 @@ impl TextTrackBuilder {
                 typewriter: false,
                 typewriter_start_frame: 0,
                 typewriter_chars_per_sec: 12.0,
-                max_width: None,
+                max_width: self.max_width,
                 stagger_mode: self.stagger_mode,
                 stagger_start_frame: self.stagger_start_frame,
                 stagger_delay_frames: self.stagger_delay_frames,
@@ -2298,4 +2331,743 @@ impl Default for WindWarp {
 
 fn default_speed_scale() -> f32 {
     1.0
+}
+
+
+// ── 跨类型动画高阶构建器（漫画对话气泡、口型切换、水墨曲线、动效/氛围轨道快捷构造） ──
+
+impl InkStrokeClip {
+    /// 基于二次贝塞尔曲线自动采样生成带自然起笔/收笔压感渐变的真物理水墨笔触，避免手写数十个 `[x, y, pressure]` 点。
+    #[allow(clippy::too_many_arguments)]
+    pub fn quadratic_brush_curve(
+        start_frame: u32,
+        draw_frames: u32,
+        p0: [f32; 2],
+        p1: [f32; 2],
+        p2: [f32; 2],
+        samples: usize,
+        size_px: f32,
+        brush_name: impl Into<String>,
+    ) -> Self {
+        let n = samples.max(4);
+        let mut points = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = i as f32 / (n - 1) as f32;
+            let u = 1.0 - t;
+            let x = u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0];
+            let y = u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1];
+            // 起笔蓄力 -> 中锋饱满 -> 收笔出锋
+            let pressure = (0.35 + 0.65 * (std::f32::consts::PI * t).sin().powf(0.65)).clamp(0.2, 1.0);
+            points.push([x, y, pressure]);
+        }
+        Self {
+            start_frame,
+            draw_frames: draw_frames.max(1),
+            points,
+            size_px,
+            brush_name: brush_name.into(),
+            tip_rgb: [18, 20, 24],
+            belly_rgb: [46, 52, 60],
+            tip_ink: 0.92,
+            belly_ink: 0.56,
+            water: 0.44,
+            pigment_type: default_pigment(),
+            evolve_steps: 2,
+        }
+    }
+}
+
+/// 漫画/动画对话气泡视觉风格。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeechBubbleStyle {
+    /// 经典白底深墨描边圆角漫画气泡。
+    Classic,
+    /// 赛博/HUD 深色半透明霓虹边框对话框。
+    CyberHud,
+    /// 暖纸感绘本对白气泡。
+    Storybook,
+}
+
+/// 漫画/动画对话气泡一键构建器：自动同步气泡底板、指向说话者的尾巴、居中文本与弹性弹出动画。
+#[derive(Debug, Clone)]
+pub struct SpeechBubbleBuilder {
+    canvas_w: u32,
+    canvas_h: u32,
+    text: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    tail_tip: Option<[f32; 2]>,
+    style: SpeechBubbleStyle,
+    font_size: f32,
+    in_frame: u32,
+    out_frame: u32,
+    pop_in_frames: u32,
+    fill: Option<[u8; 4]>,
+    stroke: Option<[u8; 4]>,
+    text_color: Option<[u8; 4]>,
+}
+
+impl SpeechBubbleBuilder {
+    pub fn new(
+        canvas_w: u32,
+        canvas_h: u32,
+        text: impl Into<String>,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    ) -> Self {
+        Self {
+            canvas_w,
+            canvas_h,
+            text: text.into(),
+            x,
+            y,
+            w: w.max(60.0),
+            h: h.max(40.0),
+            tail_tip: None,
+            style: SpeechBubbleStyle::Classic,
+            font_size: 28.0,
+            in_frame: 0,
+            out_frame: 71,
+            pop_in_frames: 7,
+            fill: None,
+            stroke: None,
+            text_color: None,
+        }
+    }
+
+    pub fn tail_at(mut self, tip_x: f32, tip_y: f32) -> Self {
+        self.tail_tip = Some([tip_x, tip_y]);
+        self
+    }
+
+    pub fn style(mut self, style: SpeechBubbleStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    pub fn font_size(mut self, sz: f32) -> Self {
+        self.font_size = sz;
+        self
+    }
+
+    pub fn range(mut self, in_f: u32, out_f: u32) -> Self {
+        self.in_frame = in_f;
+        self.out_frame = out_f;
+        self
+    }
+
+    pub fn pop_in(mut self, frames: u32) -> Self {
+        self.pop_in_frames = frames;
+        self
+    }
+
+    pub fn colors(mut self, fill: [u8; 4], stroke: [u8; 4], text_color: [u8; 4]) -> Self {
+        self.fill = Some(fill);
+        self.stroke = Some(stroke);
+        self.text_color = Some(text_color);
+        self
+    }
+
+    /// 生成同步的 `[气泡底板轨道, 对白文字轨道]`，可直接 `tracks.extend(...)` 接入项目。
+    pub fn build_tracks(self, id_prefix: &str, base_z_index: i32) -> Vec<Track> {
+        let (def_fill, def_stroke, def_text, corner_rx) = match self.style {
+            SpeechBubbleStyle::Classic => ([252, 250, 245, 246], [28, 30, 38, 255], [24, 26, 34, 255], 24.0),
+            SpeechBubbleStyle::CyberHud => ([14, 22, 38, 232], [56, 232, 255, 255], [225, 248, 255, 255], 10.0),
+            SpeechBubbleStyle::Storybook => ([252, 243, 224, 246], [96, 68, 46, 255], [58, 40, 26, 255], 28.0),
+        };
+        let fill = self.fill.unwrap_or(def_fill);
+        let stroke = self.stroke.unwrap_or(def_stroke);
+        let text_color = self.text_color.unwrap_or(def_text);
+
+        let mut shapes = Vec::new();
+        // 先画指向尾巴（被圆角底板盖住根部接缝，轮廓自然）
+        if let Some([tx, ty]) = self.tail_tip {
+                        let cy = self.y + self.h * 0.5;
+            let bx = tx.clamp(self.x + 28.0, self.x + self.w - 28.0);
+            let by = if ty >= cy { self.y + self.h - 4.0 } else { self.y + 4.0 };
+            let half_base = (self.w * 0.08).clamp(12.0, 24.0);
+            let p1 = [(bx - half_base).max(self.x + 12.0), by];
+            let p2 = [(bx + half_base).min(self.x + self.w - 12.0), by];
+            let tip = [tx.clamp(2.0, self.canvas_w as f32 - 2.0), ty.clamp(2.0, self.canvas_h as f32 - 2.0)];
+            shapes.push(VectorShape::Polygon {
+                points: vec![p1, p2, tip],
+                fill,
+                stroke: Some(stroke),
+                stroke_width: 3.2,
+            });
+        }
+        shapes.push(VectorShape::RoundedRect {
+            x: self.x.max(2.0),
+            y: self.y.max(2.0),
+            w: self.w,
+            h: self.h,
+            rx: corner_rx,
+            fill,
+            stroke: Some(stroke),
+            stroke_width: 3.2,
+        });
+
+        let pivot_x = self.x + self.w * 0.5;
+        let pivot_y = self.y + self.h * 0.5;
+        let tf = if self.pop_in_frames > 0 {
+            let f0 = self.in_frame as f32;
+            let f_peak = f0 + (self.pop_in_frames as f32) * 0.65;
+            let f_end = f0 + self.pop_in_frames as f32;
+            let make_tf = |s: f32| Transform2D {
+                tx: 0.0,
+                ty: 0.0,
+                sx: s,
+                sy: s,
+                rot_deg: 0.0,
+                skew_x_deg: 0.0,
+                skew_y_deg: 0.0,
+                pivot_x,
+                pivot_y,
+                opacity: 1.0,
+            };
+            AnimTrack {
+                default_value: make_tf(1.0),
+                keyframes: vec![
+                    crate::keyframe::Keyframe::new(f0, make_tf(0.18), Easing::EaseOutCubic),
+                    crate::keyframe::Keyframe::new(f_peak, make_tf(1.07), Easing::EaseOutCubic),
+                    crate::keyframe::Keyframe::new(f_end, make_tf(1.0), Easing::EaseInOutCubic),
+                ],
+            }
+        } else {
+            AnimTrack::constant(Transform2D::default())
+        };
+
+        let mut bubble_effects = LayerEffects::default();
+        bubble_effects.drop_shadow = Some(crate::text_and_fx::DropShadow {
+            color: [10, 14, 24, 90],
+            dx: 0.0,
+            dy: 6.0,
+            blur_px: 10.0,
+        });
+
+        let bubble_track = Track {
+            id: format!("{id_prefix}_bg"),
+            name: format!("{id_prefix}_bg"),
+            z_index: base_z_index,
+            in_frame: Some(self.in_frame),
+            out_frame: Some(self.out_frame),
+            transform: tf.clone(),
+            effects: bubble_effects,
+            content: TrackKind::StaticShapes {
+                canvas_w: self.canvas_w,
+                canvas_h: self.canvas_h,
+                shapes,
+            },
+            ..Default::default()
+        };
+
+        let line_count = self.text.lines().count().max(1) as f32;
+        let total_text_h = (line_count - 1.0) * self.font_size * 1.2 + self.font_size;
+        let text_y = self.y + ((self.h - total_text_h) * 0.5).max(8.0);
+        let mut text_track = TextTrackBuilder::new(
+            self.canvas_w,
+            self.canvas_h,
+            self.text,
+            self.x + self.w * 0.5,
+            text_y,
+        )
+        .font_size(self.font_size)
+        .color(text_color)
+        .align(TextAlign::Center)
+        .max_width((self.w - 36.0).max(60.0))
+        .range(self.in_frame, self.out_frame)
+        .build(format!("{id_prefix}_txt"), format!("{id_prefix}_txt"), base_z_index + 1);
+        text_track.transform = tf;
+
+        vec![bubble_track, text_track]
+    }
+}
+
+/// 2D 角色对话口型与表情切换（`TrackKind::SlotSwitch`）流式构建器。
+#[derive(Debug, Clone)]
+pub struct LipSyncTrackBuilder {
+    canvas_w: u32,
+    canvas_h: u32,
+    slots: std::collections::BTreeMap<String, SlotAsset>,
+    cues: Vec<SlotCue>,
+    idle_slot: Option<String>,
+}
+
+impl LipSyncTrackBuilder {
+    pub fn new(canvas_w: u32, canvas_h: u32) -> Self {
+        Self {
+            canvas_w,
+            canvas_h,
+            slots: std::collections::BTreeMap::new(),
+            cues: Vec::new(),
+            idle_slot: None,
+        }
+    }
+
+    pub fn slot_shapes(mut self, name: impl Into<String>, shapes: Vec<VectorShape>) -> Self {
+        self.slots.insert(name.into(), SlotAsset::Shapes { shapes });
+        self
+    }
+
+    pub fn slot_file(mut self, name: impl Into<String>, path: impl Into<String>) -> Self {
+        self.slots.insert(
+            name.into(),
+            SlotAsset::Bitmap {
+                file_path: Some(path.into()),
+                rgba_b64: None,
+                width: 0,
+                height: 0,
+            },
+        );
+        self
+    }
+
+    pub fn slot_rgba_b64(mut self, name: impl Into<String>, width: u32, height: u32, rgba_b64: String) -> Self {
+        self.slots.insert(
+            name.into(),
+            SlotAsset::Bitmap {
+                file_path: None,
+                rgba_b64: Some(rgba_b64),
+                width,
+                height,
+            },
+        );
+        self
+    }
+
+    pub fn idle_slot(mut self, name: impl Into<String>) -> Self {
+        self.idle_slot = Some(name.into());
+        self
+    }
+
+    pub fn cue(mut self, frame: u32, slot_name: impl Into<String>) -> Self {
+        self.cues.push(SlotCue {
+            frame: frame as f32,
+            slot: slot_name.into(),
+        });
+        self
+    }
+
+    /// 在 `[start_frame, end_frame]` 对话区间内自动按节拍循环切换口型槽位，结束后自动闭合回 `idle_slot`。
+    pub fn speak_span(
+        mut self,
+        start_frame: u32,
+        end_frame: u32,
+        open_slots: &[&str],
+        cadence_frames: u32,
+    ) -> Self {
+        if open_slots.is_empty() || end_frame <= start_frame {
+            return self;
+        }
+        let step = cadence_frames.max(2);
+        let idle = self.idle_slot.clone().unwrap_or_else(|| open_slots[0].to_string());
+        let mut f = start_frame;
+        let mut idx = 0usize;
+        while f < end_frame {
+            let slot = if idx % 3 == 2 {
+                idle.clone()
+            } else {
+                open_slots[(idx + (idx / 3)) % open_slots.len()].to_string()
+            };
+            self.cues.push(SlotCue { frame: f as f32, slot });
+            f = f.saturating_add(step);
+            idx += 1;
+        }
+        self.cues.push(SlotCue {
+            frame: end_frame as f32,
+            slot: idle,
+        });
+        self
+    }
+
+    pub fn build(mut self, id: impl Into<String>, name: impl Into<String>, z_index: i32) -> Track {
+        self.cues.sort_by(|a, b| a.frame.partial_cmp(&b.frame).unwrap_or(std::cmp::Ordering::Equal));
+        Track {
+            id: id.into(),
+            name: name.into(),
+            z_index,
+            content: TrackKind::SlotSwitch {
+                canvas_w: self.canvas_w,
+                canvas_h: self.canvas_h,
+                slots: self.slots,
+                cues: self.cues,
+                default_slot: self.idle_slot,
+            },
+            ..Default::default()
+        }
+    }
+}
+
+// ── Motion Graphics / 氛围 / 物理仪表快捷 Track 构造器 ──
+
+impl Track {
+    /// 快捷创建程序化仪表轨道（VU 表 / 合成器旋钮 / CRT 示波器 / 极简进度条）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn procedural_gauge(
+        id: impl Into<String>,
+        z_index: i32,
+        canvas_w: u32,
+        canvas_h: u32,
+        gauge_kind: crate::atmosphere_and_gauges::GaugeKind,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        value: AnimTrack<f32>,
+    ) -> Self {
+        let id_s = id.into();
+        Track {
+            id: id_s.clone(),
+            name: id_s,
+            z_index,
+            content: TrackKind::ProceduralGauge {
+                canvas_w,
+                canvas_h,
+                gauge_kind,
+                x,
+                y,
+                width,
+                height,
+                value,
+                primary_color: default_gauge_primary(),
+                accent_color: default_gauge_accent(),
+                bg_color: default_gauge_bg(),
+                outline_color: default_gauge_outline(),
+                seed: default_particle_seed(),
+            },
+            ..Default::default()
+        }
+    }
+
+    /// 覆盖程序化仪表的配色主题（如深色赛博 CRT 示波器、霓虹旋钮、暖金表盘）。
+    pub fn with_gauge_colors(
+        mut self,
+        primary: [u8; 4],
+        accent: [u8; 4],
+        bg: [u8; 4],
+        outline: [u8; 4],
+    ) -> Self {
+        if let TrackKind::ProceduralGauge {
+            primary_color,
+            accent_color,
+            bg_color,
+            outline_color,
+            ..
+        } = &mut self.content
+        {
+            *primary_color = primary;
+            *accent_color = accent;
+            *bg_color = bg;
+            *outline_color = outline;
+        }
+        self
+    }
+
+    /// 快捷创建垂挂物理电缆/合成器跳线轨道。
+    #[allow(clippy::too_many_arguments)]
+    pub fn cable(
+        id: impl Into<String>,
+        z_index: i32,
+        canvas_w: u32,
+        canvas_h: u32,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        sag_px: f32,
+        color: [u8; 4],
+    ) -> Self {
+        let id_s = id.into();
+        Track {
+            id: id_s.clone(),
+            name: id_s,
+            z_index,
+            content: TrackKind::Cable {
+                canvas_w,
+                canvas_h,
+                x0,
+                y0,
+                x1,
+                y1,
+                sag_px,
+                sway_amp: default_cable_sway(),
+                sway_hz: default_cable_hz(),
+                thickness: default_cable_thick(),
+                color,
+                outline_color: Some([12, 16, 26, 220]),
+                seed: default_particle_seed(),
+            },
+            ..Default::default()
+        }
+    }
+
+    /// 快捷创建动态点光源（支持 Add/Screen 混合与自然微闪）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn point_light(
+        id: impl Into<String>,
+        z_index: i32,
+        canvas_w: u32,
+        canvas_h: u32,
+        x: f32,
+        y: f32,
+        radius: f32,
+        color: [u8; 4],
+        intensity: f32,
+    ) -> Self {
+        let id_s = id.into();
+        Track {
+            id: id_s.clone(),
+            name: id_s,
+            z_index,
+            blend_mode: BlendMode::Add,
+            content: TrackKind::PointLight {
+                canvas_w,
+                canvas_h,
+                x,
+                y,
+                radius,
+                color,
+                intensity,
+                intensity_keyframes: None,
+                flicker_hz: 1.8,
+                flicker_amp: 0.08,
+                falloff_power: 2.0,
+                seed: default_particle_seed(),
+            },
+            ..Default::default()
+        }
+    }
+
+    /// 快捷创建雨滴玻璃折射与散景光斑轨道。
+    pub fn rain_glass(
+        id: impl Into<String>,
+        z_index: i32,
+        canvas_w: u32,
+        canvas_h: u32,
+        drop_count: u32,
+        intensity: f32,
+    ) -> Self {
+        let id_s = id.into();
+        Track {
+            id: id_s.clone(),
+            name: id_s,
+            z_index,
+            blend_mode: BlendMode::Screen,
+            content: TrackKind::RainGlass {
+                canvas_w,
+                canvas_h,
+                drop_count,
+                speed: 1.0,
+                streak_length: default_rain_streak_len(),
+                refraction_tint: default_rain_refraction(),
+                bokeh_tint: default_rain_bokeh(),
+                intensity,
+                seed: default_particle_seed(),
+            },
+            ..Default::default()
+        }
+    }
+
+    /// 快捷创建屏幕空间水面倒影与动态波纹轨道。
+    pub fn water_reflection(
+        id: impl Into<String>,
+        z_index: i32,
+        canvas_w: u32,
+        canvas_h: u32,
+        horizon_y: f32,
+        reflection_strength: f32,
+    ) -> Self {
+        let id_s = id.into();
+        Track {
+            id: id_s.clone(),
+            name: id_s,
+            z_index,
+            content: TrackKind::WaterReflection {
+                canvas_w,
+                canvas_h,
+                horizon_y,
+                ripple_amp: default_ripple_amp(),
+                ripple_freq: default_ripple_freq(),
+                ripple_speed: 1.0,
+                tint: default_water_tint(),
+                reflection_strength,
+                sheen_strength: default_water_sheen(),
+            },
+            ..Default::default()
+        }
+    }
+
+    /// 快捷创建百叶窗/树影/窗格投影轨道（默认 Multiply 混合）。
+    pub fn gobo_shadow(
+        id: impl Into<String>,
+        z_index: i32,
+        canvas_w: u32,
+        canvas_h: u32,
+        pattern: crate::atmosphere_and_gauges::GoboPattern,
+        angle_deg: f32,
+        spacing_px: f32,
+    ) -> Self {
+        let id_s = id.into();
+        Track {
+            id: id_s.clone(),
+            name: id_s,
+            z_index,
+            blend_mode: BlendMode::Multiply,
+            content: TrackKind::GoboShadow {
+                canvas_w,
+                canvas_h,
+                pattern,
+                angle_deg,
+                spacing_px,
+                bar_width_px: (spacing_px * 0.34).max(8.0),
+                softness_px: default_gobo_soft(),
+                shadow_color: default_gobo_color(),
+                drift_speed: 8.0,
+            },
+            ..Default::default()
+        }
+    }
+
+    /// 快捷创建丁达尔体积光束轨道（默认 Screen 混合）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn volumetric_rays(
+        id: impl Into<String>,
+        z_index: i32,
+        canvas_w: u32,
+        canvas_h: u32,
+        origin_x: f32,
+        origin_y: f32,
+        angle_deg: f32,
+        color: [u8; 4],
+    ) -> Self {
+        let id_s = id.into();
+        Track {
+            id: id_s.clone(),
+            name: id_s,
+            z_index,
+            blend_mode: BlendMode::Screen,
+            content: TrackKind::VolumetricRays {
+                canvas_w,
+                canvas_h,
+                origin_x,
+                origin_y,
+                angle_deg,
+                spread_deg: default_rays_spread(),
+                ray_count: default_rays_count(),
+                length: default_rays_len(),
+                color,
+                intensity: 0.72,
+                shimmer_hz: default_rays_shimmer(),
+                dust_strength: default_rays_dust(),
+                seed: default_particle_seed(),
+            },
+            ..Default::default()
+        }
+    }
+
+
+    /// 快捷创建真物理水墨宣纸轨道（默认生宣 + 湿墨实时晕染）。
+    pub fn ink_physics(
+        id: impl Into<String>,
+        z_index: i32,
+        canvas_w: u32,
+        canvas_h: u32,
+        strokes: Vec<InkStrokeClip>,
+    ) -> Self {
+        let id_s = id.into();
+        Track {
+            id: id_s.clone(),
+            name: id_s,
+            z_index,
+            content: TrackKind::InkPhysics {
+                canvas_w,
+                canvas_h,
+                seed: 42,
+                paper_kind: "sheng_xuan".to_string(),
+                live_wet_bloom: true,
+                bloom_substeps_per_frame: 1,
+                advection_px_per_frame: [0.0, 0.0],
+                strokes,
+            },
+            ..Default::default()
+        }
+    }
+
+    /// 快捷创建飘动烟雾/咖啡热气/霓虹薄雾轨道。
+    #[allow(clippy::too_many_arguments)]
+    pub fn smoke_flow(
+        id: impl Into<String>,
+        z_index: i32,
+        canvas_w: u32,
+        canvas_h: u32,
+        primary_color: [u8; 4],
+        secondary_color: [u8; 4],
+        density: f32,
+        region: Option<[f32; 4]>,
+    ) -> Self {
+        let id_s = id.into();
+        Track {
+            id: id_s.clone(),
+            name: id_s,
+            z_index,
+            blend_mode: BlendMode::Screen,
+            content: TrackKind::SmokeFlow {
+                canvas_w,
+                canvas_h,
+                primary_color,
+                secondary_color,
+                flow_x: 16.0,
+                flow_y: -26.0,
+                scale: default_smoke_scale(),
+                turbulence: 1.0,
+                density,
+                region,
+                seed: default_particle_seed(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+
+impl AnimationProject {
+    /// 快捷创建单镜头工程（自动居中摄影机并填充默认后处理与宣纸参数，消除样板结构体错误）。
+    pub fn new(title: impl Into<String>, width: u32, height: u32, fps: u32, total_frames: u32) -> Self {
+        Self {
+            title: title.into(),
+            width,
+            height,
+            fps,
+            total_frames,
+            background_rgba: [12, 14, 22, 255],
+            paper_lock: PaperLockMode::WorldSpace,
+            paper_grain_strength: 0.0,
+            camera: Camera2D::centered(width, height),
+            tracks: Vec::new(),
+            markers: Vec::new(),
+            post_process: PostProcess::default(),
+            post_process_keyframes: Vec::new(),
+            transitions: Vec::new(),
+            variables: std::collections::HashMap::new(),
+        }
+    }
+
+    pub fn with_background(mut self, rgba: [u8; 4]) -> Self {
+        self.background_rgba = rgba;
+        self
+    }
+
+    pub fn with_tracks(mut self, tracks: Vec<Track>) -> Self {
+        self.tracks = tracks;
+        self
+    }
+
+    pub fn with_post_process(mut self, pp: PostProcess) -> Self {
+        self.post_process = pp;
+        self
+    }
 }

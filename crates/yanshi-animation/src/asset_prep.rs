@@ -991,6 +991,8 @@ pub fn slice_character_sheet_auto(
                 }
             }
         }
+        // 自动清理姿态内部被手臂/武器围住的封闭白洞（如举剑与衣袖间的白色背景空腔）
+        clean_enclosed_white_holes(&mut cell, bw, bh, opts.bg_white_threshold.saturating_add(4).min(246), None);
         max_char_w = max_char_w.max(bw);
         max_char_h = max_char_h.max(bh);
         cropped_cells.push((bw, bh, cell));
