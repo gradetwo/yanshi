@@ -956,7 +956,7 @@ pub fn export_qa_contact_sheet(
             std::fs::create_dir_all(parent)?;
         }
     }
-    let png_bytes = yanshi_render::png::encode_png(sheet_w, sheet_h, &sheet).ok_or_else(|| ExportError::Png("QA 接触表 PNG 编码失败".into()))?;
+    let png_bytes = yanshi_render::png::encode_png_fast(sheet_w, sheet_h, &sheet).ok_or_else(|| ExportError::Png("QA 接触表 PNG 编码失败".into()))?;
     std::fs::write(output_png.as_ref(), png_bytes)?;
     Ok(frames)
 }
@@ -1074,7 +1074,7 @@ pub fn export_qa_sequence_sheet(
             std::fs::create_dir_all(parent)?;
         }
     }
-    let png_bytes = yanshi_render::png::encode_png(sheet_w, sheet_h, &sheet)
+    let png_bytes = yanshi_render::png::encode_png_fast(sheet_w, sheet_h, &sheet)
         .ok_or_else(|| ExportError::Png("全片 QA 接触表 PNG 编码失败".into()))?;
     std::fs::write(output_png.as_ref(), png_bytes)?;
     Ok(labels)

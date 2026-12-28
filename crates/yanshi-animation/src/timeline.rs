@@ -1101,7 +1101,7 @@ pub struct Track {
     pub id: String,
     pub name: String,
     /// 父轨道 ID（`Some("group_id")` 继承父轨道变换；`Some("rig_track_id::bone_id")` 零误差锁定到指定 Rig2D 骨骼的世界矩阵以防拆件撕裂）。
-    #[serde(default)]
+    #[serde(default, alias = "parent")]
     pub parent_id: Option<String>,
     /// 图层排序（数值越大越靠前）。
     pub z_index: i32,

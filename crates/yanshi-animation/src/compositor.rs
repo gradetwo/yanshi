@@ -57,7 +57,7 @@ pub struct AnimationEngine {
     /// 已并入 `flattened_base` 的轨道 ID 集合。
     flattened_track_ids: BTreeSet<String>,
     /// 2.5D 人偶部件贴图缓存。
-    puppet_tex_cache: std::sync::Mutex<HashMap<String, crate::media::LoadedRgba>>,
+    puppet_tex_cache: std::sync::Mutex<HashMap<String, std::sync::Arc<crate::media::LoadedRgba>>>,
 }
 
 impl AnimationEngine {

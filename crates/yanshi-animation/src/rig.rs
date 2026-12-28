@@ -156,8 +156,10 @@ impl Default for BoneDef {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TwoBoneIkConstraint {
     /// 上段骨骼 ID（如 `upper_leg`）。
+    #[serde(alias = "upper")]
     pub upper_bone_id: String,
     /// 下段骨骼 ID（如 `lower_leg`，其 `parent` 应为 `upper_bone_id`）。
+    #[serde(alias = "lower")]
     pub lower_bone_id: String,
     /// 目标点世界 X 轨道。
     pub target_x: AnimTrack<f32>,
@@ -480,6 +482,7 @@ fn default_smear_width() -> f32 {
 /// 骨骼挂载件（支持静态 `z_order` 与动态关键帧 `z_order_track` 遮挡顺序切换）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoneAttachment {
+    #[serde(alias = "bone")]
     pub bone_id: String,
     pub z_order: i32,
     /// 可选动态绘制顺序轨道（非空时在指定帧覆盖静态 `z_order`，支持肢体前后穿插）。

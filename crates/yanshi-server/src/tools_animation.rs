@@ -42,6 +42,14 @@ struct AnimationProjectStore {
 
 static ANIMATION_STORE: OnceLock<Mutex<AnimationProjectStore>> = OnceLock::new();
 
+/// 缓存每个动画工程最近一次同步的文档 `(target_doc_id, auto_bleed_px, doc_seq, anim_revision, synced_count)`，
+/// 画布无新落笔时 `sync_doc_layers=true` 走 O(1) 命中跳过重复栅格化与 PNG 编码。
+static SYNC_SEQ_CACHE: OnceLock<Mutex<HashMap<String, (String, u32, u64, u64, usize)>>> = OnceLock::new();
+
+fn sync_seq_cache() -> &'static Mutex<HashMap<String, (String, u32, u64, u64, usize)>> {
+    SYNC_SEQ_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn animation_store() -> &'static Mutex<AnimationProjectStore> {
     ANIMATION_STORE.get_or_init(|| {
         Mutex::new(AnimationProjectStore {
@@ -1840,6 +1848,23 @@ fn sync_animation_tracks_from_doc(
     target_doc_id: &str,
     auto_bleed_px: u32,
 ) -> Result<usize> {
+    let current_doc_seq = ctx.workspace.document_mut(target_doc_id)?.head_seq();
+    let current_anim_rev = animation_store()
+        .lock()
+        .ok()
+        .and_then(|s| s.revisions.get(doc_key).copied())
+        .unwrap_or(0);
+    if let Ok(guard) = sync_seq_cache().lock() {
+        if let Some((cached_doc, cached_bleed, cached_seq, cached_rev, cached_cnt)) = guard.get(doc_key) {
+            if cached_doc == target_doc_id
+                && *cached_bleed == auto_bleed_px
+                && *cached_seq == current_doc_seq
+                && *cached_rev == current_anim_rev
+            {
+                return Ok(*cached_cnt);
+            }
+        }
+    }
     let (linked_bitmaps, linked_puppets): (Vec<(String, String, u32, u32)>, Vec<(String, Vec<(String, Option<String>)>)>) =
         match store_get_project(doc_key) {
             Some(proj) => {
@@ -2001,6 +2026,17 @@ fn sync_animation_tracks_from_doc(
             }
             Ok(json!({}))
         });
+    }
+    let updated_anim_rev = animation_store()
+        .lock()
+        .ok()
+        .and_then(|s| s.revisions.get(doc_key).copied())
+        .unwrap_or(0);
+    if let Ok(mut guard) = sync_seq_cache().lock() {
+        guard.insert(
+            doc_key.to_owned(),
+            (target_doc_id.to_owned(), auto_bleed_px, current_doc_seq, updated_anim_rev, count),
+        );
     }
     Ok(count)
 }
@@ -4070,6 +4106,23 @@ pub(super) fn write_set_animation_keyframe(
         .filter(|s| !s.trim().is_empty());
     let clear_existing = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
 
+    // 快捷模式：target="camera" + camera_preset 一键套用电影级运镜预设
+    if default_target == Some("camera") {
+        if let Some(cp_val) = args.get("camera_preset").filter(|v| !v.is_null()) {
+            let preset = parse_camera_preset_arg(cp_val)?;
+            return store_with_project_mut(&doc_key, |proj| {
+                proj.camera = build_pv_camera(proj.width, proj.height, proj.total_frames, preset);
+                Ok(json!({
+                    "ok": true,
+                    "doc_id": doc_key,
+                    "target": "camera",
+                    "camera_preset_applied": true,
+                    "zoom_keyframes": proj.camera.zoom.keyframes.len(),
+                }))
+            });
+        }
+    }
+
     // 批量模式：传入 `keyframes: [{target?, frame, ...}, ...]` 一次写入多条关键帧
     if let Some(batch) = args.get("keyframes").and_then(Value::as_array) {
         if batch.is_empty() {
@@ -4650,6 +4703,8 @@ pub(super) fn write_export_animation_video(
             Some("mp4" | "h264") => ExportFormat::Mp4H264,
             Some("webm" | "vp9_alpha") => ExportFormat::WebmVp9Alpha,
             Some("prores" | "mov") => ExportFormat::ProRes4444Alpha,
+            Some("gif") => ExportFormat::Gif,
+            Some("apng") => ExportFormat::Apng,
             Some("png_sequence" | "png") => ExportFormat::PngSequence,
             _ => ExportFormat::from_path(&guarded),
         };
@@ -5820,5 +5875,53 @@ mod tests {
         assert!(exp["audio_tracks_count"].as_u64().unwrap_or(0) >= 1);
         let _ = std::fs::remove_file(&seq_mp4);
         let _ = std::fs::remove_file(&seq_qa);
+    }
+
+    #[test]
+    fn mcp_perf_sync_seq_cache_and_camera_preset_keyframe() {
+        let mut ws = Workspace::in_memory(DocumentSettings::default());
+        ws.create_document(NewDocument::new("perf_sync", 320, 240), "agent:t", "s1")
+            .unwrap();
+        let reg = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, "perf_sync", "agent:t", "s1");
+
+        assert_eq!(
+            reg.call(&mut ctx, "create_layer", &json!({"layer_id": "bg", "name": "底", "type": "raster", "z_index": 0}))["ok"],
+            json!(true)
+        );
+        assert_eq!(
+            reg.call(&mut ctx, "draw_shape", &json!({
+                "layer_id": "bg",
+                "data": { "geometry": { "kind": "rect", "bbox": [0.0, 0.0, 320.0, 240.0] }, "color": "#FAF3E0" }
+            }))["ok"],
+            json!(true)
+        );
+        assert_eq!(
+            reg.call(&mut ctx, "create_animation", &json!({
+                "width": 320,
+                "height": 240,
+                "fps": 24,
+                "total_frames": 24,
+                "import_doc_layers": true
+            }))["ok"],
+            json!(true)
+        );
+
+        // 连续两次 sync_doc_layers=true：第二次命中 O(1) SYNC_SEQ_CACHE，结果一致
+        let s1 = reg.call(&mut ctx, "get_animation_state", &json!({"sync_doc_layers": true}));
+        let s2 = reg.call(&mut ctx, "get_animation_state", &json!({"sync_doc_layers": true}));
+        assert_eq!(s1["ok"], json!(true));
+        assert_eq!(s2["ok"], json!(true));
+        assert_eq!(s1["synced_doc_layers"], json!(1));
+        assert_eq!(s2["synced_doc_layers"], json!(1));
+
+        // 通过 set_animation_keyframe(target="camera", camera_preset=...) 动态切换运镜预设
+        let cam = reg.call(&mut ctx, "set_animation_keyframe", &json!({
+            "target": "camera",
+            "camera_preset": "whip_zoom_beat"
+        }));
+        assert_eq!(cam["ok"], json!(true));
+        assert_eq!(cam["camera_preset_applied"], json!(true));
+        assert!(cam["zoom_keyframes"].as_u64().unwrap_or(0) >= 2);
     }
 }

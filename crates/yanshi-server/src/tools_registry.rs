@@ -1852,6 +1852,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("rotation_deg", Number, false, "摄影机平面旋转角（target=camera 时生效）"),
             param!("focus_depth", Number, false, "摄影机景深焦点深度（target=camera 时生效）"),
             param!("dof_strength", Number, false, "摄影机景深模糊强度（target=camera 时生效）"),
+            param!("camera_preset", Any, false, "target=camera 时一键套用电影级运镜预设：slow_push_in / dutch_tilt_drift / whip_zoom_beat / rack_focus_pull / handheld_breath"),
             param!("puppet_params", Any, false, "target 为 puppet_25d 轨道时，批量写入 1D/2D 参数关键帧 {param_id: val | [vx, vy]}"),
             param!("param_id", String, false, "target 为 puppet_25d 轨道时的单个参数 ID（配合 value / value_y）"),
             param!("value", Number, false, "配合 param_id 的 1D/X 参数值"),

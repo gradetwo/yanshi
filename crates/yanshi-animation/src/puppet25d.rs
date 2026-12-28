@@ -7,6 +7,7 @@
 //! - 内置确定性多段阻尼摆锤/弹簧物理（`PuppetPhysics`，兼容 Inochi2D `SimplePhysics` 语义），由父部件加速度与风场自动驱动发丝、麻花辫、耳饰的滞后甩动。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::Easing;
 
@@ -325,7 +326,7 @@ impl Puppet25D {
         if bleed_px > 0 {
             crate::asset_prep::bleed_seam_padding(&mut rgba, w, h, bleed_px);
         }
-        let png_bytes = yanshi_render::png::encode_png(w, h, &rgba).unwrap_or_default();
+        let png_bytes = yanshi_render::png::encode_png_fast(w, h, &rgba).unwrap_or_default();
         let png_b64 = crate::timeline::encode_base64(&png_bytes);
         let id_str = id.into();
         self.parts.push(PuppetPart {
@@ -639,7 +640,7 @@ impl Puppet25D {
         &self,
         frame: u32,
         fps: f32,
-        tex_cache: &mut HashMap<String, LoadedRgba>,
+        tex_cache: &mut HashMap<String, Arc<LoadedRgba>>,
     ) -> Vec<u8> {
         let cw = self.canvas_w;
         let ch = self.canvas_h;
@@ -893,19 +894,36 @@ fn find_axis_bracket(axis: &[f32], value: f32) -> (usize, usize, f32) {
     (last, last, 0.0)
 }
 
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 fn resolve_part_texture(
     part: &PuppetPart,
-    cache: &mut HashMap<String, LoadedRgba>,
-) -> Option<LoadedRgba> {
+    cache: &mut HashMap<String, Arc<LoadedRgba>>,
+) -> Option<Arc<LoadedRgba>> {
     let key = if let Some(path) = &part.texture.file_path {
         format!("path:{}", path)
     } else if !part.texture.rgba_b64.is_empty() {
-        format!("b64:{}", part.id)
+        let sig = fnv1a_64(part.texture.rgba_b64.as_bytes());
+        format!(
+            "b64:{}:{}x{}:{}:{:016x}",
+            part.id,
+            part.texture.width,
+            part.texture.height,
+            part.texture.rgba_b64.len(),
+            sig
+        )
     } else {
         return None;
     };
     if let Some(hit) = cache.get(&key) {
-        return Some(hit.clone());
+        return Some(Arc::clone(hit));
     }
     let b64_opt = if part.texture.rgba_b64.is_empty() {
         None
@@ -918,9 +936,8 @@ fn resolve_part_texture(
         part.texture.width,
         part.texture.height,
     )?;
-    let loaded = (*loaded_arc).clone();
-    cache.insert(key, loaded.clone());
-    Some(loaded)
+    cache.insert(key, Arc::clone(&loaded_arc));
+    Some(loaded_arc)
 }
 
 fn composite_masked_src_over(dst: &mut [u8], src: &[u8], mask_a: &[u8], blend: BlendMode) {
