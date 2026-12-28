@@ -6430,6 +6430,7 @@ pub fn audit_project_visual_collisions(project: &AnimationProject) -> Vec<String
 
     // 仅保留非背景、非文字的前景/主体轨道（排除 z_index <= 0 的纯纸底/背景层）
     let mut subject_proj = project.clone();
+    subject_proj.background_rgba = [0, 0, 0, 0];
     subject_proj.tracks.retain(|t| {
         t.visible
             && !t.screen_space
@@ -6452,6 +6453,7 @@ pub fn audit_project_visual_collisions(project: &AnimationProject) -> Vec<String
 
     for &ti in &text_indices {
         let mut text_proj = project.clone();
+        text_proj.background_rgba = [0, 0, 0, 0];
         text_proj.tracks = vec![project.tracks[ti].clone()];
         let tid = project.tracks[ti].id.clone();
         let mut text_eng = AnimationEngine::new(text_proj);
