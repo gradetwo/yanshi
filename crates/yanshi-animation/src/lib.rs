@@ -40,7 +40,7 @@ pub mod timeline;
 
 pub use camera::{Camera2D, CameraSample};
 pub use compositor::{audit_project_diagnostics, AnimationEngine, ProjectDiagnostics};
-pub use asset_prep::{audit_image_cutout_artifacts, extract_clean_cutout, extract_ink_wash_layer, auto_color_match_to_background, clean_enclosed_white_holes, flip_rgba_horizontal, prepare_puppet_parts, sample_bg_env_tint, slice_character_sheet_auto, slice_sprite_sheet_aligned, PuppetPrepReport, SpriteSliceOptions, SpriteSliceResult};
+pub use asset_prep::{audit_image_cutout_artifacts, extract_clean_cutout, extract_clean_cutout_opts, CutoutOptions, extract_ink_wash_layer, auto_color_match_to_background, clean_enclosed_white_holes, flip_rgba_horizontal, prepare_puppet_parts, sample_bg_env_tint, slice_character_sheet_auto, slice_sprite_sheet_aligned, PuppetPrepReport, SpriteSliceOptions, SpriteSliceResult};
 pub use foley::{render_foley_wav, FoleyCue, FoleyKind};
 pub use export::{build_jianying_draft_json, build_otio_timeline_json, collect_qa_key_frames, export_animation, export_animation_with_audio, export_qa_contact_sheet, export_qa_sequence_sheet, AudioClip, ExportError, ExportFormat, ExportOptions, ExportReport};
 pub use pv_kit::{build_anime_blink_track, build_hair_sway_mesh_warp, build_pv_camera, BeatGrid, PvCameraPreset};

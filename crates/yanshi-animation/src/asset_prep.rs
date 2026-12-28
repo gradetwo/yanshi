@@ -1053,6 +1053,88 @@ pub fn extract_clean_cutout(
     color_match_bg: Option<&Path>,
     color_match_strength: f32,
 ) -> Result<(u32, u32, String), String> {
+    let mut opts = CutoutOptions::new()
+        .white_threshold(white_threshold)
+        .clean_enclosed_holes(clean_enclosed_holes)
+        .pad_px(pad_px)
+        .max_height(max_height);
+    if let Some(bg) = color_match_bg {
+        opts = opts.color_match(bg, color_match_strength);
+    }
+    extract_clean_cutout_opts(input_path, output_png, &opts)
+}
+
+/// 类型安全的单主体抠图配置（彻底杜绝 `pad_px` 与 `max_height` 相邻 `u32` 位置参数误传）：
+/// 支持一键水平镜像、封闭白洞清理、背景环境光色温融合，以及皮影戏透光皮料半透明模式（`backlit_translucent`）。
+#[derive(Debug, Clone)]
+pub struct CutoutOptions {
+    pub white_threshold: u8,
+    pub clean_enclosed_holes: bool,
+    pub pad_px: u32,
+    pub max_height: u32,
+    pub flip_horizontal: bool,
+    pub color_match_bg: Option<PathBuf>,
+    pub color_match_strength: f32,
+    /// 可选透光皮影质感（0.0 = 实心不透明；0.15..0.32 = 陕西驴皮透光晕染，暖灯可透射镂空皮料）。
+    pub backlit_translucent: f32,
+}
+
+impl Default for CutoutOptions {
+    fn default() -> Self {
+        Self {
+            white_threshold: 242,
+            clean_enclosed_holes: false,
+            pad_px: 16,
+            max_height: 480,
+            flip_horizontal: false,
+            color_match_bg: None,
+            color_match_strength: 0.0,
+            backlit_translucent: 0.0,
+        }
+    }
+}
+
+impl CutoutOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn white_threshold(mut self, v: u8) -> Self {
+        self.white_threshold = v;
+        self
+    }
+    pub fn clean_enclosed_holes(mut self, v: bool) -> Self {
+        self.clean_enclosed_holes = v;
+        self
+    }
+    pub fn pad_px(mut self, v: u32) -> Self {
+        self.pad_px = v;
+        self
+    }
+    pub fn max_height(mut self, v: u32) -> Self {
+        self.max_height = v;
+        self
+    }
+    pub fn flip_horizontal(mut self, v: bool) -> Self {
+        self.flip_horizontal = v;
+        self
+    }
+    pub fn color_match(mut self, bg_path: impl AsRef<Path>, strength: f32) -> Self {
+        self.color_match_bg = Some(bg_path.as_ref().to_path_buf());
+        self.color_match_strength = strength.clamp(0.0, 0.85);
+        self
+    }
+    pub fn backlit_translucent(mut self, amount: f32) -> Self {
+        self.backlit_translucent = amount.clamp(0.0, 0.45);
+        self
+    }
+}
+
+/// 类型安全的商业级单主体白底抠图入口（单遍处理，零二次编解码与缓存污染，推荐替代 8 位置参数版 `extract_clean_cutout`）。
+pub fn extract_clean_cutout_opts(
+    input_path: impl AsRef<Path>,
+    output_png: impl AsRef<Path>,
+    opts: &CutoutOptions,
+) -> Result<(u32, u32, String), String> {
     let loaded = crate::media::load_image_rgba(&input_path.as_ref().to_string_lossy())
         .map_err(|e| format!("读取抠图原图失败: {e}"))?;
     let mut pixels = loaded.pixels.clone();
@@ -1066,7 +1148,7 @@ pub fn extract_clean_cutout(
         sh,
         crate::text_and_fx::ChromaKey {
             key_color: [255, 255, 255],
-            tolerance: (255u8.saturating_sub(white_threshold)).max(14) as f32 / 255.0,
+            tolerance: (255u8.saturating_sub(opts.white_threshold)).max(14) as f32 / 255.0,
             softness: 0.08,
             despill: 0.35,
             border_flood_only: true,
@@ -1074,8 +1156,14 @@ pub fn extract_clean_cutout(
     );
 
     // 2. 可选清理内部被手臂/车轮围住的封闭白洞
-    if clean_enclosed_holes {
-        clean_enclosed_white_holes(&mut pixels, sw, sh, white_threshold.saturating_add(4).min(248), None);
+    if opts.clean_enclosed_holes {
+        clean_enclosed_white_holes(
+            &mut pixels,
+            sw,
+            sh,
+            opts.white_threshold.saturating_add(4).min(248),
+            None,
+        );
     }
 
     // 3. 边缘去白边（Defringe）
@@ -1108,9 +1196,9 @@ pub fn extract_clean_cutout(
         cropped[d0..d0 + (cw as usize * 4)].copy_from_slice(&pixels[s0..s0 + (cw as usize * 4)]);
     }
 
-    // 5. 按 max_height 等比缩放并加安全留白
-    let scale = if max_height > 0 && ch > max_height {
-        max_height as f32 / ch as f32
+    // 5. 按 max_height 等比缩放
+    let scale = if opts.max_height > 0 && ch > opts.max_height {
+        opts.max_height as f32 / ch as f32
     } else {
         1.0
     };
@@ -1123,7 +1211,7 @@ pub fn extract_clean_cutout(
     };
 
     // 6. 可选背景环境光色温融合
-    if let Some(bg_p) = color_match_bg {
+    if let Some(bg_p) = opts.color_match_bg.as_deref() {
         if let Ok(bg) = crate::media::load_image_rgba(&bg_p.to_string_lossy()) {
             auto_color_match_to_background(
                 &mut resized,
@@ -1132,15 +1220,34 @@ pub fn extract_clean_cutout(
                 &bg.pixels,
                 bg.width,
                 bg.height,
-                color_match_strength.clamp(0.0, 0.85),
+                opts.color_match_strength.clamp(0.0, 0.85),
             );
         }
     }
 
-    let out_w = rw + pad_px * 2;
-    let out_h = rh + pad_px * 2;
+    // 7. 可选水平镜像与陕西驴皮皮影透光质感（单遍完成，杜绝二次读写与缓存脏读）
+    if opts.flip_horizontal {
+        flip_rgba_horizontal(&mut resized, rw, rh);
+    }
+    if opts.backlit_translucent > 1e-3 {
+        let t = opts.backlit_translucent.clamp(0.0, 0.45);
+        for px in resized.chunks_exact_mut(4) {
+            let a = px[3];
+            if a < 10 {
+                continue;
+            }
+            let lum = (0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32) / 255.0;
+            // 暗墨轮廓（lum <= 0.18）保持 100% 实黑不透光，亮彩染色皮料平滑透射舞台背光
+            let trans_w = ((lum - 0.18) / 0.82).clamp(0.0, 1.0);
+            let scale = 1.0 - t * trans_w;
+            px[3] = ((a as f32) * scale).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    let out_w = rw + opts.pad_px * 2;
+    let out_h = rh + opts.pad_px * 2;
     let mut final_buf = vec![0u8; (out_w * out_h * 4) as usize];
-    blit_rgba(&mut final_buf, out_w, out_h, &resized, rw, rh, pad_px, pad_px);
+    blit_rgba(&mut final_buf, out_w, out_h, &resized, rw, rh, opts.pad_px, opts.pad_px);
 
     if let Some(parent) = output_png.as_ref().parent() {
         if !parent.as_os_str().is_empty() {

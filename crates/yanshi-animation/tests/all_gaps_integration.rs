@@ -1931,3 +1931,55 @@ fn flowing_ribbon_rig_water_reflection_ratio_guard_and_pipa_jade_foley_work() {
     assert_eq!(clip.path, wav.to_string_lossy());
     assert!(std::fs::read(&wav).unwrap().len() > 44 + 44100 * 4);
 }
+
+#[test]
+fn cutout_options_backlit_translucency_and_opera_percussion_foley_work() {
+    use yanshi_animation::{
+        extract_clean_cutout_opts, load_image_rgba, render_foley_wav, CutoutOptions, FoleyCue,
+        FoleyKind,
+    };
+
+    let tmp = std::env::temp_dir().join("yanshi_cutout_opts_test");
+    let _ = std::fs::create_dir_all(&tmp);
+    let raw = tmp.join("puppet_raw.png");
+    let out = tmp.join("puppet_out.png");
+    let w = 48u32;
+    let h = 48u32;
+    let mut buf = vec![255u8; (w * h * 4) as usize];
+    for y in 10..38 {
+        for x in 10..38 {
+            let i = ((y * w + x) * 4) as usize;
+            // Bright amber-gold stained leather on left, dark outline on right
+            if x < 24 {
+                buf[i..i + 4].copy_from_slice(&[235, 175, 48, 255]);
+            } else {
+                buf[i..i + 4].copy_from_slice(&[20, 18, 16, 255]);
+            }
+        }
+    }
+    std::fs::write(&raw, yanshi_render::png::encode_png(w, h, &buf).unwrap()).unwrap();
+
+    let opts = CutoutOptions::new()
+        .white_threshold(240)
+        .pad_px(4)
+        .max_height(40)
+        .flip_horizontal(true)
+        .backlit_translucent(0.30);
+    let (ow, oh, saved) = extract_clean_cutout_opts(&raw, &out, &opts).expect("extract cutout opts");
+    assert!(ow >= 28 && oh >= 28);
+    let res = load_image_rgba(&saved).unwrap();
+    // Flipped horizontally: dark ink is now on the left, translucent amber-gold on the right
+    let left_mid = ((oh / 2) * ow + (ow / 4)) as usize * 4;
+    let right_mid = ((oh / 2) * ow + (ow * 3 / 4)) as usize * 4;
+    assert!(res.pixels[left_mid] < 40 && res.pixels[left_mid + 3] >= 245, "dark outline must stay opaque after backlit_translucent");
+    assert!(res.pixels[right_mid] > 180 && res.pixels[right_mid + 3] < 235 && res.pixels[right_mid + 3] > 140, "bright stained leather should become backlit-translucent");
+
+    let wav = tmp.join("opera_perc.wav");
+    let cues = vec![
+        FoleyCue::new(FoleyKind::ClapperWood, 0.0).gain(0.7),
+        FoleyCue::new(FoleyKind::PekingGong, 0.15).pitch(1.0).gain(0.75),
+    ];
+    let clip = render_foley_wav(&cues, 1.5, &wav).expect("render opera percussion");
+    assert_eq!(clip.path, wav.to_string_lossy());
+    assert!(std::fs::read(&wav).unwrap().len() > 44 + 44100 * 4);
+}

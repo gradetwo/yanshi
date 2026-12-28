@@ -53,6 +53,10 @@ pub enum FoleyKind {
     PipaPluck,
     /// 宋代编磬/玉磬清越空灵余韵（适合工笔花鸟与敦煌天界转场）。
     JadeChime,
+    /// 中国戏曲/皮影戏大锣小锣（金属非谐泛音 + 经典上扬/下沉锣音颤动）。
+    PekingGong,
+    /// 传统戏曲/皮影檀板脆响（短促高辨识度木板击节）。
+    ClapperWood,
 }
 
 /// 单个时间轴音效事件。
@@ -540,6 +544,47 @@ pub fn render_foley_wav(
                         * atk
                         * dec
                         * 0.56;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::PekingGong => {
+                let len_sec = if cue.duration_sec > 0.15 { cue.duration_sec } else { 1.45 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let mut ph1 = 0.0f32;
+                let mut ph2 = 0.0f32;
+                let mut ph3 = 0.0f32;
+                let mut lp = 0.0f32;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let atk = (t / 0.006).min(1.0);
+                    let dec = (-t * 2.35).exp();
+                    // 戏曲锣标志性下滑再微扬音高轨迹
+                    let bend = 1.0 - 0.14 * (1.0 - (-t * 6.5).exp()) + 0.03 * (tau * 5.2 * t).sin() * (-t * 1.8).exp();
+                    let f0 = 265.0 * pitch * bend;
+                    ph1 += tau * f0 / sr as f32;
+                    ph2 += tau * (f0 * 1.47) / sr as f32;
+                    ph3 += tau * (f0 * 2.18) / sr as f32;
+                    lp += 0.30 * (rng.next_f32() - lp);
+                    let crash = lp * (-t * 16.0).exp() * 0.45;
+                    let metal = ph1.sin() * 0.44 + ph2.sin() * 0.30 + ph3.sin() * 0.22;
+                    let s = (metal + crash).tanh() * atk * dec * 0.68;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::ClapperWood => {
+                let len_sec = if cue.duration_sec > 0.03 { cue.duration_sec } else { 0.14 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let env = (t / 0.002).min(1.0) * (-t * 48.0).exp();
+                    let f0 = 1280.0 * pitch;
+                    let s = ((tau * f0 * t).sin() * 0.55
+                        + (tau * f0 * 1.62 * t).sin() * 0.30
+                        + rng.next_f32() * 0.25)
+                        * env
+                        * 0.72;
                     left[start_idx + i] += s * gl;
                     right[start_idx + i] += s * gr;
                 }
