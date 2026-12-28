@@ -43,6 +43,10 @@ pub enum TextStaggerMode {
     WordClipSlideUp,
     /// 按行基线裁切遮罩滑出。
     LineClipSlideUp,
+    /// 逐字毛笔落墨揭示（轻微下沉落笔 + 柔和墨色浸润渐显，适合诗词与国风标题）。
+    InkBrushReveal,
+    /// 逐字波浪弹性跃动入场（带过冲回弹，适合轻快 PV 与商业标语）。
+    WaveBounce,
 }
 
 /// 程序化粒子类型（确定性无状态求值，支持任意帧随机跳转）。
@@ -1081,6 +1085,18 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
                                 (0.0, (1.0 - e) * params.font_size * 0.15, e, sc)
                             }
                             TextStaggerMode::SlideLeft => ((1.0 - e) * params.font_size * 0.85, 0.0, e, 1.0),
+                            TextStaggerMode::InkBrushReveal => {
+                                let ink_e = u * u * (3.0 - 2.0 * u);
+                                let settle_y = -(1.0 - ink_e) * params.font_size * 0.22;
+                                let brush_scale = 1.0 + (1.0 - ink_e) * 0.14;
+                                (0.0, settle_y, ink_e.powf(0.85), brush_scale)
+                            }
+                            TextStaggerMode::WaveBounce => {
+                                let wave = (-u * 3.8).exp() * (u * std::f32::consts::PI * 2.5).sin();
+                                let dy = (1.0 - e) * params.font_size * 0.65 - wave * params.font_size * 0.28;
+                                let sc = (0.75 + 0.25 * e + wave * 0.12).max(0.2);
+                                (0.0, dy, (u * 2.4).min(1.0), sc)
+                            }
                             TextStaggerMode::None => (0.0, 0.0, 1.0, 1.0),
                         }
                     } else {

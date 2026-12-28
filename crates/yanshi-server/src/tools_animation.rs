@@ -1158,6 +1158,12 @@ fn parse_oscillate(val: Option<&Value>) -> Result<Option<Oscillate2D>> {
         opacity_hz: f("opacity_hz", 0.5),
         spin_deg_per_sec: f("spin_deg_per_sec", 0.0),
         phase_deg: f("phase_deg", 0.0),
+        wiggle_amp_px: f("wiggle_amp_px", 0.0),
+        wiggle_rot_deg: f("wiggle_rot_deg", 0.0),
+        wiggle_scale_amp: f("wiggle_scale_amp", 0.0),
+        wiggle_hz: f("wiggle_hz", 1.2),
+        wiggle_octaves: obj.get("wiggle_octaves").and_then(Value::as_u64).unwrap_or(2).clamp(1, 4) as u8,
+        wiggle_seed: obj.get("wiggle_seed").and_then(Value::as_u64).unwrap_or(2026),
     }))
 }
 
@@ -3650,6 +3656,8 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     "word_fade_up" => TextStaggerMode::WordFadeUp,
                     "word_clip_slide_up" | "word_clip_up" => TextStaggerMode::WordClipSlideUp,
                     "line_clip_slide_up" | "line_clip_up" => TextStaggerMode::LineClipSlideUp,
+                    "ink_brush_reveal" | "ink_reveal" | "brush_reveal" => TextStaggerMode::InkBrushReveal,
+                    "wave_bounce" | "wave" | "bounce" => TextStaggerMode::WaveBounce,
                     _ => TextStaggerMode::None,
                 };
                 let stagger_start_frame = args
@@ -5071,6 +5079,7 @@ pub(super) fn write_export_animation_video(
             shutter_angle_deg,
             start_frame,
             end_frame,
+            target_lufs: args.get("audio_target_lufs").and_then(Value::as_f64).map(|v| v as f32),
         };
         if audio_tracks.is_empty() {
             export_animation(engine, &guarded, opts)

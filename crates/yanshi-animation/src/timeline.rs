@@ -1260,10 +1260,69 @@ pub struct Oscillate2D {
     /// 初始相位偏移（度）。
     #[serde(default)]
     pub phase_deg: f32,
+    /// 非周期有机平滑噪波位移振幅（像素，After Effects 风格 `wiggle()`，0 关闭）。
+    #[serde(default)]
+    pub wiggle_amp_px: f32,
+    /// 非周期有机旋转抖动振幅（度，0 关闭）。
+    #[serde(default)]
+    pub wiggle_rot_deg: f32,
+    /// 非周期有机缩放呼吸振幅（倍率增量，如 0.04 表示 ±4%，0 关闭）。
+    #[serde(default)]
+    pub wiggle_scale_amp: f32,
+    /// 有机 Wiggle 基频（Hz，默认 1.2）。
+    #[serde(default = "default_wiggle_hz")]
+    pub wiggle_hz: f32,
+    /// 有机 Wiggle 叠加倍频层数（1..=4，默认 2）。
+    #[serde(default = "default_wiggle_octaves")]
+    pub wiggle_octaves: u8,
+    /// 有机 Wiggle 随机种子（默认 2026）。
+    #[serde(default = "default_wiggle_seed")]
+    pub wiggle_seed: u64,
 }
 
 fn default_osc_hz() -> f32 {
     0.5
+}
+fn default_wiggle_hz() -> f32 {
+    1.2
+}
+fn default_wiggle_octaves() -> u8 {
+    2
+}
+fn default_wiggle_seed() -> u64 {
+    2026
+}
+
+impl Oscillate2D {
+    /// 计算确定性多倍频 1D 平滑 fBm 噪波（输出约在 `[-1.0, 1.0]`）。
+    #[must_use]
+    pub fn fbm_wiggle_1d(t_sec: f32, hz: f32, octaves: u8, seed: u64) -> f32 {
+        let octs = octaves.clamp(1, 4);
+        let mut amp = 1.0f32;
+        let mut freq = hz.clamp(0.05, 30.0);
+        let mut sum = 0.0f32;
+        let mut norm = 0.0f32;
+        for o in 0..octs {
+            let x = t_sec * freq + (o as f32) * 17.31;
+            let i0 = x.floor() as i64;
+            let f = x - x.floor();
+            let u = f * f * (3.0 - 2.0 * f);
+            let s = seed.wrapping_add((o as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let hash = |idx: i64| -> f32 {
+                let mut h = (idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ s;
+                h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                h ^= h >> 31;
+                ((h & 0xFFFF) as f32 / 32767.5) - 1.0
+            };
+            let v = hash(i0) + (hash(i0 + 1) - hash(i0)) * u;
+            sum += v * amp;
+            norm += amp;
+            amp *= 0.5;
+            freq *= 2.03;
+        }
+        if norm > 1e-6 { sum / norm } else { 0.0 }
+    }
 }
 
 /// 电影级全局后期处理（暗角、调色与程序化镜头震动）。
@@ -3913,5 +3972,24 @@ impl Track {
     pub fn attach_to_bone(mut self, rig_track_id: &str, bone_id: &str) -> Self {
         self.parent_id = Some(format!("{rig_track_id}::{bone_id}"));
         self
+    }
+}
+
+
+#[cfg(test)]
+mod wiggle_tests {
+    use super::*;
+
+    #[test]
+    fn fbm_wiggle_is_deterministic_bounded_and_non_periodic() {
+        let a = Oscillate2D::fbm_wiggle_1d(1.25, 1.5, 3, 2026);
+        let a_repeat = Oscillate2D::fbm_wiggle_1d(1.25, 1.5, 3, 2026);
+        assert!((a - a_repeat).abs() < 1e-6);
+        let b = Oscillate2D::fbm_wiggle_1d(1.25 + 1.0 / 1.5, 1.5, 3, 2026);
+        assert!((a - b).abs() > 1e-3, "wiggle should not trivially repeat every 1/hz");
+        for i in 0..40 {
+            let v = Oscillate2D::fbm_wiggle_1d(i as f32 * 0.13, 1.2, 3, 99);
+            assert!((-1.05..=1.05).contains(&v), "wiggle out of bounds: {v}");
+        }
     }
 }

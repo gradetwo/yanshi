@@ -119,6 +119,7 @@ impl Default for AudioClip {
 pub(crate) fn build_ffmpeg_audio_filter_graph(
     valid: &[&AudioClip],
     total_duration_sec: f32,
+    target_lufs: Option<f32>,
 ) -> (String, String) {
     let mut filters = Vec::new();
     let mut base_labels = Vec::with_capacity(valid.len());
@@ -161,8 +162,18 @@ pub(crate) fn build_ffmpeg_audio_filter_graph(
         base_labels.push(format!("[{lbl}]"));
     }
 
+    let append_loudnorm = |filters: &mut Vec<String>, in_lbl: String| -> (String, String) {
+        if let Some(lufs) = target_lufs {
+            let clamped = lufs.clamp(-30.0, -5.0);
+            filters.push(format!("{in_lbl}loudnorm=I={clamped:.1}:TP=-1.5:LRA=11[anorm]"));
+            (filters.join(";"), "[anorm]".to_owned())
+        } else {
+            (filters.join(";"), in_lbl)
+        }
+    };
+
     if valid.len() == 1 {
-        return (filters.join(";"), base_labels[0].clone());
+        return append_loudnorm(&mut filters, base_labels[0].clone());
     }
 
     let duck_indices: Vec<usize> = valid
@@ -214,7 +225,7 @@ pub(crate) fn build_ffmpeg_audio_filter_graph(
             final_labels.join(""),
             final_labels.len()
         ));
-        return (filters.join(";"), "[aout]".to_owned());
+        return append_loudnorm(&mut filters, "[aout]".to_owned());
     }
 
     filters.push(format!(
@@ -222,7 +233,7 @@ pub(crate) fn build_ffmpeg_audio_filter_graph(
         base_labels.join(""),
         valid.len()
     ));
-    (filters.join(";"), "[aout]".to_owned())
+    append_loudnorm(&mut filters, "[aout]".to_owned())
 }
 
 /// 为 FFmpeg 命令附加多音轨输入与滤镜混音封装参数（支持 MP4 AAC / WebM Opus / ProRes PCM）。
@@ -231,6 +242,7 @@ pub(crate) fn append_ffmpeg_audio_args(
     audio_tracks: &[AudioClip],
     total_duration_sec: f32,
     format: ExportFormat,
+    target_lufs: Option<f32>,
 ) -> bool {
     let valid: Vec<&AudioClip> = audio_tracks
         .iter()
@@ -248,7 +260,7 @@ pub(crate) fn append_ffmpeg_audio_args(
         }
         cmd.args(["-i", &clip.path]);
     }
-    let (filter_graph, out_label) = build_ffmpeg_audio_filter_graph(&valid, total_duration_sec);
+    let (filter_graph, out_label) = build_ffmpeg_audio_filter_graph(&valid, total_duration_sec, target_lufs);
     cmd.args(["-filter_complex", &filter_graph]);
     cmd.args(["-map", "0:v:0", "-map", &out_label]);
     match format {
@@ -285,6 +297,8 @@ pub struct ExportOptions {
     pub start_frame: Option<u32>,
     /// 可选导出结束帧（含，缺省 total_frames - 1）。
     pub end_frame: Option<u32>,
+    /// 可选 EBU R128 响度归一化目标 LUFS（如 `-14.0` 流媒体标准，`-16.0` 播客标准；`None` 关闭）。
+    pub target_lufs: Option<f32>,
 }
 
 impl Default for ExportOptions {
@@ -299,6 +313,7 @@ impl Default for ExportOptions {
             shutter_angle_deg: 180.0,
             start_frame: None,
             end_frame: None,
+            target_lufs: None,
         }
     }
 }
@@ -485,7 +500,7 @@ pub fn export_animation_with_audio(
     ]);
 
     let total_dur_sec = frames_to_render as f32 / fps.max(1) as f32;
-    let _has_audio = append_ffmpeg_audio_args(&mut cmd, audio_tracks, total_dur_sec, opts.format);
+    let _has_audio = append_ffmpeg_audio_args(&mut cmd, audio_tracks, total_dur_sec, opts.format, opts.target_lufs);
 
     match opts.format {
         ExportFormat::Mp4H264 => {
@@ -1312,11 +1327,12 @@ mod audio_filter_tests {
             is_dialogue: true,
             ..Default::default()
         };
-        let (graph, out) = build_ffmpeg_audio_filter_graph(&[&bgm, &voice], 8.0);
-        assert_eq!(out, "[aout]");
+        let (graph, out) = build_ffmpeg_audio_filter_graph(&[&bgm, &voice], 8.0, Some(-14.0));
+        assert_eq!(out, "[anorm]");
         assert!(graph.contains("atempo=1.150"), "missing atempo in {graph}");
         assert!(graph.contains("pan=stereo|"), "missing pan in {graph}");
         assert!(graph.contains("sidechaincompress="), "missing sidechaincompress in {graph}");
         assert!(graph.contains("asplit=2[sc_mix][sc_0]"), "missing asplit in {graph}");
+        assert!(graph.contains("loudnorm=I=-14.0:TP=-1.5:LRA=11[anorm]"), "missing loudnorm in {graph}");
     }
 }

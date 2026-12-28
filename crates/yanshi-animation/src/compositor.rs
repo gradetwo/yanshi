@@ -2550,6 +2550,21 @@ fn eval_track_hierarchy(
         if osc.spin_deg_per_sec.abs() > 1e-4 {
             tf.rot_deg += osc.spin_deg_per_sec * t_sec;
         }
+        let w_hz = if osc.wiggle_hz > 1e-4 { osc.wiggle_hz } else { 1.2 };
+        let w_oct = if osc.wiggle_octaves == 0 { 2 } else { osc.wiggle_octaves };
+        let w_seed = if osc.wiggle_seed == 0 { 2026 } else { osc.wiggle_seed };
+        if osc.wiggle_amp_px.abs() > 1e-4 {
+            tf.tx += crate::timeline::Oscillate2D::fbm_wiggle_1d(t_sec, w_hz, w_oct, w_seed) * osc.wiggle_amp_px;
+            tf.ty += crate::timeline::Oscillate2D::fbm_wiggle_1d(t_sec + 11.7, w_hz * 1.07, w_oct, w_seed.wrapping_add(1)) * osc.wiggle_amp_px;
+        }
+        if osc.wiggle_rot_deg.abs() > 1e-4 {
+            tf.rot_deg += crate::timeline::Oscillate2D::fbm_wiggle_1d(t_sec + 23.4, w_hz * 0.91, w_oct, w_seed.wrapping_add(2)) * osc.wiggle_rot_deg;
+        }
+        if osc.wiggle_scale_amp.abs() > 1e-4 {
+            let ds = crate::timeline::Oscillate2D::fbm_wiggle_1d(t_sec + 37.9, w_hz * 0.78, w_oct, w_seed.wrapping_add(3)) * osc.wiggle_scale_amp;
+            tf.sx = (tf.sx + ds).max(0.05);
+            tf.sy = (tf.sy + ds).max(0.05);
+        }
         if osc.scale_amp.abs() > 1e-4 {
             let ds = 1.0 + osc.scale_amp * (tau * osc.scale_hz * t_sec + phase).sin();
             tf.sx *= ds.max(0.05);

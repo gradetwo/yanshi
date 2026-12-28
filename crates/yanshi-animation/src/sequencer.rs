@@ -426,7 +426,7 @@ pub fn export_shot_sequence(
                 "-",
             ]);
             let total_dur_sec = total_frames as f32 / fps.max(1) as f32;
-            let _has_audio = append_ffmpeg_audio_args(&mut cmd, &seq.audio_tracks, total_dur_sec, opts.format);
+            let _has_audio = append_ffmpeg_audio_args(&mut cmd, &seq.audio_tracks, total_dur_sec, opts.format, opts.target_lufs);
             match opts.format {
                 ExportFormat::Mp4H264 => {
                     cmd.args([

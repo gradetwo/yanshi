@@ -1966,6 +1966,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("foley_cues", Array, false, "自定义程序化音效事件数组 [{kind: guqin_pluck|jade_chime|ink_splash|whoosh_transition|comic_pop|..., time_sec, duration_sec?, gain?, pitch?, pan?}]"),
             param!("audio_path", String, false, "可选外部 BGM/配音音频路径（WAV/MP3/AAC/FLAC/OGG，受沙箱保护；可配 audio_volume / audio_loop / audio_fade_in_sec / audio_fade_out_sec）"),
             param!("audio_tracks", Array, false, "多条外部 BGM/配音音轨数组 [{path, start_sec?, trim_in_sec?, duration_sec?, volume?, fade_in_sec?, fade_out_sec?, loop_audio?, pan?, speed?, duck_on_dialogue?, is_dialogue?}]"),
+            param!("audio_target_lufs", Number, false, "可选 EBU R128 广播级响度归一化目标 LUFS（如 -14.0 流媒体标准，-16.0 播客标准）"),
         ]),
     tool!("try_stroke", Core, false, "试一笔：算出这一笔的效果但**不写入文档**（不产生原子、不改 seq、不改文件）⇒ 看一眼满意再 commit", &[
             param!("layer_id", String, false, "落在哪个图层（只用于取该图的上下文，不写入）；无 `based_on` 时必填"),
