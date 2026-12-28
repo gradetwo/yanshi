@@ -23,6 +23,32 @@ pub enum Easing {
     EaseOutCubic,
     /// 三次缓入缓出。
     EaseInOutCubic,
+    /// 正弦缓入。
+    EaseInSine,
+    /// 正弦缓出。
+    EaseOutSine,
+    /// 正弦缓入缓出。
+    EaseInOutSine,
+    /// 四次缓入。
+    EaseInQuart,
+    /// 四次缓出。
+    EaseOutQuart,
+    /// 四次缓入缓出。
+    EaseInOutQuart,
+    /// 指数缓入。
+    EaseInExpo,
+    /// 指数缓出。
+    EaseOutExpo,
+    /// 指数缓入缓出。
+    EaseInOutExpo,
+    /// 回拉缓入（Anticipation）。
+    EaseInBack,
+    /// 过冲缓出（Overshoot）。
+    EaseOutBack,
+    /// 双向过冲缓入缓出。
+    EaseInOutBack,
+    /// 弹性振荡缓出。
+    EaseOutElastic,
     /// 标准 CSS/AE 三次贝塞尔缓动曲线 `(x1, y1, x2, y2)`，`x1, x2 ∈ [0, 1]`。
     CubicBezier { x1: f32, y1: f32, x2: f32, y2: f32 },
     /// 阻尼弹簧过冲曲线（适合卡通弹性动画）。
@@ -68,6 +94,57 @@ impl Easing {
                     let u = -2.0 * t + 2.0;
                     1.0 - (u * u * u) * 0.5
                 }
+            }
+            Self::EaseInSine => 1.0 - libm::cosf(t * std::f32::consts::FRAC_PI_2),
+            Self::EaseOutSine => libm::sinf(t * std::f32::consts::FRAC_PI_2),
+            Self::EaseInOutSine => 0.5 * (1.0 - libm::cosf(std::f32::consts::PI * t)),
+            Self::EaseInQuart => t * t * t * t,
+            Self::EaseOutQuart => {
+                let u = 1.0 - t;
+                1.0 - u * u * u * u
+            }
+            Self::EaseInOutQuart => {
+                if t < 0.5 {
+                    8.0 * t * t * t * t
+                } else {
+                    let u = -2.0 * t + 2.0;
+                    1.0 - (u * u * u * u) * 0.5
+                }
+            }
+            Self::EaseInExpo => libm::powf(2.0, 10.0 * (t - 1.0)),
+            Self::EaseOutExpo => 1.0 - libm::powf(2.0, -10.0 * t),
+            Self::EaseInOutExpo => {
+                if t < 0.5 {
+                    0.5 * libm::powf(2.0, 20.0 * t - 10.0)
+                } else {
+                    1.0 - 0.5 * libm::powf(2.0, -20.0 * t + 10.0)
+                }
+            }
+            Self::EaseInBack => {
+                const C1: f32 = 1.70158;
+                const C3: f32 = C1 + 1.0;
+                C3 * t * t * t - C1 * t * t
+            }
+            Self::EaseOutBack => {
+                const C1: f32 = 1.70158;
+                const C3: f32 = C1 + 1.0;
+                let u = t - 1.0;
+                1.0 + C3 * u * u * u + C1 * u * u
+            }
+            Self::EaseInOutBack => {
+                const C1: f32 = 1.70158;
+                const C2: f32 = C1 * 1.525;
+                if t < 0.5 {
+                    let u = 2.0 * t;
+                    (u * u * ((C2 + 1.0) * u - C2)) * 0.5
+                } else {
+                    let u = 2.0 * t - 2.0;
+                    (u * u * ((C2 + 1.0) * u + C2) + 2.0) * 0.5
+                }
+            }
+            Self::EaseOutElastic => {
+                const C4: f32 = (2.0 * std::f32::consts::PI) / 3.0;
+                libm::powf(2.0, -10.0 * t) * libm::sinf((t * 10.0 - 0.75) * C4) + 1.0
             }
             Self::CubicBezier { x1, y1, x2, y2 } => eval_cubic_bezier(t, x1, y1, x2, y2),
             Self::Spring { stiffness, damping } => {
@@ -741,6 +818,34 @@ mod tests {
         };
         assert!(sp.eval(0.35) > 0.5);
         assert!((sp.eval(1.0) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn extended_standard_easings_hit_endpoints_and_characteristics() {
+        let all = [
+            Easing::EaseInSine,
+            Easing::EaseOutSine,
+            Easing::EaseInOutSine,
+            Easing::EaseInQuart,
+            Easing::EaseOutQuart,
+            Easing::EaseInOutQuart,
+            Easing::EaseInExpo,
+            Easing::EaseOutExpo,
+            Easing::EaseInOutExpo,
+            Easing::EaseInBack,
+            Easing::EaseOutBack,
+            Easing::EaseInOutBack,
+            Easing::EaseOutElastic,
+        ];
+        for e in all {
+            assert!((e.eval(0.0) - 0.0).abs() < 1e-5, "{e:?} at 0");
+            assert!((e.eval(1.0) - 1.0).abs() < 1e-5, "{e:?} at 1");
+            assert!(e.eval(0.5).is_finite(), "{e:?} at 0.5 finite");
+        }
+        assert!(Easing::EaseInBack.eval(0.25) < 0.0);
+        assert!(Easing::EaseOutBack.eval(0.75) > 1.0);
+        assert!(Easing::EaseOutElastic.eval(0.15) > 1.0);
+        assert!((Easing::EaseInOutSine.eval(0.5) - 0.5).abs() < 1e-4);
     }
 
     #[test]

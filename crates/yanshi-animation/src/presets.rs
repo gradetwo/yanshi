@@ -167,6 +167,7 @@ pub fn tadpoles_looking_for_mama(
                     water: 0.90,
                     pigment_type: "pine_soot".into(),
                     evolve_steps: 2,
+                    ..Default::default()
                 },
                 // 荷叶下缘淡墨补笔
                 InkStrokeClip {
@@ -186,6 +187,7 @@ pub fn tadpoles_looking_for_mama(
                     water: 0.92,
                     pigment_type: "pine_soot".into(),
                     evolve_steps: 2,
+                    ..Default::default()
                 },
                 // 焦墨荷梗（中锋挺拔）
                 InkStrokeClip {
@@ -205,6 +207,7 @@ pub fn tadpoles_looking_for_mama(
                     water: 0.35,
                     pigment_type: "pine_soot".into(),
                     evolve_steps: 1,
+                    ..Default::default()
                 },
                 // 左侧水草渐进书写（第 2~20 帧生长）
                 InkStrokeClip {
@@ -226,6 +229,7 @@ pub fn tadpoles_looking_for_mama(
                     water: 0.78,
                     pigment_type: "pine_soot".into(),
                     evolve_steps: 1,
+                    ..Default::default()
                 },
                 // 胭脂淡彩荷花花苞（第 6~18 帧绽放落墨）
                 InkStrokeClip {
@@ -245,6 +249,7 @@ pub fn tadpoles_looking_for_mama(
                     water: 0.85,
                     pigment_type: "yan_zhi".into(),
                     evolve_steps: 2,
+                    ..Default::default()
                 },
             ],
         },
@@ -1207,6 +1212,7 @@ pub fn product_ad_showcase(
                     water: 0.88,
                     pigment_type: "hua_qing".into(),
                     evolve_steps: 2,
+                    ..Default::default()
                 }],
             },
         },

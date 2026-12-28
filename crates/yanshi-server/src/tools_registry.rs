@@ -1900,6 +1900,11 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("belly_ink", Number, false, "笔肚墨浓度 0..1"),
             param!("water", Number, false, "含水量 0..1"),
             param!("evolve_steps", Integer, false, "落笔初始流体演进步数（默认 2）"),
+            param!("tilt_x", Number, false, "毛笔侧锋 X 倾角（-1..1，默认 0.0）"),
+            param!("tilt_y", Number, false, "毛笔侧锋 Y 倾角（-1..1，默认 0.12）"),
+            param!("asymmetric_feather", Number, false, "非对称湿墨晕边羽化强度（0..1，默认 0.45）"),
+            param!("po_mo_wet_gate", Boolean, false, "true ⇒ 开启泼墨湿压湿扩散门控（默认 false）"),
+            param!("use_reservoir", Boolean, false, "true ⇒ 开启笔腹蓄墨自然消耗与飞白（默认 false）"),
         ]),
     tool!("get_animation_state", Core, false, "读取当前文档的动画工程结构摘要、轨道层级树、关键帧统计与可选完整 JSON", &[
             param!("doc_id", String, false, "目标文档 ID（缺省当前文档）"),

@@ -509,11 +509,28 @@ pub fn export_animation_with_audio(
             });
             write_res?;
         } else {
-            for frame in range_start..range_end_excl {
-                let rgba = render_frame_maybe_scaled(engine, frame, out_w, out_h, opts);
-                stdin.write_all(&rgba)?;
-            }
-            stdin.flush()?;
+            // 顺序物理轨道（如 ink_physics / onion_skin）也启用双缓冲异步写入，
+            // 让 ffmpeg 编码与下一帧渲染并发执行，显著缩短 1080p/4K 导出耗时。
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+            let write_res: std::io::Result<()> = std::thread::scope(|scope| {
+                let writer = scope.spawn(move || -> std::io::Result<()> {
+                    while let Ok(rgba) = rx.recv() {
+                        stdin.write_all(&rgba)?;
+                    }
+                    stdin.flush()
+                });
+                for frame in range_start..range_end_excl {
+                    let rgba = render_frame_maybe_scaled(engine, frame, out_w, out_h, opts);
+                    if tx.send(rgba).is_err() {
+                        break;
+                    }
+                }
+                drop(tx);
+                writer
+                    .join()
+                    .map_err(|_| std::io::Error::other("ffmpeg writer thread panicked"))?
+            });
+            write_res?;
         }
     }
 

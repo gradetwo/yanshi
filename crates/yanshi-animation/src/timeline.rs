@@ -340,6 +340,53 @@ pub struct InkStrokeClip {
     /// 落笔初始演进步数。
     #[serde(default = "default_evolve_steps")]
     pub evolve_steps: usize,
+    /// 毛笔侧锋 X 倾角（`-1..=1`，默认 `0.0`）。
+    #[serde(default)]
+    pub tilt_x: f32,
+    /// 毛笔侧锋 Y 倾角（`-1..=1`，默认 `0.12`）。
+    #[serde(default = "default_ink_tilt_y")]
+    pub tilt_y: f32,
+    /// 非对称湿墨晕边羽化强度（`0..=1`，默认 `0.45`）。
+    #[serde(default = "default_asymmetric_feather")]
+    pub asymmetric_feather: f32,
+    /// 泼墨湿润扩散门控（`true` 启用大水湿压湿泼墨晕染）。
+    #[serde(default)]
+    pub po_mo_wet_gate: bool,
+    /// 启用笔腹蓄墨自然消耗（长笔自然出枯笔飞白）。
+    #[serde(default)]
+    pub use_reservoir: bool,
+}
+
+fn default_ink_tilt_y() -> f32 {
+    0.12
+}
+
+fn default_asymmetric_feather() -> f32 {
+    0.45
+}
+
+impl Default for InkStrokeClip {
+    fn default() -> Self {
+        Self {
+            start_frame: 0,
+            draw_frames: 1,
+            points: Vec::new(),
+            size_px: 28.0,
+            brush_name: default_brush_name(),
+            tip_rgb: [20, 22, 20],
+            belly_rgb: [48, 54, 50],
+            tip_ink: 0.80,
+            belly_ink: 0.45,
+            water: 0.86,
+            pigment_type: default_pigment(),
+            evolve_steps: default_evolve_steps(),
+            tilt_x: 0.0,
+            tilt_y: default_ink_tilt_y(),
+            asymmetric_feather: default_asymmetric_feather(),
+            po_mo_wet_gate: false,
+            use_reservoir: false,
+        }
+    }
 }
 
 fn default_one() -> u32 {
@@ -2628,6 +2675,7 @@ impl InkStrokeClip {
             water: 0.44,
             pigment_type: default_pigment(),
             evolve_steps: 2,
+            ..Self::default()
         }
     }
 }

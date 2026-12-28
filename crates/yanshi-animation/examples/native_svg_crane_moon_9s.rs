@@ -623,6 +623,7 @@ fn build_shot2_ink_reeds_closeup() -> AnimationProject {
             tip_rgb: [18, 26, 34],
             belly_rgb: [36, 52, 64],
             tip_ink: 0.85, belly_ink: 0.48, water: 0.42, pigment_type: "carbon".into(), evolve_steps: 2,
+            ..Default::default()
         },
         InkStrokeClip {
             start_frame: 8,
@@ -638,6 +639,7 @@ fn build_shot2_ink_reeds_closeup() -> AnimationProject {
             tip_rgb: [14, 22, 30],
             belly_rgb: [32, 48, 58],
             tip_ink: 0.90, belly_ink: 0.52, water: 0.48, pigment_type: "carbon".into(), evolve_steps: 2,
+            ..Default::default()
         },
         InkStrokeClip {
             start_frame: 14,
@@ -653,6 +655,7 @@ fn build_shot2_ink_reeds_closeup() -> AnimationProject {
             tip_rgb: [16, 24, 32],
             belly_rgb: [38, 56, 66],
             tip_ink: 0.84, belly_ink: 0.46, water: 0.44, pigment_type: "carbon".into(), evolve_steps: 2,
+            ..Default::default()
         },
     ];
     tracks.push(Track {

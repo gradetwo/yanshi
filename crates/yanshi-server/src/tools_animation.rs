@@ -327,18 +327,25 @@ fn parse_easing(val: Option<&Value>) -> Result<Easing> {
             "ease_in_cubic" => Ok(Easing::EaseInCubic),
             "ease_out_cubic" => Ok(Easing::EaseOutCubic),
             "ease_in_out_cubic" => Ok(Easing::EaseInOutCubic),
-            "ease_out_expo" | "apple_ease" => Ok(Easing::CubicBezier {
+            "ease_in_sine" | "sine_in" => Ok(Easing::EaseInSine),
+            "ease_out_sine" | "sine_out" => Ok(Easing::EaseOutSine),
+            "ease_in_out_sine" | "sine_in_out" => Ok(Easing::EaseInOutSine),
+            "ease_in_quart" | "quart_in" => Ok(Easing::EaseInQuart),
+            "ease_out_quart" | "quart_out" => Ok(Easing::EaseOutQuart),
+            "ease_in_out_quart" | "quart_in_out" => Ok(Easing::EaseInOutQuart),
+            "ease_in_expo" | "expo_in" => Ok(Easing::EaseInExpo),
+            "ease_out_expo" | "expo_out" => Ok(Easing::EaseOutExpo),
+            "ease_in_out_expo" | "expo_in_out" => Ok(Easing::EaseInOutExpo),
+            "apple_ease" => Ok(Easing::CubicBezier {
                 x1: 0.16,
                 y1: 1.0,
                 x2: 0.30,
                 y2: 1.0,
             }),
-            "ease_out_back" | "overshoot" => Ok(Easing::CubicBezier {
-                x1: 0.34,
-                y1: 1.56,
-                x2: 0.64,
-                y2: 1.0,
-            }),
+            "ease_in_back" | "back_in" | "anticipation" => Ok(Easing::EaseInBack),
+            "ease_out_back" | "back_out" | "overshoot" => Ok(Easing::EaseOutBack),
+            "ease_in_out_back" | "back_in_out" => Ok(Easing::EaseInOutBack),
+            "ease_out_elastic" | "elastic_out" | "elastic" => Ok(Easing::EaseOutElastic),
             "spring" => Ok(Easing::PerceptualSpring { bounce: 0.25 }),
             "spring_snappy" => Ok(Easing::PerceptualSpring { bounce: 0.15 }),
             "spring_bouncy" => Ok(Easing::PerceptualSpring { bounce: 0.45 }),
@@ -4295,6 +4302,29 @@ fn parse_ink_stroke_obj(obj: &Map<String, Value>, fps: u32, total_frames: u32) -
             .and_then(Value::as_u64)
             .unwrap_or(2)
             .clamp(1, 32) as usize,
+        tilt_x: obj
+            .get("tilt_x")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(-1.0, 1.0) as f32,
+        tilt_y: obj
+            .get("tilt_y")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.12)
+            .clamp(-1.0, 1.0) as f32,
+        asymmetric_feather: obj
+            .get("asymmetric_feather")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.45)
+            .clamp(0.0, 1.0) as f32,
+        po_mo_wet_gate: obj
+            .get("po_mo_wet_gate")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        use_reservoir: obj
+            .get("use_reservoir")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 

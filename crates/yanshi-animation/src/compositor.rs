@@ -668,10 +668,21 @@ impl AnimationEngine {
         self.render_frame_at_impl(frame_f, None)
     }
 
-    /// 在任意连续浮点时刻 `frame_f` 渲染 RGBA8 画面（支持子帧运动模糊采样）。
+    /// 在任意连续浮点时刻 `frame_f` 渲染 RGBA8 画面（支持子帧运动模糊采样与多水墨轨道并行物理推进）。
     pub fn render_frame_at(&mut self, frame_f: f32) -> Vec<u8> {
-        // 拆借 ink_runtimes，复用同一份核心合成实现
+        // 拆借 ink_runtimes，并在存在多条独立水墨物理轨道时跨核并行推进到目标帧，
+        // 随后在核心合成循环中 O(1) 复用已推进的透明墨迹缓冲。
         let mut runtimes = std::mem::take(&mut self.ink_runtimes);
+        if runtimes.len() > 1 {
+            let target_frame = frame_f.max(0.0).round() as u32;
+            std::thread::scope(|scope| {
+                for rt in runtimes.values_mut() {
+                    scope.spawn(move || {
+                        let _ = rt.advance_to_frame(target_frame);
+                    });
+                }
+            });
+        }
         let out = self.render_frame_at_impl(frame_f, Some(&mut runtimes));
         self.ink_runtimes = runtimes;
         out

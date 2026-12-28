@@ -199,8 +199,8 @@ impl InkTrackRuntime {
                         x: px,
                         y: py,
                         pressure: pr,
-                        tilt_x: 0.0,
-                        tilt_y: 0.12,
+                        tilt_x: self.clips[idx].tilt_x.clamp(-1.0, 1.0),
+                        tilt_y: self.clips[idx].tilt_y.clamp(-1.0, 1.0),
                         width: None,
                         ..Default::default()
                     }
@@ -223,7 +223,7 @@ impl InkTrackRuntime {
                 brush_slot: "primary",
                 size_px: clip.size_px,
                 points: &sub_pts,
-                use_reservoir: false,
+                use_reservoir: clip.use_reservoir,
                 fallback_tip_rgb: clip.tip_rgb,
                 fallback_belly_rgb: clip.belly_rgb,
                 fallback_tip_ink: clip.tip_ink,
@@ -231,8 +231,8 @@ impl InkTrackRuntime {
                 fallback_water: clip.water,
                 pigment_type: &clip.pigment_type,
                 paper_kind: self.paper_kind,
-                asymmetric_feather: 0.45,
-                po_mo_wet_gate: false,
+                asymmetric_feather: clip.asymmetric_feather.clamp(0.0, 1.0),
+                po_mo_wet_gate: clip.po_mo_wet_gate,
                 evolve_steps,
                 ..Default::default()
             };
@@ -267,36 +267,64 @@ impl InkTrackRuntime {
         }
 
         // 从白底合成结果反解透明纯墨 RGBA（白底 RGB = (1 - a) * 255 + a * ink_rgb）
-        // 取最大通道衰减量作为 alpha，保证墨色与胭脂/花青等国画颜料均无白边且可透明叠加
+        // 取最大通道衰减量作为 alpha，保证墨色与胭脂/花青等国画颜料均无白边且可透明叠加；
+        // 对 1080p/4K 大面积脏区按行带多线程并行反解以加速水墨实时导出。
         let w = self.canvas_w as usize;
-        for y in (r.y0.max(0) as usize)..(r.y1.max(0) as usize) {
-            let row_off = y * w;
-            for x in (r.x0.max(0) as usize)..(r.x1.max(0) as usize) {
-                let off = (row_off + x) * 4;
-                let cr = self.work_rgba[off] as f32;
-                let cg = self.work_rgba[off + 1] as f32;
-                let cb = self.work_rgba[off + 2] as f32;
-                let dr = (255.0 - cr) / 255.0;
-                let dg = (255.0 - cg) / 255.0;
-                let db = (255.0 - cb) / 255.0;
-                let alpha = dr.max(dg).max(db).clamp(0.0, 1.0);
-                if alpha < 0.004 {
-                    self.transparent_ink_rgba[off] = 0;
-                    self.transparent_ink_rgba[off + 1] = 0;
-                    self.transparent_ink_rgba[off + 2] = 0;
-                    self.transparent_ink_rgba[off + 3] = 0;
-                } else {
-                    let unpremul = |c: f32| -> u8 {
-                        let v = (c - 255.0 * (1.0 - alpha)) / alpha;
-                        v.clamp(0.0, 255.0).round() as u8
-                    };
-                    self.transparent_ink_rgba[off] = unpremul(cr);
-                    self.transparent_ink_rgba[off + 1] = unpremul(cg);
-                    self.transparent_ink_rgba[off + 2] = unpremul(cb);
-                    self.transparent_ink_rgba[off + 3] =
-                        (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+        let x0 = r.x0.max(0) as usize;
+        let x1 = r.x1.max(0) as usize;
+        let y0 = r.y0.max(0) as usize;
+        let y1 = r.y1.max(0) as usize;
+        let row_bytes = w * 4;
+        let process_band = |work_band: &[u8], out_band: &mut [u8]| {
+            for (work_row, out_row) in work_band
+                .chunks_exact(row_bytes)
+                .zip(out_band.chunks_exact_mut(row_bytes))
+            {
+                for x in x0..x1 {
+                    let off = x * 4;
+                    let cr = work_row[off] as f32;
+                    let cg = work_row[off + 1] as f32;
+                    let cb = work_row[off + 2] as f32;
+                    let dr = (255.0 - cr) * (1.0 / 255.0);
+                    let dg = (255.0 - cg) * (1.0 / 255.0);
+                    let db = (255.0 - cb) * (1.0 / 255.0);
+                    let alpha = dr.max(dg).max(db).clamp(0.0, 1.0);
+                    if alpha < 0.004 {
+                        out_row[off] = 0;
+                        out_row[off + 1] = 0;
+                        out_row[off + 2] = 0;
+                        out_row[off + 3] = 0;
+                    } else {
+                        let inv_a = 1.0 / alpha;
+                        let white_rem = 255.0 * (1.0 - alpha);
+                        out_row[off] = ((cr - white_rem) * inv_a).clamp(0.0, 255.0).round() as u8;
+                        out_row[off + 1] = ((cg - white_rem) * inv_a).clamp(0.0, 255.0).round() as u8;
+                        out_row[off + 2] = ((cb - white_rem) * inv_a).clamp(0.0, 255.0).round() as u8;
+                        out_row[off + 3] = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
                 }
             }
+        };
+        let rows = y1.saturating_sub(y0);
+        let work_slice = &self.work_rgba[y0 * row_bytes..y1 * row_bytes];
+        let out_slice = &mut self.transparent_ink_rgba[y0 * row_bytes..y1 * row_bytes];
+        if rows >= 128 {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(2, 8);
+            let band_rows = rows.div_ceil(workers);
+            let band_bytes = band_rows * row_bytes;
+            std::thread::scope(|scope| {
+                for (wb, ob) in work_slice
+                    .chunks(band_bytes)
+                    .zip(out_slice.chunks_mut(band_bytes))
+                {
+                    scope.spawn(move || process_band(wb, ob));
+                }
+            });
+        } else {
+            process_band(work_slice, out_slice);
         }
     }
 }

@@ -275,6 +275,7 @@ fn main() {
                 water: 0.78,
                 pigment_type: "pine_soot".into(),
                 evolve_steps: 4,
+                ..Default::default()
             }],
         },
         ..Track::default()
