@@ -2141,11 +2141,18 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         .and_then(Value::as_str)
         .unwrap_or(&track_id)
         .to_owned();
+    let parent_bone_id = args
+        .get("parent_bone_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
     let parent_id = args
         .get("parent_id")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .map(str::to_owned);
+        .map(|p| match parent_bone_id {
+            Some(b) if !p.contains("::") => format!("{p}::{b}"),
+            _ => p.to_owned(),
+        });
     let z_index = args.get("z_index").and_then(Value::as_i64).unwrap_or(10) as i32;
     let depth = args.get("depth").and_then(Value::as_f64).unwrap_or(0.0) as f32;
     let parallax_factor = args
@@ -4917,6 +4924,14 @@ mod tests {
         assert_eq!(st_res["ok"], json!(true), "get_animation_state: {st_res}");
         assert!(st_res["diagnostics"]["performance_grade"].is_string());
         assert!(st_res["synced_doc_layers"].as_u64().unwrap_or(0) >= 1);
+
+        // 4. inspect_pixel_ops 反查命中落笔像素 (60, 48) 与未命中点 (10, 10)
+        let hit = registry.call(&mut ctx, "inspect_pixel_ops", &json!({"x": 60.0, "y": 48.0, "radius": 4.0}));
+        assert_eq!(hit["ok"], json!(true), "inspect_pixel_ops hit: {hit}");
+        assert!(hit["count"].as_u64().unwrap_or(0) >= 1, "expected stroke hit at (60,48): {hit}");
+        assert_eq!(hit["matches"][0]["layer_id"], json!(lid1));
+        let miss = registry.call(&mut ctx, "inspect_pixel_ops", &json!({"x": 5.0, "y": 5.0, "radius": 2.0}));
+        assert_eq!(miss["count"], json!(0), "expected 0 hits at (5,5): {miss}");
     }
 
 }

@@ -1966,6 +1966,7 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "list_brushes" => read_list_brushes(ctx, args),
         "preview_canvas" => read_preview_canvas(ctx, args),
         "inspect_region" => read_inspect_region(ctx, args),
+        "inspect_pixel_ops" => read_inspect_pixel_ops(ctx, args),
         "collect_diagnostics" => read_collect_diagnostics(ctx, args),
         other => Err(err_detail!(
             InvalidArgument,

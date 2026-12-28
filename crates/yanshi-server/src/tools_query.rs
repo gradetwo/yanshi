@@ -1698,3 +1698,199 @@ pub(super) fn read_inspect_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         "elapsed_ms": started.elapsed().as_millis() as u64,
     }))
 }
+
+fn point_to_segment_dist(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let dx = bx - ax;
+    let dy = by - ay;
+    let len2 = dx * dx + dy * dy;
+    if len2 <= 1e-9 {
+        return ((px - ax).powi(2) + (py - ay).powi(2)).sqrt();
+    }
+    let t = (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0);
+    let cx = ax + t * dx;
+    let cy = ay + t * dy;
+    ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
+}
+
+fn object_hits_pixel(obj: &yanshi_core::Object, px: f64, py: f64, radius: f64) -> Option<(f64, [f64; 4])> {
+    let d = &obj.data;
+    // 1. 笔触类对象（含 points 数组）：精确计算点到折线段最小距离并与笔宽半径比对
+    if let Some(pts) = d.get("points").and_then(Value::as_array) {
+        let mut parsed: Vec<(f64, f64)> = Vec::with_capacity(pts.len());
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for pt in pts {
+            let xy = if let Some(a) = pt.as_array() {
+                if a.len() >= 2 {
+                    match (a[0].as_f64(), a[1].as_f64()) {
+                        (Some(x), Some(y)) => Some((x, y)),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            } else if let Some(o) = pt.as_object() {
+                match (o.get("x").and_then(Value::as_f64), o.get("y").and_then(Value::as_f64)) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some((x, y)) = xy {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+                parsed.push((x, y));
+            }
+        }
+        if !parsed.is_empty() {
+            let stroke_w = d
+                .get("size")
+                .or_else(|| d.get("width"))
+                .and_then(Value::as_f64)
+                .unwrap_or(8.0)
+                .max(1.0);
+            let half_w = stroke_w * 0.5 + radius;
+            let bbox = [min_x - half_w, min_y - half_w, max_x + half_w, max_y + half_w];
+            if px < bbox[0] || px > bbox[2] || py < bbox[1] || py > bbox[3] {
+                return None;
+            }
+            let mut min_dist = f64::INFINITY;
+            if parsed.len() == 1 {
+                min_dist = ((px - parsed[0].0).powi(2) + (py - parsed[0].1).powi(2)).sqrt();
+            } else {
+                for seg in parsed.windows(2) {
+                    let dist = point_to_segment_dist(px, py, seg[0].0, seg[0].1, seg[1].0, seg[1].1);
+                    if dist < min_dist {
+                        min_dist = dist;
+                    }
+                }
+            }
+            if min_dist <= half_w {
+                return Some((min_dist, [min_x, min_y, max_x - min_x, max_y - min_y]));
+            }
+            return None;
+        }
+    }
+
+    // 2. 矩形 / 几何区域 / 位图 / 文字对象：提取 x/y/w/h 或 bounds
+    let rect_opt = d
+        .get("bounds")
+        .or_else(|| d.get("rect"))
+        .or_else(|| d.get("geometry"))
+        .or(Some(d));
+    if let Some(ro) = rect_opt.and_then(Value::as_object) {
+        if let (Some(x), Some(y)) = (
+            ro.get("x").or_else(|| ro.get("cx")).and_then(Value::as_f64),
+            ro.get("y").or_else(|| ro.get("cy")).and_then(Value::as_f64),
+        ) {
+            let w = ro
+                .get("w")
+                .or_else(|| ro.get("width"))
+                .or_else(|| ro.get("rx").map(|_| &Value::Null))
+                .and_then(Value::as_f64)
+                .or_else(|| ro.get("rx").and_then(Value::as_f64).map(|r| r * 2.0))
+                .unwrap_or(0.0);
+            let h = ro
+                .get("h")
+                .or_else(|| ro.get("height"))
+                .and_then(Value::as_f64)
+                .or_else(|| ro.get("ry").and_then(Value::as_f64).map(|r| r * 2.0))
+                .unwrap_or(0.0);
+            if w > 0.0 && h > 0.0 {
+                let (x0, y0) = if ro.contains_key("cx") {
+                    (x - w * 0.5, y - h * 0.5)
+                } else {
+                    (x, y)
+                };
+                if px >= x0 - radius && px <= x0 + w + radius && py >= y0 - radius && py <= y0 + h + radius {
+                    return Some((0.0, [x0, y0, w, h]));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 像素级笔迹溯源（`inspect_pixel_ops`）：反查覆盖指定画布像素 `(x, y)` 的所有有效对象/笔触，
+/// 按图层 z_index 降序与绘制顺序降序排列（最顶层优先），彻底终结盲翻 JSONL 排查串色/黑点的问题。
+pub(super) fn read_inspect_pixel_ops(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let x = args
+        .get("x")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填数字参数 x"))?;
+    let y = args
+        .get("y")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填数字参数 y"))?;
+    let radius = args
+        .get("radius")
+        .and_then(Value::as_f64)
+        .unwrap_or(4.0)
+        .clamp(0.0, 256.0);
+    let layer_filter = optional_str(args, "layer_id");
+    let include_hidden = optional_bool(args, "include_hidden").unwrap_or(false);
+    let limit = optional_count(args, "limit")?
+        .map(|v| (v as usize).clamp(1, 200))
+        .unwrap_or(32);
+
+    let state = document_state(ctx)?;
+    let mut hits: Vec<(i64, u64, f64, Value)> = Vec::new();
+    for obj in state.alive_objects() {
+        if !include_hidden && (!obj.visible || !obj.enabled) {
+            continue;
+        }
+        if let Some(ref lf) = layer_filter {
+            if obj.layer_id != *lf {
+                continue;
+            }
+        }
+        let layer_meta = state.layers.get(&obj.layer_id);
+        if !include_hidden && layer_meta.is_some_and(|l| !l.visible) {
+            continue;
+        }
+        if let Some((dist, bbox)) = object_hits_pixel(obj, x, y, radius) {
+            let lz = layer_meta.map(|l| l.z_index).unwrap_or(0);
+            let lname = layer_meta.map(|l| l.name.as_str()).unwrap_or("");
+            let label = obj.metadata.get("label").cloned().unwrap_or(Value::Null);
+            let brush = obj.data.get("brush").cloned().unwrap_or(Value::Null);
+            let color = obj.data.get("color").cloned().unwrap_or(Value::Null);
+            hits.push((
+                lz,
+                obj.seq,
+                dist,
+                json!({
+                    "object_id": obj.id,
+                    "seq": obj.seq,
+                    "layer_id": obj.layer_id,
+                    "layer_name": lname,
+                    "layer_z_index": lz,
+                    "type": object_type_name(obj.object_type),
+                    "distance_px": (dist * 100.0).round() / 100.0,
+                    "bbox": bbox,
+                    "label": label,
+                    "brush": brush,
+                    "color": color,
+                    "created_by": obj.created_by,
+                }),
+            ));
+        }
+    }
+    // 最顶层、最新落笔的对象排在最前面
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let total_hits = hits.len();
+    let matches: Vec<Value> = hits.into_iter().take(limit).map(|x| x.3).collect();
+    Ok(json!({
+        "ok": true,
+        "x": x,
+        "y": y,
+        "radius": radius,
+        "total_hits": total_hits,
+        "count": matches.len(),
+        "matches": matches,
+    }))
+}

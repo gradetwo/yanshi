@@ -480,3 +480,57 @@ impl ShotSequence {
         self
     }
 }
+
+impl ShotSequence {
+    /// 按各镜头边界与转场类型自动生成帧精准的 Foley 音效提示（无需手算秒数时间戳）。
+    #[must_use]
+    pub fn auto_generate_foley_cues(
+        &self,
+        ambience: Option<crate::foley::FoleyKind>,
+    ) -> Vec<crate::foley::FoleyCue> {
+        let fps = self.fps.max(1) as f32;
+        let mut cues = Vec::new();
+        let mut cursor_frames = 0u32;
+        for (idx, clip) in self.shots.iter().enumerate() {
+            let frames = clip
+                .project
+                .as_ref()
+                .map(|p| p.total_frames)
+                .unwrap_or(self.fps * 3);
+            cursor_frames += frames;
+            if idx + 1 < self.shots.len() {
+                if let Some(tr) = &clip.transition_out {
+                    let dur_f = (tr.end_frame - tr.start_frame).max(2.0);
+                    let t_sec = ((cursor_frames as f32) - dur_f * 0.5).max(0.0) / fps;
+                    let kind = match tr.kind {
+                        crate::timeline::TransitionKind::InkWashWipe => crate::foley::FoleyKind::InkSplash,
+                        _ => crate::foley::FoleyKind::WhooshTransition,
+                    };
+                    cues.push(crate::foley::FoleyCue {
+                        kind,
+                        time_sec: t_sec,
+                        duration_sec: (dur_f / fps).clamp(0.25, 1.2),
+                        gain: 0.72,
+                        pitch: 1.0,
+                        pan: 0.0,
+                    });
+                }
+            }
+        }
+        let total_sec = (cursor_frames as f32 / fps).max(0.5);
+        if let Some(amb) = ambience {
+            cues.insert(
+                0,
+                crate::foley::FoleyCue {
+                    kind: amb,
+                    time_sec: 0.0,
+                    duration_sec: total_sec,
+                    gain: 0.32,
+                    pitch: 1.0,
+                    pan: 0.0,
+                },
+            );
+        }
+        cues
+    }
+}

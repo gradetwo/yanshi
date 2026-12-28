@@ -1100,7 +1100,7 @@ impl RevealMask {
 pub struct Track {
     pub id: String,
     pub name: String,
-    /// 父元素组 ID（`Some(group_id)` 时自动继承父组及其祖先的平移/旋转/缩放与不透明度）。
+    /// 父轨道 ID（`Some("group_id")` 继承父轨道变换；`Some("rig_track_id::bone_id")` 零误差锁定到指定 Rig2D 骨骼的世界矩阵以防拆件撕裂）。
     #[serde(default)]
     pub parent_id: Option<String>,
     /// 图层排序（数值越大越靠前）。
@@ -3826,5 +3826,13 @@ impl ComicPanelBuilder {
         };
 
         vec![mask_track, content_track, border_track]
+    }
+}
+
+impl Track {
+    /// 将当前轨道零误差挂载到指定 `Rig2D` 轨道的某根骨骼上（共骨骼防裂锚定 Seam-Lock）。
+    pub fn attach_to_bone(mut self, rig_track_id: &str, bone_id: &str) -> Self {
+        self.parent_id = Some(format!("{rig_track_id}::{bone_id}"));
+        self
     }
 }

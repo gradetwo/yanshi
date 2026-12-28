@@ -2543,7 +2543,24 @@ fn eval_track_hierarchy(
     let local_opacity = tf.opacity.clamp(0.0, 1.0);
 
     let (parent_affine, parent_opacity, parent_visible) = match &track.parent_id {
-        Some(pid) => eval_track_hierarchy(pid.as_str(), frame_f, fps, track_map, cache, depth + 1),
+        Some(pid) => {
+            let (base_pid, opt_bone) = match pid.split_once("::") {
+                Some((r, b)) => (r, Some(b)),
+                None => (pid.as_str(), None),
+            };
+            let (mut pa, po, pv) = eval_track_hierarchy(base_pid, frame_f, fps, track_map, cache, depth + 1);
+            if let Some(bone_id) = opt_bone {
+                if let Some(parent_track) = track_map.get(base_pid) {
+                    if let TrackKind::Rigged { rig, .. } = &parent_track.content {
+                        let solved = rig.evaluate_at_fps(frame_f, fps.max(1.0).round() as u32);
+                        if let Some(bone) = solved.get(bone_id) {
+                            pa = pa.then_after(bone.world_affine);
+                        }
+                    }
+                }
+            }
+            (pa, po, pv)
+        }
         None => (Affine2D::identity(), 1.0, true),
     };
 
@@ -5787,15 +5804,43 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
     let parent_map: BTreeMap<&str, &str> = project
         .tracks
         .iter()
-        .filter_map(|t| t.parent_id.as_deref().map(|p| (t.id.as_str(), p)))
+        .filter_map(|t| {
+            t.parent_id
+                .as_deref()
+                .map(|p| (t.id.as_str(), p.split_once("::").map_or(p, |(r, _)| r)))
+        })
         .collect();
 
     // 0. 引用完整性、时间窗合法性与父子环路检查
     for t in &project.tracks {
-        if let Some(pid) = t.parent_id.as_deref() {
+        if let Some(raw_pid) = t.parent_id.as_deref() {
+            let (pid, opt_bone) = match raw_pid.split_once("::") {
+                Some((r, b)) => (r, Some(b)),
+                None => (raw_pid, None),
+            };
             if !track_ids.contains(pid) {
                 layout_warnings.push(format!("轨道 `{}` 引用了不存在的父级 parent_id `{pid}`", t.id));
             } else {
+                if let Some(bone_id) = opt_bone {
+                    if let Some(pt) = project.tracks.iter().find(|x| x.id == pid) {
+                        match &pt.content {
+                            TrackKind::Rigged { rig, .. } => {
+                                if !rig.bones.iter().any(|b| b.id == bone_id) {
+                                    layout_warnings.push(format!(
+                                        "轨道 `{}` 绑定的骨骼 `{pid}::{bone_id}` 在父 Rig2D 中不存在",
+                                        t.id
+                                    ));
+                                }
+                            }
+                            _ => {
+                                layout_warnings.push(format!(
+                                    "轨道 `{}` 指定了骨骼绑定 `{pid}::{bone_id}`，但父轨道 `{pid}` 不是 Rigged 类型",
+                                    t.id
+                                ));
+                            }
+                        }
+                    }
+                }
                 let mut cur = Some(pid);
                 let mut steps = 0usize;
                 while let Some(node) = cur {

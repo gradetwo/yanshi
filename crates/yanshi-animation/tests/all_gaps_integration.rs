@@ -2148,3 +2148,107 @@ fn native_paint_morph_easing_and_gobo_styled_work() {
     );
     let _ = std::fs::remove_file(&tmp_png);
 }
+
+#[test]
+fn bone_seam_lock_auto_foley_and_visual_collision_audit_work() {
+    use yanshi_animation::{
+        audit_project_diagnostics, audit_project_visual_collisions, AnimationEngine,
+        AnimationProject, AnimTrack, BoneDef, Easing, FoleyKind, Keyframe, Rig2D, ShotClip,
+        ShotSequence, Track, TrackKind, TransitionKind, VectorShape,
+    };
+
+    // 1. Cross-layer Rig2D bone Seam-Lock (parent_id = "hero_rig::arm")
+    let arm_rot = AnimTrack::from_keyframes(
+        0.0,
+        vec![
+            Keyframe { frame: 0.0, value: 0.0, easing: Easing::Linear },
+            Keyframe { frame: 10.0, value: 90.0, easing: Easing::Linear },
+        ],
+    );
+    let rig = Rig2D::new().with_bone(BoneDef::new("arm", None, 60.0, 60.0, 40.0, arm_rot));
+    let mut proj = AnimationProject::new("seam_lock_test", 160, 160, 24, 12);
+    proj.tracks.push(Track {
+        id: "hero_rig".into(),
+        name: "hero_rig".into(),
+        z_index: 10,
+        content: TrackKind::Rigged { canvas_w: 160, canvas_h: 160, rig },
+        ..Default::default()
+    });
+    proj.tracks.push(
+        Track {
+            id: "tassel".into(),
+            name: "tassel".into(),
+            z_index: 20,
+            content: TrackKind::StaticShapes {
+                canvas_w: 160,
+                canvas_h: 160,
+                shapes: vec![VectorShape::Circle {
+                    cx: 30.0,
+                    cy: 20.0,
+                    radius: 8.0,
+                    fill: [220, 40, 40, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                }],
+            },
+            ..Default::default()
+        }
+        .attach_to_bone("hero_rig", "arm"),
+    );
+
+    let diag_ok = audit_project_diagnostics(&proj);
+    assert!(diag_ok.layout_warnings.is_empty(), "valid bone lock should have 0 warnings: {:?}", diag_ok.layout_warnings);
+
+    let mut eng = AnimationEngine::new(proj.clone());
+    let f0 = eng.render_frame(0);
+    let f10 = eng.render_frame(10);
+    assert_ne!(f0, f10, "bone-locked child track must move with rotating Rig2D bone");
+
+    // Misspelled bone ID must be caught by audit_project_diagnostics
+    let mut bad_proj = proj.clone();
+    bad_proj.tracks[1].parent_id = Some("hero_rig::nonexistent_bone".into());
+    let diag_bad = audit_project_diagnostics(&bad_proj);
+    assert!(
+        diag_bad.layout_warnings.iter().any(|w| w.contains("nonexistent_bone")),
+        "expected missing bone warning, got: {:?}",
+        diag_bad.layout_warnings
+    );
+
+    // 2. ShotSequence::auto_generate_foley_cues
+    let seq = ShotSequence::new("auto_foley", 160, 160, 24)
+        .with_shot(ShotClip::new("s1", proj.clone()).with_transition(TransitionKind::InkWashWipe, 6, [10, 10, 10, 255]))
+        .with_shot(ShotClip::new("s2", proj.clone()));
+    let cues = seq.auto_generate_foley_cues(Some(FoleyKind::BambooWind));
+    assert_eq!(cues.len(), 2);
+    assert_eq!(cues[0].kind, FoleyKind::BambooWind);
+    assert_eq!(cues[1].kind, FoleyKind::InkSplash);
+
+    // 3. Pixel-level audit_project_visual_collisions catches screen-space title over opaque subject
+    let mut col_proj = AnimationProject::new("collision_test", 160, 120, 24, 6);
+    col_proj.tracks.push(Track {
+        id: "subject".into(),
+        name: "subject".into(),
+        z_index: 10,
+        content: TrackKind::StaticShapes {
+            canvas_w: 160,
+            canvas_h: 120,
+            shapes: vec![VectorShape::Circle {
+                cx: 80.0,
+                cy: 60.0,
+                radius: 55.0,
+                fill: [30, 30, 30, 255],
+                stroke: None,
+                stroke_width: 0.0,
+            }],
+        },
+        ..Default::default()
+    });
+    let mut title = yanshi_animation::TextTrackBuilder::new(160, 120, "TEST", 80.0, 50.0)
+        .font_size(28.0)
+        .color([255, 255, 255, 255])
+        .build("title", "title", 50);
+    title.screen_space = true;
+    col_proj.tracks.push(title);
+    let col_warns = audit_project_visual_collisions(&col_proj);
+    assert!(!col_warns.is_empty(), "expected visual collision warning for text over opaque subject");
+}
