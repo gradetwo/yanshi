@@ -2003,6 +2003,204 @@ impl WalkOnGroundPlane {
     }
 }
 
+
+/// 流畅文字轨道构造器（替代手写 24 个 `TrackKind::Text` 字段，支持竖排书法标题、逐字动画与描边）。
+#[derive(Debug, Clone)]
+pub struct TextTrackBuilder {
+    canvas_w: u32,
+    canvas_h: u32,
+    text: String,
+    x: f32,
+    y: f32,
+    font_size: f32,
+    color: [u8; 4],
+    stroke_color: Option<[u8; 4]>,
+    stroke_width: f32,
+    align: TextAlign,
+    vertical: bool,
+    letter_spacing: f32,
+    stagger_mode: TextStaggerMode,
+    stagger_start_frame: u32,
+    stagger_delay_frames: f32,
+    in_frame: Option<u32>,
+    out_frame: Option<u32>,
+}
+
+impl TextTrackBuilder {
+    pub fn new(canvas_w: u32, canvas_h: u32, text: impl Into<String>, x: f32, y: f32) -> Self {
+        Self {
+            canvas_w,
+            canvas_h,
+            text: text.into(),
+            x,
+            y,
+            font_size: 42.0,
+            color: [255, 255, 255, 255],
+            stroke_color: None,
+            stroke_width: 0.0,
+            align: TextAlign::Center,
+            vertical: false,
+            letter_spacing: 2.0,
+            stagger_mode: TextStaggerMode::None,
+            stagger_start_frame: 0,
+            stagger_delay_frames: 3.0,
+            in_frame: None,
+            out_frame: None,
+        }
+    }
+
+    pub fn font_size(mut self, sz: f32) -> Self { self.font_size = sz; self }
+    pub fn color(mut self, rgba: [u8; 4]) -> Self { self.color = rgba; self }
+    pub fn stroke(mut self, rgba: [u8; 4], width: f32) -> Self {
+        self.stroke_color = Some(rgba);
+        self.stroke_width = width;
+        self
+    }
+    pub fn align(mut self, a: TextAlign) -> Self { self.align = a; self }
+    pub fn vertical(mut self, v: bool) -> Self { self.vertical = v; self }
+    pub fn letter_spacing(mut self, sp: f32) -> Self { self.letter_spacing = sp; self }
+    pub fn stagger(mut self, mode: TextStaggerMode, start_frame: u32, delay_frames: f32) -> Self {
+        self.stagger_mode = mode;
+        self.stagger_start_frame = start_frame;
+        self.stagger_delay_frames = delay_frames;
+        self
+    }
+    pub fn range(mut self, in_f: u32, out_f: u32) -> Self {
+        self.in_frame = Some(in_f);
+        self.out_frame = Some(out_f);
+        self
+    }
+
+    pub fn build(self, id: impl Into<String>, name: impl Into<String>, z_index: i32) -> Track {
+        Track {
+            id: id.into(),
+            name: name.into(),
+            z_index,
+            in_frame: self.in_frame,
+            out_frame: self.out_frame,
+            content: TrackKind::Text {
+                canvas_w: self.canvas_w,
+                canvas_h: self.canvas_h,
+                text: self.text,
+                x: self.x,
+                y: self.y,
+                font_size: self.font_size,
+                font_family: None,
+                font_path: None,
+                color: self.color,
+                stroke_color: self.stroke_color,
+                stroke_width: self.stroke_width,
+                align: self.align,
+                vertical: self.vertical,
+                letter_spacing: self.letter_spacing,
+                line_height: 1.2,
+                typewriter: false,
+                typewriter_start_frame: 0,
+                typewriter_chars_per_sec: 12.0,
+                max_width: None,
+                stagger_mode: self.stagger_mode,
+                stagger_start_frame: self.stagger_start_frame,
+                stagger_delay_frames: self.stagger_delay_frames,
+                path_points: None,
+                fill_gradient: None,
+                gradient_angle_deg: 90.0,
+                outer_stroke_color: None,
+                outer_stroke_width: 0.0,
+                skew_x_deg: 0.0,
+            },
+            ..Track::default()
+        }
+    }
+}
+
+/// 流畅字幕轨道构造器（直接按秒添加单语/双语台词，自动生成规范 SRT 内容，告别手拼 SRT 字符串与 15 个原始字段）。
+#[derive(Debug, Clone)]
+pub struct SubtitleTrackBuilder {
+    canvas_w: u32,
+    canvas_h: u32,
+    cues: Vec<(f32, f32, String, Option<String>)>,
+    font_size: f32,
+    secondary_font_size: f32,
+    color: [u8; 4],
+    secondary_color: [u8; 4],
+    stroke_color: Option<[u8; 4]>,
+    stroke_width: f32,
+    bg_box_color: Option<[u8; 4]>,
+    bottom_margin_px: f32,
+}
+
+impl SubtitleTrackBuilder {
+    pub fn new(canvas_w: u32, canvas_h: u32) -> Self {
+        Self {
+            canvas_w,
+            canvas_h,
+            cues: Vec::new(),
+            font_size: 24.0,
+            secondary_font_size: 13.0,
+            color: [252, 246, 234, 248],
+            secondary_color: [224, 212, 192, 215],
+            stroke_color: Some([20, 18, 16, 225]),
+            stroke_width: 2.2,
+            bg_box_color: Some([18, 16, 16, 130]),
+            bottom_margin_px: 20.0,
+        }
+    }
+
+    pub fn add_line(mut self, start_sec: f32, end_sec: f32, primary: impl Into<String>, secondary: Option<&str>) -> Self {
+        self.cues.push((start_sec.max(0.0), end_sec.max(start_sec + 0.1), primary.into(), secondary.map(ToString::to_string)));
+        self
+    }
+
+    pub fn font_size(mut self, primary: f32, secondary: f32) -> Self {
+        self.font_size = primary;
+        self.secondary_font_size = secondary;
+        self
+    }
+
+    pub fn build(self, id: impl Into<String>, name: impl Into<String>, z_index: i32) -> Track {
+        let fmt_ts = |sec: f32| -> String {
+            let ms_total = (sec.max(0.0) * 1000.0).round() as u64;
+            let h = ms_total / 3_600_000;
+            let m = (ms_total % 3_600_000) / 60_000;
+            let s = (ms_total % 60_000) / 1000;
+            let ms = ms_total % 1000;
+            format!("{h:02}:{m:02}:{s:02},{ms:03}")
+        };
+        let mut srt = String::new();
+        for (idx, (s0, s1, p, sec)) in self.cues.iter().enumerate() {
+            srt.push_str(&format!("{}\n{} --> {}\n{}\n", idx + 1, fmt_ts(*s0), fmt_ts(*s1), p));
+            if let Some(sub) = sec {
+                srt.push_str(sub);
+                srt.push('\n');
+            }
+            srt.push('\n');
+        }
+        Track {
+            id: id.into(),
+            name: name.into(),
+            z_index,
+            content: TrackKind::Subtitle {
+                canvas_w: self.canvas_w,
+                canvas_h: self.canvas_h,
+                srt_path: None,
+                srt_content: Some(srt),
+                font_size: self.font_size,
+                secondary_font_size: self.secondary_font_size,
+                font_family: None,
+                font_path: None,
+                color: self.color,
+                secondary_color: self.secondary_color,
+                stroke_color: self.stroke_color,
+                stroke_width: self.stroke_width,
+                bg_box_color: self.bg_box_color,
+                bottom_margin_px: self.bottom_margin_px,
+                line_spacing: 1.25,
+            },
+            ..Track::default()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

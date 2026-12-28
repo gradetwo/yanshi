@@ -388,6 +388,8 @@ pub enum CelFxKind {
     CelSparks,
     /// 中村丰标志性 3D 翻滚方块碎石 + 二阶赛璐璐明暗 + 墨线描边（对应 Sakugabooru `debris`）
     YutaponCubes,
+    /// 日漫/水墨剑戟弧形斩击刀光（带笔锋收尖、高亮核心、墨线外缘与速度拖尾）
+    SlashArc,
 }
 
 /// 赛璐璐特效轨参数（嵌入 `TrackKind::CelFx`）。
@@ -582,6 +584,57 @@ pub fn rasterize_cel_fx(buf: &mut [u8], params: &CelFxParams, frame: u32) {
                 if streak_len > 2.5 && head_r > 0.4 {
                     draw_tapered_spark(buf, w, h, tail, head, head_r, params.shade_color, params.lit_color);
                 }
+            }
+        }
+        CelFxKind::SlashArc => {
+            // 弧形剑气刀光：沿大半径椭圆弧高速扫过，头部饱满高亮、尾部如枯笔收尖消散
+            let sweep_head = (u * 1.45).min(1.0);
+            let sweep_tail = ((u - 0.18).max(0.0) / 0.82).powf(1.35);
+            if sweep_head <= sweep_tail + 0.01 {
+                return;
+            }
+            let rx = 250.0 * sc;
+            let ry = 108.0 * sc;
+            let ang0 = -2.35f32;
+            let ang1 = 0.58f32;
+            let tilt = -0.18f32;
+            let ct = tilt.cos();
+            let st = tilt.sin();
+            let steps = (params.count.clamp(24, 96) * 2) as usize;
+            let fade = (1.0 - ((u - 0.55).max(0.0) / 0.45)).clamp(0.0, 1.0);
+            // 先采样整条弧线点与笔锋宽度（头尖、中前段最宽、尾端如毛笔飞白收尖）
+            let mut pts: Vec<(f32, f32, f32)> = Vec::with_capacity(steps + 1);
+            for i in 0..=steps {
+                let f = i as f32 / steps as f32;
+                let t = sweep_tail + (sweep_head - sweep_tail) * f;
+                let ang = ang0 + (ang1 - ang0) * t;
+                let lx = ang.cos() * rx;
+                let ly = ang.sin() * ry;
+                let px = ox + lx * ct - ly * st;
+                let py = oy + lx * st + ly * ct;
+                let profile = (f.powf(0.75) * (1.0 - f).powf(0.32) * 1.95).clamp(0.0, 1.0);
+                let half_w = (19.0 * sc * profile * fade).max(0.8);
+                pts.push((px, py, half_w));
+            }
+            let mut out_c = params.outline_color;
+            out_c[3] = ((out_c[3] as f32) * fade).round() as u8;
+            let mut sh_c = params.shade_color;
+            sh_c[3] = ((sh_c[3] as f32) * fade).round() as u8;
+            let mut lit_c = params.lit_color;
+            lit_c[3] = ((lit_c[3] as f32) * fade).round() as u8;
+
+            // 严格三遍画家算法：Pass 1 外墨线 -> Pass 2 剑气主色 -> Pass 3 炽白高亮刀锋核心（绝不互相覆盖！）
+            for seg in pts.windows(2) {
+                let hw = 0.5 * (seg[0].2 + seg[1].2);
+                draw_hard_capsule(buf, w, h, [seg[0].0, seg[0].1], [seg[1].0, seg[1].1], hw + 3.2 * sc, out_c);
+            }
+            for seg in pts.windows(2) {
+                let hw = 0.5 * (seg[0].2 + seg[1].2);
+                draw_hard_capsule(buf, w, h, [seg[0].0, seg[0].1], [seg[1].0, seg[1].1], hw, sh_c);
+            }
+            for seg in pts.windows(2) {
+                let hw = 0.5 * (seg[0].2 + seg[1].2);
+                draw_hard_capsule(buf, w, h, [seg[0].0, seg[0].1], [seg[1].0, seg[1].1], (hw * 0.48).max(0.8), lit_c);
             }
         }
         CelFxKind::YutaponCubes => {
@@ -923,6 +976,95 @@ fn draw_yutapon_cube(
             }
         }
     }
+}
+
+
+/// 一键帧锁定「Sakuga 爆发打击点」（Impact Beat）：
+/// 在同一个 `impact_frame` 自动同步装配：
+/// 1. `ImpactFrame` 高反差黑白/绯红闪帧（持续 2 帧）；
+/// 2. `CelFxKind::CelSparks` 高速火花/墨点飞溅；
+/// 3. `PostProcessKeyframe` 爆发相机震动衰减曲线（impact_frame-1 静止 -> impact_frame 峰值 -> +6 帧平息）。
+/// 彻底消除 AI Agent 手动对齐多条轨道关键帧时差 1–2 帧导致“打击感发飘”的问题。
+pub fn add_sakuga_impact_beat(
+    project: &mut crate::timeline::AnimationProject,
+    id_prefix: &str,
+    impact_frame: u32,
+    origin_uv: [f32; 2],
+    style: ImpactFrameStyle,
+    shake_amplitude: f32,
+    z_base: i32,
+) {
+    let w = project.width;
+    let h = project.height;
+
+    project.upsert_track(crate::timeline::Track {
+        id: format!("{id_prefix}_impact"),
+        name: format!("{id_prefix} Impact Frame"),
+        z_index: z_base + 2,
+        content: crate::timeline::TrackKind::ImpactFrame {
+            params: ImpactFrameParams {
+                canvas_w: w,
+                canvas_h: h,
+                trigger_frames: vec![impact_frame],
+                duration_frames: 2,
+                style,
+                center_uv: origin_uv,
+                ray_count: 34,
+                opacity: 0.96,
+                seed: 707 + impact_frame as u64,
+            },
+        },
+        ..crate::timeline::Track::default()
+    });
+
+    project.upsert_track(crate::timeline::Track {
+        id: format!("{id_prefix}_sparks"),
+        name: format!("{id_prefix} Impact Sparks"),
+        z_index: z_base + 1,
+        content: crate::timeline::TrackKind::CelFx {
+            params: CelFxParams {
+                canvas_w: w,
+                canvas_h: h,
+                kind: CelFxKind::CelSparks,
+                start_frame: impact_frame,
+                duration_frames: 14,
+                origin_uv,
+                lit_color: [255, 244, 212, 255],
+                shade_color: [224, 62, 52, 255],
+                outline_color: [24, 18, 22, 255],
+                count: 22,
+                scale: 1.15,
+                seed: 909 + impact_frame as u64,
+            },
+        },
+        ..crate::timeline::Track::default()
+    });
+
+    let base_pp = project.post_process.clone();
+    let mut hit_pp = base_pp.clone();
+    hit_pp.shake_amplitude = shake_amplitude.clamp(2.0, 36.0);
+    hit_pp.shake_frequency = 22.0;
+    hit_pp.chromatic_aberration = hit_pp.chromatic_aberration.max(3.2);
+
+    let f_pre = impact_frame.saturating_sub(1) as f32;
+    let f_hit = impact_frame as f32;
+    let f_end = (impact_frame + 7).min(project.total_frames.saturating_sub(1)) as f32;
+
+    project.post_process_keyframes.push(crate::timeline::PostProcessKeyframe {
+        frame: f_pre,
+        value: base_pp.clone(),
+        easing: crate::keyframe::Easing::Linear,
+    });
+    project.post_process_keyframes.push(crate::timeline::PostProcessKeyframe {
+        frame: f_hit,
+        value: hit_pp,
+        easing: crate::keyframe::Easing::EaseOutQuad,
+    });
+    project.post_process_keyframes.push(crate::timeline::PostProcessKeyframe {
+        frame: f_end,
+        value: base_pp,
+        easing: crate::keyframe::Easing::EaseOutCubic,
+    });
 }
 
 #[cfg(test)]

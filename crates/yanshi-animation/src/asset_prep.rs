@@ -843,6 +843,199 @@ pub fn audit_image_cutout_artifacts(path: &Path, is_eye_or_mouth: bool) -> Vec<S
     warnings
 }
 
+
+/// 自适应非等宽角色姿态表切分（Auto Pose Sheet Segmentation）：
+/// 自动洪泛去背并基于垂直投影留白谷自动分割并排姿态（如左蓄力、中大跨步挥剑、右立姿收剑），
+/// 彻底解决固定等分网格会切掉宽剑尖/飘逸衣袖的痛点；输出统一脚底基线对齐的透明 PNG 序列。
+pub fn slice_character_sheet_auto(
+    sheet_path: impl AsRef<Path>,
+    out_dir: impl AsRef<Path>,
+    opts: &SpriteSliceOptions,
+) -> Result<SpriteSliceResult, String> {
+    let sheet = load_image_rgba(sheet_path.as_ref().to_string_lossy().as_ref())
+        .map_err(|e| format!("读取角色姿态表失败: {e}"))?;
+    let (sw, sh) = (sheet.width, sheet.height);
+    if sw < 32 || sh < 32 {
+        return Err("角色姿态表尺寸过小".into());
+    }
+
+    let bg_img = if let Some(ref bgp) = opts.color_match_bg {
+        Some(
+            load_image_rgba(bgp.to_string_lossy().as_ref())
+                .map_err(|e| format!("读取背景调色参考图失败: {e}"))?,
+        )
+    } else {
+        None
+    };
+
+    std::fs::create_dir_all(out_dir.as_ref())
+        .map_err(|e| format!("创建姿态切分输出目录失败: {e}"))?;
+
+    // 1. 整图外边界洪泛去背
+    let mut full = sheet.pixels.clone();
+    flood_remove_border_bg(&mut full, sw, sh, opts.bg_white_threshold);
+
+    // 2. 2D 连通分量分割（即使左右相邻姿态的剑鞘/衣袖在 X 轴轻微重叠，也能按 2D 独立连通岛精准分开！）
+    let n_px = (sw as usize) * (sh as usize);
+    let mut comp_id = vec![0u32; n_px];
+    let mut comps: Vec<(u32, u32, u32, u32, usize)> = Vec::new(); // (x0, y0, x1, y1, area)
+    let mut q = VecDeque::new();
+    let mut next_cid = 1u32;
+
+    for y in 0..sh {
+        for x in 0..sw {
+            let idx = (y * sw + x) as usize;
+            if comp_id[idx] != 0 || full[idx * 4 + 3] < 24 {
+                continue;
+            }
+            let cid = next_cid;
+            next_cid += 1;
+            comp_id[idx] = cid;
+            q.push_back((x, y));
+            let (mut x0, mut y0, mut x1, mut y1, mut area) = (x, y, x, y, 0usize);
+            while let Some((cx, cy)) = q.pop_front() {
+                area += 1;
+                x0 = x0.min(cx);
+                y0 = y0.min(cy);
+                x1 = x1.max(cx);
+                y1 = y1.max(cy);
+                for (dx, dy) in [(-1i32, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                    let nx = cx as i32 + dx;
+                    let ny = cy as i32 + dy;
+                    if nx >= 0 && ny >= 0 && (nx as u32) < sw && (ny as u32) < sh {
+                        let nidx = (ny as u32 * sw + nx as u32) as usize;
+                        if comp_id[nidx] == 0 && full[nidx * 4 + 3] >= 24 {
+                            comp_id[nidx] = cid;
+                            q.push_back((nx as u32, ny as u32));
+                        }
+                    }
+                }
+            }
+            comps.push((x0, y0, x1, y1, area));
+        }
+    }
+
+    let max_area = comps.iter().map(|c| c.4).max().unwrap_or(0);
+    let major_thresh = (max_area / 8).max(400);
+    // 找出主要姿态主体（过滤小墨点/右下角水印碎片），并按中心 X 从左到右排序
+    let mut majors: Vec<(usize, u32, u32, u32, u32)> = comps
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.4 >= major_thresh)
+        .map(|(i, &(x0, y0, x1, y1, _))| (i + 1, x0, y0, x1, y1))
+        .collect();
+    if majors.is_empty() {
+        return Err("未能从姿态表中检测到任何主要角色姿态".into());
+    }
+    majors.sort_by_key(|m| (m.1 + m.3) / 2);
+
+    // 将每个小碎片（如分离的发丝/剑气弧线/剑穗，且距离主体 <= 48px）归属到最近的主体姿态
+    let mut cid_to_major = vec![None::<usize>; comps.len() + 1];
+    for (mi, &(cid, _, _, _, _)) in majors.iter().enumerate() {
+        cid_to_major[cid] = Some(mi);
+    }
+    for (ci, &(x0, y0, x1, y1, area)) in comps.iter().enumerate() {
+        let cid = ci + 1;
+        if cid_to_major[cid].is_some() || area < 12 {
+            continue;
+        }
+        // 忽略紧贴右下角极小水印块
+        if x0 > sw.saturating_sub(sw / 12) && y0 > sh.saturating_sub(sh / 10) && area < major_thresh / 4 {
+            continue;
+        }
+        let fx = (x0 + x1) as f32 * 0.5;
+        let fy = (y0 + y1) as f32 * 0.5;
+        let mut best_mi = None;
+        let mut best_dist = 56.0f32;
+        for (mi, &(_, mx0, my0, mx1, my1)) in majors.iter().enumerate() {
+            let dx = if fx < mx0 as f32 { mx0 as f32 - fx } else if fx > mx1 as f32 { fx - mx1 as f32 } else { 0.0 };
+            let dy = if fy < my0 as f32 { my0 as f32 - fy } else if fy > my1 as f32 { fy - my1 as f32 } else { 0.0 };
+            let d = dx.hypot(dy);
+            if d < best_dist {
+                best_dist = d;
+                best_mi = Some(mi);
+            }
+        }
+        if let Some(mi) = best_mi {
+            cid_to_major[cid] = Some(mi);
+            majors[mi].1 = majors[mi].1.min(x0);
+            majors[mi].2 = majors[mi].2.min(y0);
+            majors[mi].3 = majors[mi].3.max(x1);
+            majors[mi].4 = majors[mi].4.max(y1);
+        }
+    }
+
+    let tw = opts.target_w.max(32);
+    let th = opts.target_h.max(32);
+    let max_draw_w = tw.saturating_sub(opts.side_pad_px * 2).max(16) as f32;
+    let max_draw_h = th
+        .saturating_sub(opts.top_pad_px + opts.bottom_pad_px)
+        .max(16) as f32;
+    let foot_y = th.saturating_sub(opts.bottom_pad_px);
+
+    // 仅拷贝属于当前姿态分组的像素（彻底避免相邻姿态剑鞘/衣袖串入矩形包围盒！）
+    let mut cropped_cells: Vec<(u32, u32, Vec<u8>)> = Vec::with_capacity(majors.len());
+    let mut max_char_w = 1u32;
+    let mut max_char_h = 1u32;
+    for (mi, &(_, bx0, by0, bx1, by1)) in majors.iter().enumerate() {
+        let bw = bx1 - bx0 + 1;
+        let bh = by1 - by0 + 1;
+        let mut cell = vec![0u8; (bw * bh * 4) as usize];
+        for y in 0..bh {
+            for x in 0..bw {
+                let sidx = ((by0 + y) * sw + (bx0 + x)) as usize;
+                let cid = comp_id[sidx] as usize;
+                if cid > 0 && cid_to_major[cid] == Some(mi) {
+                    let di = ((y * bw + x) * 4) as usize;
+                    cell[di..di + 4].copy_from_slice(&full[sidx * 4..sidx * 4 + 4]);
+                }
+            }
+        }
+        max_char_w = max_char_w.max(bw);
+        max_char_h = max_char_h.max(bh);
+        cropped_cells.push((bw, bh, cell));
+    }
+
+    let uniform_scale = (max_draw_h / max_char_h as f32).min(max_draw_w / max_char_w as f32);
+    let mut frame_paths = Vec::with_capacity(cropped_cells.len());
+    for (idx, (cw, ch, cell)) in cropped_cells.into_iter().enumerate() {
+        let mut canvas = vec![0u8; (tw * th * 4) as usize];
+        let nw = ((cw as f32) * uniform_scale).round().max(1.0) as u32;
+        let nh = ((ch as f32) * uniform_scale).round().max(1.0) as u32;
+        let mut resized = resize_rgba_bilinear(&cell, cw, ch, nw, nh);
+        if opts.flip_horizontal {
+            flip_rgba_horizontal(&mut resized, nw, nh);
+        }
+        if let Some(ref bg) = bg_img {
+            auto_color_match_to_background(
+                &mut resized,
+                nw,
+                nh,
+                &bg.pixels,
+                bg.width,
+                bg.height,
+                opts.color_match_strength,
+            );
+        }
+        let dst_x = tw.saturating_sub(nw) / 2;
+        let dst_y = foot_y.saturating_sub(nh);
+        blit_rgba(&mut canvas, tw, th, &resized, nw, nh, dst_x, dst_y);
+
+        let out_path = out_dir.as_ref().join(format!("pose_{:04}.png", idx + 1));
+        let png_bytes = yanshi_render::png::encode_png(tw, th, &canvas)
+            .ok_or_else(|| "姿态 PNG 编码失败".to_string())?;
+        std::fs::write(&out_path, png_bytes).map_err(|e| format!("保存姿态帧失败: {e}"))?;
+        frame_paths.push(out_path.to_string_lossy().into_owned());
+    }
+
+    Ok(SpriteSliceResult {
+        frame_paths,
+        target_w: tw,
+        target_h: th,
+        aligned_foot_y: foot_y,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

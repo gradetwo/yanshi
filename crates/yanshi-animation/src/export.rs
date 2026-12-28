@@ -846,6 +846,22 @@ pub fn collect_qa_key_frames(project: &AnimationProject, target_count: usize) ->
     }
 
     for tr in &project.tracks {
+        match &tr.content {
+            crate::TrackKind::ImpactFrame { params } => {
+                for &tf in &params.trigger_frames {
+                    if tf < total {
+                        picked.insert(tf);
+                    }
+                }
+            }
+            crate::TrackKind::CelFx { params } => {
+                let peak = params.start_frame + (params.duration_frames / 3).max(1);
+                if peak < total {
+                    picked.insert(peak);
+                }
+            }
+            _ => {}
+        }
         if let crate::TrackKind::Puppet25D { puppet } = &tr.content {
             if let Some(track) = puppet.param_tracks_x.get("EyeOpen") {
                 for kf in &track.keyframes {

@@ -14,6 +14,7 @@ pub mod asset_prep;
 pub mod camera;
 pub mod compositor;
 pub mod export;
+pub mod foley;
 pub mod gait_library;
 pub mod ink_motion;
 pub mod keyframe;
@@ -39,10 +40,11 @@ pub mod timeline;
 
 pub use camera::{Camera2D, CameraSample};
 pub use compositor::{audit_project_diagnostics, AnimationEngine, ProjectDiagnostics};
-pub use asset_prep::{audit_image_cutout_artifacts, auto_color_match_to_background, clean_enclosed_white_holes, flip_rgba_horizontal, prepare_puppet_parts, sample_bg_env_tint, slice_sprite_sheet_aligned, PuppetPrepReport, SpriteSliceOptions, SpriteSliceResult};
+pub use asset_prep::{audit_image_cutout_artifacts, auto_color_match_to_background, clean_enclosed_white_holes, flip_rgba_horizontal, prepare_puppet_parts, sample_bg_env_tint, slice_character_sheet_auto, slice_sprite_sheet_aligned, PuppetPrepReport, SpriteSliceOptions, SpriteSliceResult};
+pub use foley::{render_foley_wav, FoleyCue, FoleyKind};
 pub use export::{build_jianying_draft_json, build_otio_timeline_json, collect_qa_key_frames, export_animation, export_animation_with_audio, export_qa_contact_sheet, export_qa_sequence_sheet, AudioClip, ExportError, ExportFormat, ExportOptions, ExportReport};
 pub use pv_kit::{build_anime_blink_track, build_hair_sway_mesh_warp, build_pv_camera, BeatGrid, PvCameraPreset};
-pub use sakuga::{analyze_timing_from_frames, analyze_timing_from_video, apply_smear_frame, rasterize_cel_fx, rasterize_impact_frame, CelFxKind, CelFxParams, CelSpan, ExposureCadence, ImpactFrameParams, ImpactFrameStyle, SakugaTimingSheet, SmearConfig};
+pub use sakuga::{analyze_timing_from_frames, analyze_timing_from_video, apply_smear_frame, add_sakuga_impact_beat, rasterize_cel_fx, rasterize_impact_frame, CelFxKind, CelFxParams, CelSpan, ExposureCadence, ImpactFrameParams, ImpactFrameStyle, SakugaTimingSheet, SmearConfig};
 pub use puppet25d::{AnimePortraitAssets, AnimePortraitRigBuilder, ParamBinding, ParamTarget, PartMesh, PartTexture, Puppet25D, PuppetParam, PuppetPart, PuppetPhysics};
 pub use inochi2d::{export_inochi2d_inp_bytes, import_inochi2d_file, import_inochi2d_inp_bytes, import_inochi2d_json, Inochi2DImportResult};
 pub use npr3d::{build_anime_girl_walk_twirl_meshes, import_glb_vrm_bytes, import_glb_vrm_file, import_npr3d_alpha_sequence, rasterize_npr3d_meshes, rasterize_npr3d_meshes_ex, render_npr3d_clip_frame, sample_gltf_animation_rotations, GltfAnimChannel, GltfAnimPath, GltfAnimationClip, MToonMaterial, Npr3DClipSpec, NprMesh3D, VrmGlbImportResult, VrmSpringChain, VrmSpringJoint};
@@ -61,7 +63,7 @@ pub use sequencer::{export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSe
 pub use atmosphere_and_gauges::{CableParams, GaugeKind, GoboPattern, GoboShadowParams, PointLightParams, ProceduralGaugeParams, SmokeFlowParams};
 pub use warp_and_vfx::{apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays, render_custom_sprite_particles, MeshWarp, MeshWarpKeyframe, PerspectiveQuad, VolumetricRaysParams};
 pub use timeline::{
-    ParticleTrackBuilder, PostProcessKeyframe, SlotAsset, SlotCue, SpriteFacing, WalkOnGroundPlane,
+    ParticleTrackBuilder, PostProcessKeyframe, SlotAsset, SlotCue, SpriteFacing, SubtitleTrackBuilder, TextTrackBuilder, WalkOnGroundPlane,
     decode_base64, encode_base64, AnimationProject, BlendMode, CelFrame, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, Oscillate2D, WindWarp, PostProcess, LoopMode, MorphKeyframe, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind,
     RevealMask, TimelineMarker, Track, TrackKind, TransitionClip, TransitionKind, VectorShape,
