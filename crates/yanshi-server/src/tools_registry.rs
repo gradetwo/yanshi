@@ -1788,6 +1788,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("keyframes", Array, false, "可选内联关键帧数组 [{frame, tx, ty, sx, sy, rot_deg, skew_x_deg, skew_y_deg, pivot_x, pivot_y, opacity, reveal_progress, easing}, ...]，建轨同时一步写入关键帧"),
             param!("preserve_keyframes", Boolean, false, "true ⇒ 覆盖已有 track_id 时保留原有变换关键帧"),
             param!("oscillate", Any, false, "程序化连续振荡/悬浮/呼吸/自转 {tx_amp, tx_hz, ty_amp, ty_hz, rot_amp_deg, rot_hz, scale_amp, scale_hz, opacity_amp, opacity_hz, spin_deg_per_sec, phase_deg}（子轨道自动继承）"),
+            param!("wind_warp", Object, false, "手绘位图轨道柔和风动波浪形变 {amp_x, amp_y, spatial_freq, speed_hz, angle_deg, region_x_min, region_x_max, region_y_min, region_y_max, feather, anchor_mode}"), 
             param!("gradient_kind", String, false, "kind=gradient 渐变类型：linear / linear_oklch / radial"),
             param!("angle_deg", Number, false, "kind=gradient 且 linear 时的渐变角度（度，默认 90）"),
             param!("center_x", Number, false, "kind=gradient 且 radial 时的中心 X（0..1 归一化或像素）"),
