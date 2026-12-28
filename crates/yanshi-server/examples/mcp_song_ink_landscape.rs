@@ -197,7 +197,7 @@ fn push_mountain_mass(
         let ry = ridge[idx].1 + (ridge[idx + 1].1 - ridge[idx].1) * frac;
 
         // 沿山坡略微斜向右下方拖笔至雾底线，笔压渐轻自然淡出
-        let slope_dx = rng.range(10.0, 28.0);
+        let slope_dx = rng.range(-6.0, 14.0);
         let end_y = base_y + rng.range(-6.0, 8.0);
         if end_y <= ry + 10.0 {
             continue;
@@ -587,6 +587,20 @@ fn main() {
         true,
         &mut rng,
     );
+    // 远山主峰腹地大水花青润染（消除山腹中空，令群峰浑厚入雾）
+    for &(x0, y0, x1, y1, sz, sf) in &[
+        (768.0, 296.0, 995.0, 304.0, 74.0, 4u32),
+        (724.0, 344.0, 1085.0, 348.0, 78.0, 6),
+        (602.0, 356.0, 1248.0, 360.0, 68.0, 8),
+    ] {
+        far_strokes.push(json!({
+            "points": bezier_pts([x0, y0], [x0 + (x1 - x0) * 0.33, y0 - 8.0], [x0 + (x1 - x0) * 0.66, y1 - 6.0], [x1, y1], 24, 0.50, 0.92, 0.45),
+            "start_frame": sf, "draw_frames": 14, "size_px": sz,
+            "brush_name": "maobi-yanghao-wash", "pigment_type": "hua_qing",
+            "tip_rgb": [62, 74, 86], "belly_rgb": [140, 148, 152],
+            "tip_ink": 0.22, "belly_ink": 0.11, "water": 0.94, "evolve_steps": 4
+        }));
+    }
     must_call(&reg, &mut ctx, "add_animation_ink_stroke", json!({ "track_id": "ink_far_mountains", "strokes": far_strokes }));
 
     // 远山云岚遮罩（z=-25：云断山腰，把远山底缘完美化入江雾！）
@@ -987,6 +1001,7 @@ fn main() {
     // ========================================================================
     // 7. 孤舟缓行（ink_boat）+ 右上写意墨雁（ink_cranes）+ 寒江微雪 + 朱砂闲章
     // ========================================================================
+    // 一叶写意水墨孤舟与蓑笠翁（纯毛笔湿墨物理绘制，与山水笔墨浑然一体！）
     must_call(
         &reg,
         &mut ctx,
@@ -994,11 +1009,11 @@ fn main() {
         json!({
             "track_id": "solitary_boat",
             "name": "孤舟蓑笠翁",
-            "kind": "bitmap",
+            "kind": "ink_physics",
             "z_index": 18,
             "parallax_factor": 0.68,
-            "from_layer_id": "ink_boat",
-            "auto_bleed_px": 2,
+            "live_wet_bloom": true,
+            "bloom_substeps_per_frame": 1,
             "keyframes": [
                 { "frame": 0,   "tx": 105.0, "ty": 0.0,  "easing": "ease_in_out_cubic" },
                 { "frame": 72,  "tx": 12.0,  "ty": 3.5,  "easing": "ease_in_out_cubic" },
@@ -1006,6 +1021,95 @@ fn main() {
             ]
         }),
     );
+    let boat_strokes = json!([
+        // 船影淡墨倒映（大水虚晕）
+        {
+            "points": bezier_pts([688.0, 565.0], [748.0, 571.0], [822.0, 569.0], [872.0, 563.0], 20, 0.25, 0.85, 0.20),
+            "start_frame": 0, "draw_frames": 1, "size_px": 14.0,
+            "brush_name": "maobi-yanghao-wash", "pigment_type": "hua_qing",
+            "tip_rgb": [62, 68, 72], "belly_rgb": [132, 138, 140],
+            "tip_ink": 0.24, "belly_ink": 0.10, "water": 0.90, "evolve_steps": 3
+        },
+        // 船底细波水纹
+        {
+            "points": bezier_pts([648.0, 570.0], [732.0, 574.0], [818.0, 573.0], [898.0, 568.0], 22, 0.15, 0.70, 0.12),
+            "start_frame": 0, "draw_frames": 1, "size_px": 3.5,
+            "brush_name": "maobi-yanghao-wash", "pigment_type": "pine_soot",
+            "tip_rgb": [42, 46, 48], "belly_rgb": [108, 112, 114],
+            "tip_ink": 0.44, "belly_ink": 0.18, "water": 0.68, "evolve_steps": 2
+        },
+        // 乌篷船身（一笔两头翘起的写意行书浓墨）
+        {
+            "points": bezier_pts([682.0, 545.0], [728.0, 562.0], [826.0, 562.0], [884.0, 542.0], 24, 0.30, 1.0, 0.26),
+            "start_frame": 0, "draw_frames": 1, "size_px": 12.5,
+            "brush_name": "maobi-yanghao-wash", "pigment_type": "pine_soot",
+            "tip_rgb": [16, 18, 20], "belly_rgb": [48, 50, 52],
+            "tip_ink": 0.96, "belly_ink": 0.56, "water": 0.36, "evolve_steps": 1
+        },
+        // 舟尾淡赭竹篷（温润浅绛敷色）
+        {
+            "points": bezier_pts([772.0, 548.0], [790.0, 528.0], [824.0, 528.0], [844.0, 547.0], 18, 0.65, 0.96, 0.65),
+            "start_frame": 0, "draw_frames": 1, "size_px": 18.0,
+            "brush_name": "maobi-yanghao-wash", "pigment_type": "zhe_shi",
+            "tip_rgb": [126, 92, 62], "belly_rgb": [168, 138, 106],
+            "tip_ink": 0.54, "belly_ink": 0.28, "water": 0.64, "evolve_steps": 2
+        },
+        // 竹篷焦墨弧脊
+        {
+            "points": bezier_pts([769.0, 548.0], [786.0, 522.0], [826.0, 522.0], [846.0, 548.0], 18, 0.40, 0.82, 0.38),
+            "start_frame": 0, "draw_frames": 1, "size_px": 4.2,
+            "brush_name": "maobi-yanghao-wash", "pigment_type": "pine_soot",
+            "tip_rgb": [18, 20, 22], "belly_rgb": [50, 52, 54],
+            "tip_ink": 0.90, "belly_ink": 0.45, "water": 0.30, "evolve_steps": 1
+        },
+        // 船头独钓蓑笠翁身姿（写意三笔焦墨）
+        {
+            "points": [[728.0, 548.0, 0.85], [738.0, 530.0, 0.96], [748.0, 548.0, 0.82]],
+            "start_frame": 0, "draw_frames": 1, "size_px": 18.0,
+            "brush_name": "maobi-yanghao-wash", "pigment_type": "pine_soot",
+            "tip_rgb": [20, 22, 24], "belly_rgb": [56, 58, 60],
+            "tip_ink": 0.92, "belly_ink": 0.52, "water": 0.38, "evolve_steps": 1
+        },
+        // 宽檐斗笠（一笔淡赭湿墨 + 墨边）
+        {
+            "points": bezier_pts([715.0, 522.0], [728.0, 513.0], [746.0, 513.0], [760.0, 522.0], 14, 0.35, 0.92, 0.35),
+            "start_frame": 0, "draw_frames": 1, "size_px": 9.5,
+            "brush_name": "maobi-yanghao-wash", "pigment_type": "zhe_shi",
+            "tip_rgb": [138, 98, 62], "belly_rgb": [176, 142, 104],
+            "tip_ink": 0.72, "belly_ink": 0.38, "water": 0.52, "evolve_steps": 1
+        },
+        {
+            "points": bezier_pts([714.0, 522.0], [728.0, 512.0], [746.0, 512.0], [761.0, 522.0], 14, 0.28, 0.76, 0.28),
+            "start_frame": 0, "draw_frames": 1, "size_px": 3.4,
+            "brush_name": "maobi-yanghao-wash", "pigment_type": "pine_soot",
+            "tip_rgb": [18, 20, 22], "belly_rgb": [48, 50, 52],
+            "tip_ink": 0.90, "belly_ink": 0.42, "water": 0.26, "evolve_steps": 1
+        },
+        // 细长钓竿与垂丝
+        {
+            "points": bezier_pts([728.0, 536.0], [696.0, 518.0], [662.0, 506.0], [628.0, 502.0], 18, 0.78, 0.48, 0.14),
+            "start_frame": 0, "draw_frames": 1, "size_px": 3.2,
+            "brush_name": "maobi-yanghao-wash", "pigment_type": "pine_soot",
+            "tip_rgb": [18, 20, 22], "belly_rgb": [48, 50, 52],
+            "tip_ink": 0.92, "belly_ink": 0.40, "water": 0.24, "evolve_steps": 1
+        },
+        {
+            "points": [[628.0, 502.0, 0.35], [627.5, 536.0, 0.30], [627.0, 568.0, 0.25]],
+            "start_frame": 0, "draw_frames": 1, "size_px": 1.6,
+            "brush_name": "maobi-yanghao-wash", "pigment_type": "pine_soot",
+            "tip_rgb": [44, 46, 48], "belly_rgb": [92, 96, 98],
+            "tip_ink": 0.52, "belly_ink": 0.20, "water": 0.36, "evolve_steps": 1
+        },
+        // 船尾微弱暖红船灯（胭脂朱砂点睛）
+        {
+            "points": [[855.0, 538.0, 0.85], [856.5, 538.5, 0.85]],
+            "start_frame": 0, "draw_frames": 1, "size_px": 9.0,
+            "brush_name": "maobi-yanghao-wash", "pigment_type": "yan_zhi",
+            "tip_rgb": [204, 64, 44], "belly_rgb": [228, 118, 86],
+            "tip_ink": 0.68, "belly_ink": 0.32, "water": 0.78, "evolve_steps": 2
+        }
+    ]);
+    must_call(&reg, &mut ctx, "add_animation_ink_stroke", json!({ "track_id": "solitary_boat", "strokes": boat_strokes }));
 
     must_call(
         &reg,
@@ -1116,6 +1220,7 @@ fn main() {
             "output_path": mp4_path.to_string_lossy(),
             "qa_sheet_path": qa_path.to_string_lossy(),
             "sync_doc_layers": true,
+            "crf": 14,
             "auto_foley": true,
             "foley_ambience": "bamboo_wind",
             "foley_cues": [

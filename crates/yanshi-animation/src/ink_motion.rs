@@ -50,7 +50,7 @@ fn resample_catmull_rom_stroke(pts: &[[f32; 3]], spacing_px: f32) -> Vec<[f32; 3
     if pts.len() < 3 {
         return pts.to_vec();
     }
-    let step = spacing_px.clamp(4.0, 24.0);
+    let step = spacing_px.clamp(1.0, 12.0);
     let n = pts.len();
     let mut out = Vec::with_capacity(n * 4);
     for i in 0..(n - 1) {
@@ -107,7 +107,7 @@ impl InkTrackRuntime {
             .into_iter()
             .map(|mut c| {
                 if c.points.len() >= 3 {
-                    let spacing = (c.size_px * 0.28).clamp(6.0, 16.0);
+                    let spacing = (c.size_px * 0.16).clamp(1.2, 6.0);
                     c.points = resample_catmull_rom_stroke(&c.points, spacing);
                 }
                 c
@@ -190,10 +190,10 @@ impl InkTrackRuntime {
                 .map(|(k, p)| {
                     let (mut px, mut py, mut pr) = (p[0], p[1], p[2].clamp(0.05, 1.0));
                     if is_continuation && k == 0 && raw_slice.len() >= 2 {
-                        // 从上一点向前偏移 55% 步距并降低起笔压力，保证无缝平滑过渡无墨点结节
-                        px = px * 0.45 + raw_slice[1][0] * 0.55;
-                        py = py * 0.45 + raw_slice[1][1] * 0.55;
-                        pr = (pr * 0.42).clamp(0.05, 1.0);
+                        // 沿曲线微步前移 15% 并保持连续笔压插值，避免重复落墨结节与串珠断笔
+                        px = px * 0.85 + raw_slice[1][0] * 0.15;
+                        py = py * 0.85 + raw_slice[1][1] * 0.15;
+                        pr = (pr * 0.85 + raw_slice[1][2] * 0.15).clamp(0.05, 1.0);
                     }
                     StrokeSamplePoint {
                         x: px,
