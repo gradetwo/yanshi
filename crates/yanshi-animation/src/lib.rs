@@ -40,7 +40,7 @@ pub mod timeline;
 
 pub use camera::{Camera2D, CameraSample};
 pub use compositor::{audit_project_diagnostics, AnimationEngine, ProjectDiagnostics};
-pub use asset_prep::{audit_image_cutout_artifacts, auto_color_match_to_background, clean_enclosed_white_holes, flip_rgba_horizontal, prepare_puppet_parts, sample_bg_env_tint, slice_character_sheet_auto, slice_sprite_sheet_aligned, PuppetPrepReport, SpriteSliceOptions, SpriteSliceResult};
+pub use asset_prep::{audit_image_cutout_artifacts, extract_clean_cutout, auto_color_match_to_background, clean_enclosed_white_holes, flip_rgba_horizontal, prepare_puppet_parts, sample_bg_env_tint, slice_character_sheet_auto, slice_sprite_sheet_aligned, PuppetPrepReport, SpriteSliceOptions, SpriteSliceResult};
 pub use foley::{render_foley_wav, FoleyCue, FoleyKind};
 pub use export::{build_jianying_draft_json, build_otio_timeline_json, collect_qa_key_frames, export_animation, export_animation_with_audio, export_qa_contact_sheet, export_qa_sequence_sheet, AudioClip, ExportError, ExportFormat, ExportOptions, ExportReport};
 pub use pv_kit::{build_anime_blink_track, build_hair_sway_mesh_warp, build_pv_camera, BeatGrid, PvCameraPreset};
@@ -63,7 +63,7 @@ pub use sequencer::{export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSe
 pub use atmosphere_and_gauges::{CableParams, GaugeKind, GoboPattern, GoboShadowParams, PointLightParams, ProceduralGaugeParams, RainGlassParams, SmokeFlowParams, WaterReflectionParams};
 pub use warp_and_vfx::{apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays, render_custom_sprite_particles, MeshWarp, MeshWarpKeyframe, PerspectiveQuad, VolumetricRaysParams};
 pub use timeline::{
-    LipSyncTrackBuilder, ParticleTrackBuilder, VectorMorphBuilder, morph_circle, morph_rocket, morph_rounded_rect, morph_star, PostProcessKeyframe, SlotAsset, SlotCue, SpeechBubbleBuilder, SpeechBubbleStyle, SpriteFacing, SubtitleTrackBuilder, TextTrackBuilder, WalkOnGroundPlane,
+    ComicPanelBuilder, LipSyncTrackBuilder, ParticleTrackBuilder, VectorMorphBuilder, morph_circle, morph_rocket, morph_rounded_rect, morph_star, PostProcessKeyframe, SlotAsset, SlotCue, SpeechBubbleBuilder, SpeechBubbleStyle, SpriteFacing, SubtitleTrackBuilder, TextTrackBuilder, WalkOnGroundPlane,
     decode_base64, encode_base64, AnimationProject, BlendMode, CelFrame, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, Oscillate2D, WindWarp, PostProcess, LoopMode, MorphKeyframe, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind,
     RevealMask, TimelineMarker, Track, TrackKind, TransitionClip, TransitionKind, VectorShape,

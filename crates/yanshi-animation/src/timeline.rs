@@ -2028,6 +2028,11 @@ pub struct TextTrackBuilder {
     outer_glow: Option<crate::text_and_fx::OuterGlow>,
     drop_shadow: Option<crate::text_and_fx::DropShadow>,
     blend_mode: BlendMode,
+    fill_gradient: Option<Vec<GradientStop>>,
+    gradient_angle_deg: f32,
+    outer_stroke_color: Option<[u8; 4]>,
+    outer_stroke_width: f32,
+    skew_x_deg: f32,
 }
 
 impl TextTrackBuilder {
@@ -2054,6 +2059,11 @@ impl TextTrackBuilder {
             outer_glow: None,
             drop_shadow: None,
             blend_mode: BlendMode::default(),
+            fill_gradient: None,
+            gradient_angle_deg: 90.0,
+            outer_stroke_color: None,
+            outer_stroke_width: 0.0,
+            skew_x_deg: 0.0,
         }
     }
 
@@ -2099,6 +2109,23 @@ impl TextTrackBuilder {
         self
     }
 
+    pub fn fill_gradient(mut self, stops: Vec<GradientStop>, angle_deg: f32) -> Self {
+        self.fill_gradient = Some(stops);
+        self.gradient_angle_deg = angle_deg;
+        self
+    }
+
+    pub fn outer_stroke(mut self, rgba: [u8; 4], width: f32) -> Self {
+        self.outer_stroke_color = Some(rgba);
+        self.outer_stroke_width = width;
+        self
+    }
+
+    pub fn skew_x(mut self, deg: f32) -> Self {
+        self.skew_x_deg = deg;
+        self
+    }
+
     pub fn build(self, id: impl Into<String>, name: impl Into<String>, z_index: i32) -> Track {
         let mut effects = LayerEffects::default();
         effects.glow = self.outer_glow;
@@ -2135,11 +2162,11 @@ impl TextTrackBuilder {
                 stagger_start_frame: self.stagger_start_frame,
                 stagger_delay_frames: self.stagger_delay_frames,
                 path_points: None,
-                fill_gradient: None,
-                gradient_angle_deg: 90.0,
-                outer_stroke_color: None,
-                outer_stroke_width: 0.0,
-                skew_x_deg: 0.0,
+                fill_gradient: self.fill_gradient,
+                gradient_angle_deg: self.gradient_angle_deg,
+                outer_stroke_color: self.outer_stroke_color,
+                outer_stroke_width: self.outer_stroke_width,
+                skew_x_deg: self.skew_x_deg,
             },
             ..Track::default()
         }
@@ -2187,6 +2214,12 @@ impl SubtitleTrackBuilder {
     pub fn font_size(mut self, primary: f32, secondary: f32) -> Self {
         self.font_size = primary;
         self.secondary_font_size = secondary;
+        self
+    }
+
+    /// 设置字幕底部安全边距（像素），适配宽银幕遮幅（letterbox）避免字幕被黑边裁切。
+    pub fn bottom_margin(mut self, px: f32) -> Self {
+        self.bottom_margin_px = px.max(0.0);
         self
     }
 
@@ -3331,5 +3364,91 @@ impl RevealMask {
             feather_px: feather_px.max(1.0),
             invert: false,
         }
+    }
+}
+
+
+/// 商业级动态漫画分格 / 斜切分屏遮罩构建器（Spider-Verse / 番剧 OP 风格）：
+/// 自动生成隐藏多边形遮罩轨道，将任意背景/动画轨道安全裁切到斜切分格内部，并在外缘叠加高对比描边与霓虹辉光。
+#[derive(Debug, Clone)]
+pub struct ComicPanelBuilder {
+    canvas_w: u32,
+    canvas_h: u32,
+    polygon: Vec<[f32; 2]>,
+    border_color: [u8; 4],
+    border_width: f32,
+    glow: Option<crate::text_and_fx::OuterGlow>,
+    feather_px: f32,
+}
+
+impl ComicPanelBuilder {
+    pub fn new(canvas_w: u32, canvas_h: u32, polygon: Vec<[f32; 2]>) -> Self {
+        Self {
+            canvas_w,
+            canvas_h,
+            polygon,
+            border_color: [248, 250, 255, 255],
+            border_width: 6.0,
+            glow: None,
+            feather_px: 1.5,
+        }
+    }
+
+    pub fn border(mut self, color: [u8; 4], width: f32) -> Self {
+        self.border_color = color;
+        self.border_width = width;
+        self
+    }
+
+    pub fn outer_glow(mut self, color: [u8; 4], radius_px: f32, intensity: f32) -> Self {
+        self.glow = Some(crate::text_and_fx::OuterGlow { color, radius_px, intensity });
+        self
+    }
+
+    /// 包装传入的内容轨道 `content_track`，返回 `[遮罩轨道, 绑定遮罩后的内容轨道, 分格边框轨道]`。
+    pub fn wrap_track(self, panel_id: &str, mut content_track: Track, border_z_index: i32) -> Vec<Track> {
+        let mask_id = format!("{panel_id}_mask");
+        let mask_track = Track {
+            id: mask_id.clone(),
+            name: mask_id.clone(),
+            z_index: content_track.z_index - 1,
+            visible: false,
+            content: TrackKind::StaticShapes {
+                canvas_w: self.canvas_w,
+                canvas_h: self.canvas_h,
+                shapes: vec![VectorShape::Polygon {
+                    points: self.polygon.clone(),
+                    fill: [255, 255, 255, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                }],
+            },
+            ..Default::default()
+        };
+
+        content_track.matte_track_id = Some(mask_id);
+        content_track.matte_feather_px = self.feather_px;
+
+        let mut border_effects = LayerEffects::default();
+        border_effects.glow = self.glow;
+        let border_track = Track {
+            id: format!("{panel_id}_border"),
+            name: format!("{panel_id}_border"),
+            z_index: border_z_index,
+            effects: border_effects,
+            content: TrackKind::StaticShapes {
+                canvas_w: self.canvas_w,
+                canvas_h: self.canvas_h,
+                shapes: vec![VectorShape::Polygon {
+                    points: self.polygon,
+                    fill: [0, 0, 0, 0],
+                    stroke: Some(self.border_color),
+                    stroke_width: self.border_width,
+                }],
+            },
+            ..Default::default()
+        };
+
+        vec![mask_track, content_track, border_track]
     }
 }

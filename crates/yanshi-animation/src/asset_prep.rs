@@ -1038,6 +1038,122 @@ pub fn slice_character_sheet_auto(
     })
 }
 
+
+/// 单主体白底插画商业级自动抠图助手：
+/// 执行边缘泛洪去白底、防白边去晕（Defringe）、可选封闭白洞清理、紧致包围盒裁剪与可选背景环境光融合，
+/// 输出透明 PNG 并返回 `(out_w, out_h, png_path)`，一行搞定单主体角色/道具/载具素材准备。
+#[allow(clippy::too_many_arguments)]
+pub fn extract_clean_cutout(
+    input_path: impl AsRef<Path>,
+    output_png: impl AsRef<Path>,
+    white_threshold: u8,
+    clean_enclosed_holes: bool,
+    pad_px: u32,
+    max_height: u32,
+    color_match_bg: Option<&Path>,
+    color_match_strength: f32,
+) -> Result<(u32, u32, String), String> {
+    let loaded = crate::media::load_image_rgba(&input_path.as_ref().to_string_lossy())
+        .map_err(|e| format!("读取抠图原图失败: {e}"))?;
+    let mut pixels = loaded.pixels.clone();
+    let sw = loaded.width;
+    let sh = loaded.height;
+
+    // 1. 边缘泛洪抠除纯白背景（保护角色内部白色高光/白裙/白眼）
+    crate::text_and_fx::apply_chroma_key_in_place(
+        &mut pixels,
+        sw,
+        sh,
+        crate::text_and_fx::ChromaKey {
+            key_color: [255, 255, 255],
+            tolerance: (255u8.saturating_sub(white_threshold)).max(14) as f32 / 255.0,
+            softness: 0.08,
+            despill: 0.35,
+            border_flood_only: true,
+        },
+    );
+
+    // 2. 可选清理内部被手臂/车轮围住的封闭白洞
+    if clean_enclosed_holes {
+        clean_enclosed_white_holes(&mut pixels, sw, sh, white_threshold.saturating_add(4).min(248), None);
+    }
+
+    // 3. 边缘去白边（Defringe）
+    crate::text_and_fx::apply_edge_defringe_in_place(&mut pixels, 0.72);
+
+    // 4. 紧致非透明包围盒裁剪
+    let mut x0 = sw;
+    let mut y0 = sh;
+    let mut x1 = 0u32;
+    let mut y1 = 0u32;
+    for y in 0..sh {
+        for x in 0..sw {
+            if pixels[((y * sw + x) * 4 + 3) as usize] > 18 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x1 < x0 || y1 < y0 {
+        return Err("抠图结果为空（未检测到前景像素）".to_string());
+    }
+    let cw = x1 - x0 + 1;
+    let ch = y1 - y0 + 1;
+    let mut cropped = vec![0u8; (cw * ch * 4) as usize];
+    for y in 0..ch {
+        let s0 = (((y0 + y) * sw + x0) * 4) as usize;
+        let d0 = ((y * cw) * 4) as usize;
+        cropped[d0..d0 + (cw as usize * 4)].copy_from_slice(&pixels[s0..s0 + (cw as usize * 4)]);
+    }
+
+    // 5. 按 max_height 等比缩放并加安全留白
+    let scale = if max_height > 0 && ch > max_height {
+        max_height as f32 / ch as f32
+    } else {
+        1.0
+    };
+    let rw = ((cw as f32) * scale).round().max(1.0) as u32;
+    let rh = ((ch as f32) * scale).round().max(1.0) as u32;
+    let mut resized = if rw != cw || rh != ch {
+        resize_rgba_bilinear(&cropped, cw, ch, rw, rh)
+    } else {
+        cropped
+    };
+
+    // 6. 可选背景环境光色温融合
+    if let Some(bg_p) = color_match_bg {
+        if let Ok(bg) = crate::media::load_image_rgba(&bg_p.to_string_lossy()) {
+            auto_color_match_to_background(
+                &mut resized,
+                rw,
+                rh,
+                &bg.pixels,
+                bg.width,
+                bg.height,
+                color_match_strength.clamp(0.0, 0.85),
+            );
+        }
+    }
+
+    let out_w = rw + pad_px * 2;
+    let out_h = rh + pad_px * 2;
+    let mut final_buf = vec![0u8; (out_w * out_h * 4) as usize];
+    blit_rgba(&mut final_buf, out_w, out_h, &resized, rw, rh, pad_px, pad_px);
+
+    if let Some(parent) = output_png.as_ref().parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let png_bytes = yanshi_render::png::encode_png(out_w, out_h, &final_buf)
+        .ok_or_else(|| "透明抠图 PNG 编码失败".to_string())?;
+    std::fs::write(output_png.as_ref(), png_bytes)
+        .map_err(|e| format!("写出透明抠图 PNG 失败: {e}"))?;
+    Ok((out_w, out_h, output_png.as_ref().to_string_lossy().into_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

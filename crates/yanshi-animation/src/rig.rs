@@ -664,6 +664,111 @@ impl Rig2D {
         self.ik_constraints.push(ik);
         self
     }
+
+    /// 一键为商业级手绘/插画人物透明 PNG 绑定 3 节脊椎骨骼 + 双四元数体积保持网格蒙皮（`TexturedMesh`），
+    /// 自动实现自然海风摇曳与轻呼吸起伏，彻底告别火柴人几何拼接。
+    #[allow(clippy::too_many_arguments)]
+    pub fn textured_mesh_sway(
+        file_path: impl Into<String>,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        total_frames: u32,
+        sway_deg: f32,
+        breath_px: f32,
+    ) -> Self {
+        let cx = x + width * 0.5;
+        let base_y = y + height * 0.94;
+        let seg = (height * 0.30).max(20.0);
+        let f_mid = (total_frames as f32) * 0.5;
+        let f_end = total_frames.saturating_sub(1) as f32;
+
+        let root = BoneDef::new(
+            "mesh_root",
+            None,
+            cx,
+            base_y,
+            seg,
+            AnimTrack {
+                default_value: -90.0,
+                keyframes: vec![
+                    crate::keyframe::Keyframe::new(0.0, -90.0 - sway_deg * 0.22, Easing::EaseInOutCubic),
+                    crate::keyframe::Keyframe::new(f_mid, -90.0 + sway_deg * 0.28, Easing::EaseInOutCubic),
+                    crate::keyframe::Keyframe::new(f_end, -90.0 - sway_deg * 0.22, Easing::EaseInOutCubic),
+                ],
+            },
+        )
+        .with_offset_y(AnimTrack {
+            default_value: 0.0,
+            keyframes: vec![
+                crate::keyframe::Keyframe::new(0.0, 0.0, Easing::EaseInOutCubic),
+                crate::keyframe::Keyframe::new(f_mid * 0.5, -breath_px, Easing::EaseInOutCubic),
+                crate::keyframe::Keyframe::new(f_mid, 0.0, Easing::EaseInOutCubic),
+                crate::keyframe::Keyframe::new(f_mid * 1.5, -breath_px, Easing::EaseInOutCubic),
+                crate::keyframe::Keyframe::new(f_end, 0.0, Easing::EaseInOutCubic),
+            ],
+        });
+
+        let mid = BoneDef::new(
+            "mesh_mid",
+            Some("mesh_root"),
+            seg,
+            0.0,
+            seg,
+            AnimTrack {
+                default_value: 0.0,
+                keyframes: vec![
+                    crate::keyframe::Keyframe::new(0.0, -sway_deg * 0.45, Easing::EaseInOutCubic),
+                    crate::keyframe::Keyframe::new(f_mid, sway_deg * 0.55, Easing::EaseInOutCubic),
+                    crate::keyframe::Keyframe::new(f_end, -sway_deg * 0.45, Easing::EaseInOutCubic),
+                ],
+            },
+        );
+
+        let top = BoneDef::new(
+            "mesh_top",
+            Some("mesh_mid"),
+            seg,
+            0.0,
+            seg,
+            AnimTrack {
+                default_value: 0.0,
+                keyframes: vec![
+                    crate::keyframe::Keyframe::new(0.0, -sway_deg * 0.65, Easing::EaseInOutCubic),
+                    crate::keyframe::Keyframe::new(f_mid, sway_deg * 0.85, Easing::EaseInOutCubic),
+                    crate::keyframe::Keyframe::new(f_end, -sway_deg * 0.65, Easing::EaseInOutCubic),
+                ],
+            },
+        );
+
+        Rig2D::new()
+            .with_bone(root)
+            .with_bone(mid)
+            .with_bone(top)
+            .with_attachment(
+                "mesh_root",
+                0,
+                BoneAttachmentShape::TexturedMesh {
+                    file_path: Some(file_path.into()),
+                    rgba_b64: None,
+                    width: 0,
+                    height: 0,
+                    bone_ids: vec!["mesh_root".into(), "mesh_mid".into(), "mesh_top".into()],
+                    x,
+                    y,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    grid_cols: 16,
+                    grid_rows: 22,
+                    weight_falloff: 2.2,
+                    max_influences: 3,
+                    custom_mesh: None,
+                    preserve_volume: true,
+                },
+            )
+    }
+
 }
 
 impl Rig2D {

@@ -1518,3 +1518,136 @@ fn vector_morph_biped_rig_cel_fx_and_motion_path_diagnostics() {
     assert!(bad_diag.layout_warnings.iter().any(|w| w.contains("bad_morph") && w.contains("关键帧少于 2")), "{:?}", bad_diag.layout_warnings);
     assert!(bad_diag.layout_warnings.iter().any(|w| w.contains("MotionPath")), "{:?}", bad_diag.layout_warnings);
 }
+
+#[test]
+fn test_commercial_cutout_dqs_mesh_comic_panel_and_gradient_typography() {
+    use yanshi_animation::{
+        extract_clean_cutout, load_image_rgba, AnimationEngine, AnimationProject,
+        ComicPanelBuilder, GradientStop, Rig2D, SubtitleTrackBuilder, TextAlign, TextStaggerMode,
+        TextTrackBuilder, Track, TrackKind, VectorShape,
+    };
+
+    // 1. Verify extract_clean_cutout: white-bg sprite -> trimmed transparent PNG with opaque interior
+    let tmp_dir = std::env::temp_dir().join("yanshi_test_commercial_cutout");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let raw_path = tmp_dir.join("raw_sprite.png");
+    let out_path = tmp_dir.join("clean_sprite.png");
+    let (rw, rh) = (96u32, 96u32);
+    let mut raw = vec![255u8; (rw * rh * 4) as usize]; // pure white background
+    for y in 24..72 {
+        for x in 32..64 {
+            let idx = ((y * rw + x) * 4) as usize;
+            raw[idx] = 40;
+            raw[idx + 1] = 175;
+            raw[idx + 2] = 140;
+            raw[idx + 3] = 255;
+        }
+    }
+    std::fs::write(&raw_path, yanshi_render::png::encode_png(rw, rh, &raw).unwrap()).unwrap();
+
+    let (cw, ch, saved_path) = extract_clean_cutout(
+        &raw_path,
+        &out_path,
+        240,
+        false,
+        4,
+        64,
+        None,
+        0.0,
+    )
+    .expect("extract_clean_cutout should succeed");
+    assert!(cw > 0 && ch > 0 && ch <= 64 + 8, "trimmed+padded height out of bounds: {cw}x{ch}");
+    let loaded = load_image_rgba(&saved_path).expect("load clean png");
+    assert_eq!((loaded.width, loaded.height), (cw, ch));
+    assert_eq!(loaded.pixels[3], 0, "corner pixel must be fully transparent");
+    let center_idx = (((loaded.height / 2) * loaded.width + (loaded.width / 2)) * 4) as usize;
+    assert_eq!(loaded.pixels[center_idx + 3], 255, "subject center must remain opaque");
+
+    // 2. Verify Rig2D::textured_mesh_sway renders and deforms across frames
+    let rig = Rig2D::textured_mesh_sway(&saved_path, 120.0, 40.0, 64.0, 96.0, 24, 4.0, 6.0);
+    assert_eq!(rig.bones.len(), 3, "textured_mesh_sway should build 3-bone hierarchy");
+    let rig_proj = AnimationProject::new("dqs_mesh_test", 320, 180, 24, 24)
+        .with_background([12, 16, 28, 255])
+        .with_tracks(vec![Track {
+            id: "sway_rig".into(),
+            name: "sway_rig".into(),
+            z_index: 5,
+            content: TrackKind::Rigged {
+                canvas_w: 320,
+                canvas_h: 180,
+                rig,
+            },
+            ..Default::default()
+        }]);
+    let mut rig_eng = AnimationEngine::new(rig_proj);
+    let rf0 = rig_eng.render_frame(0);
+    let rf12 = rig_eng.render_frame(12);
+    assert_ne!(rf0, rf12, "DQS textured_mesh_sway should visibly deform across frames");
+
+    // 3. Verify ComicPanelBuilder + TextTrackBuilder (fill_gradient/outer_stroke/skew_x) + SubtitleTrackBuilder::bottom_margin
+    let content_track = Track {
+        id: "panel_fill".into(),
+        name: "panel_fill".into(),
+        z_index: 4,
+        content: TrackKind::StaticShapes {
+            canvas_w: 320,
+            canvas_h: 180,
+            shapes: vec![VectorShape::RoundedRect {
+                x: 0.0,
+                y: 0.0,
+                w: 320.0,
+                h: 180.0,
+                rx: 0.0,
+                fill: [220, 60, 140, 255],
+                stroke: None,
+                stroke_width: 0.0,
+            }],
+        },
+        ..Default::default()
+    };
+    let mut tracks = ComicPanelBuilder::new(
+        320,
+        180,
+        vec![[40.0, 20.0], [180.0, 20.0], [150.0, 160.0], [40.0, 160.0]],
+    )
+    .border([52, 236, 255, 255], 4.0)
+    .outer_glow([42, 224, 255, 200], 6.0, 0.8)
+    .wrap_track("left_panel", content_track, 8);
+    assert_eq!(tracks.len(), 3, "ComicPanelBuilder should emit matte + content + border tracks");
+
+    tracks.push(
+        TextTrackBuilder::new(320, 180, "NEON", 160.0, 72.0)
+            .font_size(42.0)
+            .fill_gradient(
+                vec![
+                    GradientStop { pos: 0.0, color: [80, 240, 255, 255] },
+                    GradientStop { pos: 1.0, color: [255, 80, 190, 255] },
+                ],
+                90.0,
+            )
+            .stroke([10, 12, 24, 255], 4.0)
+            .outer_stroke([56, 236, 255, 180], 7.0)
+            .skew_x(-8.0)
+            .align(TextAlign::Center)
+            .stagger(TextStaggerMode::PopScale, 0, 1.0)
+            .build("grad_title", "grad_title", 14),
+    );
+    tracks.push(
+        SubtitleTrackBuilder::new(320, 180)
+            .add_line(0.0, 1.0, "商业级字幕安全边距", Some("Letterbox Safe"))
+            .font_size(16.0, 10.0)
+            .bottom_margin(36.0)
+            .build("safe_sub", "safe_sub", 18),
+    );
+
+    let panel_proj = AnimationProject::new("comic_panel_test", 320, 180, 24, 12)
+        .with_background([8, 10, 18, 255])
+        .with_tracks(tracks);
+    let mut panel_eng = AnimationEngine::new(panel_proj);
+    let pf = panel_eng.render_frame(6);
+    // Inside panel polygon (x=100, y=90) should reflect magenta fill, outside right (x=300, y=90) should remain dark bg
+    let inside_r = pf[((90 * 320 + 100) * 4) as usize];
+    let outside_r = pf[((90 * 320 + 300) * 4) as usize];
+    assert!(inside_r > 120, "inside comic panel should render clipped fill (r={inside_r})");
+    assert!(outside_r < 30, "outside comic panel must be clipped to dark bg (r={outside_r})");
+}
