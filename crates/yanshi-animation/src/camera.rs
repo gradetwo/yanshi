@@ -4,7 +4,51 @@ use serde::{Deserialize, Serialize};
 
 use crate::keyframe::{Affine2D, AnimTrack};
 
-/// 2D 虚拟摄影机轨道（支持推拉摇移、旋转与景深焦点控制）。
+fn default_shake_freq() -> f32 { 14.0 }
+fn default_shake_decay() -> f32 { 2.0 }
+fn default_shake_seed() -> u64 { 2026 }
+
+/// 确定性 1D 平滑值噪声（输出范围 `[-1.0, 1.0]`），用于镜头冲击震动与手持呼吸漂移。
+fn smooth_noise_1d(t: f32, seed: u64) -> f32 {
+    let i0 = t.floor() as i64;
+    let f = t - t.floor();
+    let u = f * f * (3.0 - 2.0 * f);
+    let hash = |idx: i64| -> f32 {
+        let mut h = (idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ seed.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        h ^= h >> 31;
+        ((h & 0xFFFF) as f32 / 32767.5) - 1.0
+    };
+    let a = hash(i0);
+    let b = hash(i0 + 1);
+    a + (b - a) * u
+}
+
+/// 程序化镜头冲击震动（如重击、鼓点、爆炸瞬间），自动按指数衰减并带轻微旋转抖动。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraShake {
+    /// 触发起始帧。
+    pub start_frame: f32,
+    /// 持续帧数（> 0）。
+    pub duration_frames: f32,
+    /// 最大位移振幅（像素）。
+    pub amplitude_px: f32,
+    /// 最大旋转抖动角度（度，默认 0.0）。
+    #[serde(default)]
+    pub rotation_deg: f32,
+    /// 震动主频（Hz，按 24fps 归一化，默认 14.0）。
+    #[serde(default = "default_shake_freq")]
+    pub frequency_hz: f32,
+    /// 衰减指数（1.0 线性衰减，2.0 二次衰减，越大收束越干脆，默认 2.0）。
+    #[serde(default = "default_shake_decay")]
+    pub decay: f32,
+    /// 随机种子（默认 2026）。
+    #[serde(default = "default_shake_seed")]
+    pub seed: u64,
+}
+
+/// 2D 虚拟摄影机轨道（支持推拉摇移、旋转、景深焦点控制、程序化冲击震动与手持漂移）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Camera2D {
     /// 摄影机中心在世界坐标系下的 X（默认为画布中心）。
@@ -19,6 +63,21 @@ pub struct Camera2D {
     pub focus_depth: AnimTrack<f32>,
     /// 景深散焦模糊系数（像素 / 深度单位；0.0 关闭景深模糊）。
     pub dof_strength: AnimTrack<f32>,
+    /// 程序化冲击震动列表（支持多段叠加，自动平滑衰减）。
+    #[serde(default)]
+    pub shakes: Vec<CameraShake>,
+    /// 常驻手持摄影微漂移振幅（像素；0.0 关闭）。
+    #[serde(default)]
+    pub handheld_amp_px: f32,
+    /// 常驻手持摄影漂移频率（Hz；0.0 时默认 1.4Hz）。
+    #[serde(default)]
+    pub handheld_freq_hz: f32,
+}
+
+impl Default for Camera2D {
+    fn default() -> Self {
+        Self::centered(1280, 720)
+    }
 }
 
 /// 单帧采样后的摄影机快照。
@@ -46,6 +105,9 @@ impl Camera2D {
             rotation_deg: AnimTrack::constant(0.0),
             focus_depth: AnimTrack::constant(0.0),
             dof_strength: AnimTrack::constant(0.0),
+            shakes: Vec::new(),
+            handheld_amp_px: 0.0,
+            handheld_freq_hz: 0.0,
         }
     }
 
@@ -76,17 +138,54 @@ impl Camera2D {
             rotation_deg: AnimTrack::constant(0.0),
             focus_depth: AnimTrack::constant(0.0),
             dof_strength: AnimTrack::constant(0.0),
+            shakes: Vec::new(),
+            handheld_amp_px: 0.0,
+            handheld_freq_hz: 0.0,
         }
     }
 
-    /// 在第 `frame` 帧采样摄影机状态。
+    /// 追加一段程序化冲击震动。
+    pub fn add_shake(&mut self, shake: CameraShake) {
+        self.shakes.push(shake);
+    }
+
+    /// 启用常驻手持摄影呼吸漂移（链式构造）。
+    #[must_use]
+    pub fn with_handheld(mut self, amp_px: f32, freq_hz: f32) -> Self {
+        self.handheld_amp_px = amp_px.max(0.0);
+        self.handheld_freq_hz = freq_hz.max(0.0);
+        self
+    }
+
+    /// 在第 `frame` 帧采样摄影机状态（自动叠加所有激活的冲击震动与手持漂移）。
     #[must_use]
     pub fn sample(&self, frame: f32) -> CameraSample {
+        let mut x = self.x.sample(frame);
+        let mut y = self.y.sample(frame);
+        let mut rot = self.rotation_deg.sample(frame);
+        for s in &self.shakes {
+            let dur = s.duration_frames.max(0.001);
+            if frame >= s.start_frame && frame <= s.start_frame + dur {
+                let u = ((frame - s.start_frame) / dur).clamp(0.0, 1.0);
+                let env = (1.0 - u).powf(s.decay.clamp(0.2, 6.0));
+                let phase = (frame - s.start_frame) * (s.frequency_hz.clamp(0.5, 60.0) / 24.0);
+                x += smooth_noise_1d(phase, s.seed) * s.amplitude_px * env;
+                y += smooth_noise_1d(phase + 31.7, s.seed.wrapping_add(1)) * s.amplitude_px * env;
+                rot += smooth_noise_1d(phase * 0.85 + 73.3, s.seed.wrapping_add(2)) * s.rotation_deg * env;
+            }
+        }
+        if self.handheld_amp_px > 0.001 {
+            let freq = if self.handheld_freq_hz > 0.01 { self.handheld_freq_hz } else { 1.4 };
+            let phase = frame * (freq / 24.0);
+            x += smooth_noise_1d(phase, 0xA11CE) * self.handheld_amp_px;
+            y += smooth_noise_1d(phase * 1.13 + 19.3, 0xB0B0) * self.handheld_amp_px * 0.85;
+            rot += smooth_noise_1d(phase * 0.71 + 47.9, 0xCAFE) * (self.handheld_amp_px * 0.04).clamp(0.0, 2.5);
+        }
         CameraSample {
-            x: self.x.sample(frame),
-            y: self.y.sample(frame),
+            x,
+            y,
             zoom: self.zoom.sample(frame).clamp(0.05, 32.0),
-            rotation_deg: self.rotation_deg.sample(frame),
+            rotation_deg: rot,
             focus_depth: self.focus_depth.sample(frame),
             dof_strength: self.dof_strength.sample(frame).max(0.0),
         }
@@ -158,5 +257,41 @@ mod tests {
         assert!((fx - 370.0).abs() < 1e-3);
         assert!((mx - 300.0).abs() < 1e-3);
         assert!((nx - 250.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn camera_shake_decays_and_handheld_drifts_smoothly() {
+        let mut cam = Camera2D::centered(800, 600);
+        cam.add_shake(CameraShake {
+            start_frame: 10.0,
+            duration_frames: 12.0,
+            amplitude_px: 20.0,
+            rotation_deg: 2.0,
+            frequency_hz: 16.0,
+            decay: 2.0,
+            seed: 42,
+        });
+        // 触发前与结束后完全归零
+        let before = cam.sample(5.0);
+        assert!((before.x - 400.0).abs() < 1e-4 && (before.y - 300.0).abs() < 1e-4);
+        let after = cam.sample(25.0);
+        assert!((after.x - 400.0).abs() < 1e-4 && (after.y - 300.0).abs() < 1e-4);
+        // 震动期内应产生可见偏移，且末段能量弱于初段
+        let early: f32 = (10..15).map(|f| {
+            let s = cam.sample(f as f32 + 0.35);
+            (s.x - 400.0).hypot(s.y - 300.0)
+        }).sum();
+        let late: f32 = (18..22).map(|f| {
+            let s = cam.sample(f as f32 + 0.35);
+            (s.x - 400.0).hypot(s.y - 300.0)
+        }).sum();
+        assert!(early > 1.0, "shake should displace camera, got {early}");
+        assert!(early > late, "shake should decay over time: early={early} late={late}");
+
+        // 常驻手持漂移
+        let hh = Camera2D::centered(800, 600).with_handheld(6.0, 1.8);
+        let d0 = hh.sample(4.5);
+        let d1 = hh.sample(16.5);
+        assert!((d0.x - d1.x).abs() > 0.05 || (d0.y - d1.y).abs() > 0.05);
     }
 }

@@ -78,9 +78,22 @@ pub struct AudioClip {
     /// 是否循环铺满整个视频时长（适合 BGM）。
     #[serde(default)]
     pub loop_audio: bool,
+    /// 立体声声像（`-1.0` 全左，`0.0` 居中，`1.0` 全右，默认 `0.0`）。
+    #[serde(default)]
+    pub pan: f32,
+    /// 播放倍速（`0.5..=2.0`，默认 `1.0`）。
+    #[serde(default = "default_audio_speed")]
+    pub speed: f32,
+    /// 当存在人声/旁白触发轨（`is_dialogue=true`）时自动侧链闪避压低本 BGM 音量。
+    #[serde(default)]
+    pub duck_on_dialogue: bool,
+    /// 标记为人声/旁白/关键拟音轨，作为侧链闪避触发源。
+    #[serde(default)]
+    pub is_dialogue: bool,
 }
 
 fn default_audio_vol() -> f32 { 1.0 }
+fn default_audio_speed() -> f32 { 1.0 }
 
 impl Default for AudioClip {
     fn default() -> Self {
@@ -93,8 +106,123 @@ impl Default for AudioClip {
             fade_in_sec: 0.0,
             fade_out_sec: 0.0,
             loop_audio: false,
+            pan: 0.0,
+            speed: 1.0,
+            duck_on_dialogue: false,
+            is_dialogue: false,
         }
     }
+}
+
+/// 构建多音轨 FFmpeg `filter_complex` 混音图（支持声像、倍速、淡入淡出与人声侧链闪避），
+/// 返回 `(filter_complex, output_label)`。
+pub(crate) fn build_ffmpeg_audio_filter_graph(
+    valid: &[&AudioClip],
+    total_duration_sec: f32,
+) -> (String, String) {
+    let mut filters = Vec::new();
+    let mut base_labels = Vec::with_capacity(valid.len());
+    for (idx, clip) in valid.iter().enumerate() {
+        let in_idx = idx + 1;
+        let lbl = format!("a{idx}");
+        let mut chain = Vec::new();
+        let max_dur = clip
+            .duration_sec
+            .unwrap_or((total_duration_sec - clip.start_sec.max(0.0)).max(0.1))
+            .max(0.05);
+        chain.push(format!("atrim=0:{max_dur:.3}"));
+        chain.push("asetpts=PTS-STARTPTS".to_string());
+        let spd = if clip.speed > 0.01 { clip.speed.clamp(0.5, 2.0) } else { 1.0 };
+        if (spd - 1.0).abs() > 0.01 {
+            chain.push(format!("atempo={spd:.3}"));
+        }
+        if (clip.volume - 1.0).abs() > 0.01 {
+            chain.push(format!("volume={:.3}", clip.volume.clamp(0.0, 4.0)));
+        }
+        if clip.pan.abs() > 0.01 {
+            let p = clip.pan.clamp(-1.0, 1.0);
+            let angle = (p + 1.0) * std::f32::consts::FRAC_PI_4;
+            let l_gain = angle.cos();
+            let r_gain = angle.sin();
+            chain.push(format!("pan=stereo|c0={l_gain:.3}*c0|c1={r_gain:.3}*c1"));
+        }
+        if clip.fade_in_sec > 0.01 {
+            chain.push(format!("afade=t=in:st=0:d={:.3}", clip.fade_in_sec.min(max_dur)));
+        }
+        if clip.fade_out_sec > 0.01 {
+            let st = (max_dur - clip.fade_out_sec).max(0.0);
+            chain.push(format!("afade=t=out:st={st:.3}:d={:.3}", clip.fade_out_sec.min(max_dur)));
+        }
+        if clip.start_sec > 0.005 {
+            let ms = (clip.start_sec * 1000.0).round() as u64;
+            chain.push(format!("adelay={ms}|{ms}"));
+        }
+        filters.push(format!("[{in_idx}:a]{}[{lbl}]", chain.join(",")));
+        base_labels.push(format!("[{lbl}]"));
+    }
+
+    if valid.len() == 1 {
+        return (filters.join(";"), base_labels[0].clone());
+    }
+
+    let duck_indices: Vec<usize> = valid
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| (c.duck_on_dialogue && !c.is_dialogue).then_some(i))
+        .collect();
+    let trigger_indices: Vec<usize> = valid
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| c.is_dialogue.then_some(i))
+        .collect();
+
+    if !duck_indices.is_empty() && !trigger_indices.is_empty() {
+        // 汇总触发轨（人声/旁白）并分流给每条待闪避 BGM 轨 + 最终混音总线
+        let sc_src = if trigger_indices.len() == 1 {
+            base_labels[trigger_indices[0]].clone()
+        } else {
+            let ins: String = trigger_indices.iter().map(|&i| base_labels[i].as_str()).collect();
+            filters.push(format!(
+                "{ins}amix=inputs={}:duration=longest:normalize=0[sc_bus]",
+                trigger_indices.len()
+            ));
+            "[sc_bus]".to_owned()
+        };
+        let split_n = duck_indices.len() + 1;
+        let mut split_outs = vec!["[sc_mix]".to_owned()];
+        for k in 0..duck_indices.len() {
+            split_outs.push(format!("[sc_{k}]"));
+        }
+        filters.push(format!("{sc_src}asplit={split_n}{}", split_outs.join("")));
+
+        let mut final_labels = vec!["[sc_mix]".to_owned()];
+        for (k, &di) in duck_indices.iter().enumerate() {
+            let d_lbl = format!("[d{di}]");
+            filters.push(format!(
+                "{}[sc_{k}]sidechaincompress=threshold=0.03:ratio=5:attack=40:release=320{d_lbl}",
+                base_labels[di]
+            ));
+            final_labels.push(d_lbl);
+        }
+        for (i, lbl) in base_labels.iter().enumerate() {
+            if !duck_indices.contains(&i) && !trigger_indices.contains(&i) {
+                final_labels.push(lbl.clone());
+            }
+        }
+        filters.push(format!(
+            "{}amix=inputs={}:duration=longest:normalize=0[aout]",
+            final_labels.join(""),
+            final_labels.len()
+        ));
+        return (filters.join(";"), "[aout]".to_owned());
+    }
+
+    filters.push(format!(
+        "{}amix=inputs={}:duration=longest:normalize=0[aout]",
+        base_labels.join(""),
+        valid.len()
+    ));
+    (filters.join(";"), "[aout]".to_owned())
 }
 
 /// 为 FFmpeg 命令附加多音轨输入与滤镜混音封装参数（支持 MP4 AAC / WebM Opus / ProRes PCM）。
@@ -120,49 +248,9 @@ pub(crate) fn append_ffmpeg_audio_args(
         }
         cmd.args(["-i", &clip.path]);
     }
-    let mut filters = Vec::new();
-    let mut labels = Vec::new();
-    for (idx, clip) in valid.iter().enumerate() {
-        let in_idx = idx + 1;
-        let lbl = format!("a{idx}");
-        let mut chain = Vec::new();
-        let max_dur = clip
-            .duration_sec
-            .unwrap_or((total_duration_sec - clip.start_sec.max(0.0)).max(0.1))
-            .max(0.05);
-        chain.push(format!("atrim=0:{max_dur:.3}"));
-        chain.push("asetpts=PTS-STARTPTS".to_string());
-        if (clip.volume - 1.0).abs() > 0.01 {
-            chain.push(format!("volume={:.3}", clip.volume.clamp(0.0, 4.0)));
-        }
-        if clip.fade_in_sec > 0.01 {
-            chain.push(format!("afade=t=in:st=0:d={:.3}", clip.fade_in_sec.min(max_dur)));
-        }
-        if clip.fade_out_sec > 0.01 {
-            let st = (max_dur - clip.fade_out_sec).max(0.0);
-            chain.push(format!("afade=t=out:st={st:.3}:d={:.3}", clip.fade_out_sec.min(max_dur)));
-        }
-        if clip.start_sec > 0.005 {
-            let ms = (clip.start_sec * 1000.0).round() as u64;
-            chain.push(format!("adelay={ms}|{ms}"));
-        }
-        filters.push(format!("[{in_idx}:a]{}[{lbl}]", chain.join(",")));
-        labels.push(format!("[{lbl}]"));
-    }
-    if valid.len() == 1 {
-        let last = labels[0].clone();
-        cmd.args(["-filter_complex", &filters.join(";")]);
-        cmd.args(["-map", "0:v:0", "-map", &last]);
-    } else {
-        let mix = format!(
-            "{}amix=inputs={}:duration=longest:normalize=0[aout]",
-            labels.join(""),
-            valid.len()
-        );
-        filters.push(mix);
-        cmd.args(["-filter_complex", &filters.join(";")]);
-        cmd.args(["-map", "0:v:0", "-map", "[aout]"]);
-    }
+    let (filter_graph, out_label) = build_ffmpeg_audio_filter_graph(&valid, total_duration_sec);
+    cmd.args(["-filter_complex", &filter_graph]);
+    cmd.args(["-map", "0:v:0", "-map", &out_label]);
     match format {
         ExportFormat::WebmVp9Alpha => {
             cmd.args(["-c:a", "libopus", "-b:a", "160k", "-shortest"]);
@@ -1200,5 +1288,35 @@ fn glyph_3x5(ch: char) -> [u8; 5] {
         ':' => [0b000, 0b010, 0b000, 0b010, 0b000],
         '-' | '_' => [0b000, 0b000, 0b111, 0b000, 0b000],
         _ => [0b000, 0b000, 0b000, 0b000, 0b000],
+    }
+}
+
+
+#[cfg(test)]
+mod audio_filter_tests {
+    use super::*;
+
+    #[test]
+    fn audio_filter_graph_supports_pan_speed_and_sidechain_ducking() {
+        let bgm = AudioClip {
+            path: "bgm.wav".to_owned(),
+            volume: 0.8,
+            pan: -0.5,
+            speed: 1.15,
+            duck_on_dialogue: true,
+            ..Default::default()
+        };
+        let voice = AudioClip {
+            path: "voice.wav".to_owned(),
+            start_sec: 1.0,
+            is_dialogue: true,
+            ..Default::default()
+        };
+        let (graph, out) = build_ffmpeg_audio_filter_graph(&[&bgm, &voice], 8.0);
+        assert_eq!(out, "[aout]");
+        assert!(graph.contains("atempo=1.150"), "missing atempo in {graph}");
+        assert!(graph.contains("pan=stereo|"), "missing pan in {graph}");
+        assert!(graph.contains("sidechaincompress="), "missing sidechaincompress in {graph}");
+        assert!(graph.contains("asplit=2[sc_mix][sc_0]"), "missing asplit in {graph}");
     }
 }

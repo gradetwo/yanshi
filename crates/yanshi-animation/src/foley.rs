@@ -635,6 +635,7 @@ pub fn render_foley_wav(
         fade_in_sec: 0.05,
         fade_out_sec: 0.4,
         loop_audio: false,
+        ..Default::default()
     })
 }
 

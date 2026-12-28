@@ -1861,6 +1861,10 @@ fn parse_audio_tracks_arg(ctx: &ToolContext<'_>, args: &Map<String, Value>) -> R
                 fade_in_sec: obj.get("fade_in_sec").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 fade_out_sec: obj.get("fade_out_sec").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 loop_audio: obj.get("loop_audio").and_then(Value::as_bool).unwrap_or(false),
+                pan: obj.get("pan").and_then(Value::as_f64).unwrap_or(0.0).clamp(-1.0, 1.0) as f32,
+                speed: obj.get("speed").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.5, 2.0) as f32,
+                duck_on_dialogue: obj.get("duck_on_dialogue").and_then(Value::as_bool).unwrap_or(false),
+                is_dialogue: obj.get("is_dialogue").and_then(Value::as_bool).unwrap_or(false),
             });
         }
     }
@@ -4204,8 +4208,12 @@ pub(super) fn write_set_animation_keyframe(
         });
     }
 
-    // 快捷模式：target="camera" + camera_preset 一键套用电影级运镜预设
+    // 快捷模式：target="camera" + camera_preset / add_shake / clear_shakes / handheld_amp_px
     if default_target == Some("camera") {
+        let has_shake_or_handheld = args.get("add_shake").is_some()
+            || args.get("clear_shakes").and_then(Value::as_bool).unwrap_or(false)
+            || args.get("handheld_amp_px").is_some()
+            || args.get("handheld_freq_hz").is_some();
         if let Some(cp_val) = args.get("camera_preset").filter(|v| !v.is_null()) {
             let preset = parse_camera_preset_arg(cp_val)?;
             return store_with_project_mut(&doc_key, |proj| {
@@ -4216,6 +4224,46 @@ pub(super) fn write_set_animation_keyframe(
                     "target": "camera",
                     "camera_preset_applied": true,
                     "zoom_keyframes": proj.camera.zoom.keyframes.len(),
+                }))
+            });
+        }
+        if has_shake_or_handheld && args.get("keyframes").is_none() && args.get("frame").is_none() {
+            return store_with_project_mut(&doc_key, |proj| {
+                if args.get("clear_shakes").and_then(Value::as_bool).unwrap_or(false) {
+                    proj.camera.shakes.clear();
+                }
+                if let Some(sh) = args.get("add_shake").and_then(Value::as_object) {
+                    let start_frame = parse_frame_flexible(sh.get("start_frame"), proj.fps, proj.total_frames)?
+                        .unwrap_or(0.0);
+                    let duration_frames = sh.get("duration_frames").and_then(Value::as_f64).unwrap_or(10.0).max(1.0) as f32;
+                    let amplitude_px = sh.get("amplitude_px").and_then(Value::as_f64).unwrap_or(12.0).max(0.0) as f32;
+                    let rotation_deg = sh.get("rotation_deg").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let frequency_hz = sh.get("frequency_hz").and_then(Value::as_f64).unwrap_or(14.0).clamp(0.5, 60.0) as f32;
+                    let decay = sh.get("decay").and_then(Value::as_f64).unwrap_or(2.0).clamp(0.2, 6.0) as f32;
+                    let seed = sh.get("seed").and_then(Value::as_u64).unwrap_or(2026);
+                    proj.camera.add_shake(yanshi_animation::CameraShake {
+                        start_frame,
+                        duration_frames,
+                        amplitude_px,
+                        rotation_deg,
+                        frequency_hz,
+                        decay,
+                        seed,
+                    });
+                }
+                if let Some(amp) = args.get("handheld_amp_px").and_then(Value::as_f64) {
+                    proj.camera.handheld_amp_px = amp.max(0.0) as f32;
+                }
+                if let Some(freq) = args.get("handheld_freq_hz").and_then(Value::as_f64) {
+                    proj.camera.handheld_freq_hz = freq.max(0.0) as f32;
+                }
+                Ok(json!({
+                    "ok": true,
+                    "doc_id": doc_key,
+                    "target": "camera",
+                    "shakes_count": proj.camera.shakes.len(),
+                    "handheld_amp_px": proj.camera.handheld_amp_px,
+                    "handheld_freq_hz": proj.camera.handheld_freq_hz,
                 }))
             });
         }
@@ -6152,5 +6200,23 @@ mod tests {
         assert_eq!(exp["ok"], json!(true), "cross_transition export failed: {exp}");
         assert!(out_mp4.exists(), "cross_transition MP4 should exist");
         let _ = std::fs::remove_file(&out_mp4);
+
+        // 摄像头程序化冲击震动与手持漂移 MCP 接入验证
+        let sh = reg.call(&mut ctx2, "set_animation_keyframe", &json!({
+            "target": "camera",
+            "add_shake": {
+                "start_frame": 2,
+                "duration_frames": 8,
+                "amplitude_px": 14.0,
+                "rotation_deg": 1.5,
+                "frequency_hz": 16.0,
+                "decay": 2.0
+            },
+            "handheld_amp_px": 3.5,
+            "handheld_freq_hz": 1.6
+        }));
+        assert_eq!(sh["ok"], json!(true), "camera shake failed: {sh}");
+        assert_eq!(sh["shakes_count"], json!(1));
+        assert!((sh["handheld_amp_px"].as_f64().unwrap() - 3.5).abs() < 1e-4);
     }
 }

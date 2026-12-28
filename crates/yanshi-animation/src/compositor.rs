@@ -600,12 +600,16 @@ impl AnimationEngine {
     }
 
     /// 渲染带子帧运动模糊的第 `frame` 帧（`samples` 建议 3..=6，`shutter_angle_deg` 电影标准为 180°）。
+    /// 不含水墨物理状态时自动走多核并行子帧渲染快路径。
     pub fn render_frame_motion_blur(
         &mut self,
         frame: u32,
         samples: u32,
         shutter_angle_deg: f32,
     ) -> Vec<u8> {
+        if !self.has_ink_physics() {
+            return self.render_frame_motion_blur_readonly(frame, samples, shutter_angle_deg);
+        }
         let n = samples.clamp(1, 8);
         if n <= 1 || shutter_angle_deg <= 1.0 {
             return self.render_frame(frame);
@@ -613,26 +617,22 @@ impl AnimationEngine {
         let shutter = shutter_angle_deg.clamp(1.0, 360.0) / 360.0;
         let half = shutter * 0.5;
         let len = (self.project.width as usize) * (self.project.height as usize) * 4;
-        let mut acc = vec![0.0f32; len];
+        let mut acc = vec![0u32; len];
         for s in 0..n {
-            let u = if n == 1 {
-                0.5
-            } else {
-                s as f32 / (n - 1) as f32
-            };
+            let u = s as f32 / (n - 1) as f32;
             let t = (frame as f32 - half + u * shutter).max(0.0);
             let sub = self.render_frame_at(t);
             for (dst, &src) in acc.iter_mut().zip(sub.iter()) {
-                *dst += src as f32;
+                *dst += src as u32;
             }
         }
-        let inv = 1.0 / n as f32;
+        let half_n = n / 2;
         acc.into_iter()
-            .map(|v| (v * inv).round().clamp(0.0, 255.0) as u8)
+            .map(|v| ((v + half_n) / n).min(255) as u8)
             .collect()
     }
 
-    /// 只读并行版运动模糊渲染（仅用于不含 `InkPhysics` 的纯无状态工程）。
+    /// 只读多核并行版运动模糊渲染（`std::thread::scope` 并发渲染所有子帧并整数归约）。
     #[must_use]
     pub fn render_frame_motion_blur_readonly(
         &self,
@@ -647,19 +647,29 @@ impl AnimationEngine {
         let shutter = shutter_angle_deg.clamp(1.0, 360.0) / 360.0;
         let half = shutter * 0.5;
         let len = (self.project.width as usize) * (self.project.height as usize) * 4;
-        let mut acc = vec![0.0f32; len];
-        for s in 0..n {
-            let u = s as f32 / (n - 1) as f32;
-            let t = (frame as f32 - half + u * shutter).max(0.0);
-            let sub = self.render_frame_at_readonly(t);
-            for (dst, &src) in acc.iter_mut().zip(sub.iter()) {
-                *dst += src as f32;
+        let subframes: Vec<Vec<u8>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..n)
+                .map(|s| {
+                    let u = s as f32 / (n - 1) as f32;
+                    let t = (frame as f32 - half + u * shutter).max(0.0);
+                    scope.spawn(move || self.render_frame_at_readonly(t))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| vec![0u8; len]))
+                .collect()
+        });
+        let mut out = vec![0u8; len];
+        let half_n = n / 2;
+        for i in 0..len {
+            let mut sum = 0u32;
+            for sub in &subframes {
+                sum += sub[i] as u32;
             }
+            out[i] = ((sum + half_n) / n).min(255) as u8;
         }
-        let inv = 1.0 / n as f32;
-        acc.into_iter()
-            .map(|v| (v * inv).round().clamp(0.0, 255.0) as u8)
-            .collect()
+        out
     }
 
     /// 在任意连续浮点时刻 `frame_f` 以只读方式渲染 RGBA8 画面（可安全跨线程并行调用；不含 `InkPhysics` 推进）。
