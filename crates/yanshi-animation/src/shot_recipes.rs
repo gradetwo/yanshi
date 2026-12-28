@@ -41,6 +41,7 @@ fn base_track(
         z_index,
         depth: 0.0,
         parallax_factor: 1.0,
+        screen_space: false,
         visible: true,
         blend_mode: BlendMode::SrcOver,
         exposure: ExposureMode::OnOnes,
@@ -330,6 +331,7 @@ pub fn recipe_kinetic_word_tunnel(
         start_frame: (in_f + 8) as f32,
         end_frame: (out_f - 4) as f32,
         repeat: false,
+        luma_threshold: 0.0,
     });
 
     vec![bg, path_txt, hero]

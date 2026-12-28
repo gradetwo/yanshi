@@ -121,6 +121,9 @@ pub struct LightSweep {
     /// 是否周期性循环扫过（默认 true）。
     #[serde(default = "default_sweep_repeat")]
     pub repeat: bool,
+    /// 可选亮度门控阈值（0.0=关闭，仅按 Alpha 遮罩；0.15..0.35=仅在金属/玻璃高光区扫光，避免暗黑棚拍背景出现硬光带）。
+    #[serde(default)]
+    pub luma_threshold: f32,
 }
 
 fn default_sweep_angle() -> f32 {
@@ -637,9 +640,23 @@ pub fn apply_light_sweep_in_place(
             let u = dist / half_w;
             // 余弦平滑核心 + 尖锐高光脊
             // 仅照亮不透明主体核心，避免扫光溢出到图层外围柔和投影/外发光的半透明区
-            let alpha_core = ((a as f32 / 255.0 - 0.58) / 0.42).clamp(0.0, 1.0);
+            let mut alpha_core = ((a as f32 / 255.0 - 0.58) / 0.42).clamp(0.0, 1.0);
             if alpha_core <= 0.002 {
                 continue;
+            }
+            if sweep.luma_threshold > 0.001 {
+                let luma = (0.299 * buf[off] as f32
+                    + 0.587 * buf[off + 1] as f32
+                    + 0.114 * buf[off + 2] as f32)
+                    / 255.0;
+                let lo = sweep.luma_threshold.clamp(0.0, 0.95);
+                let hi = (lo + 0.26).min(1.0);
+                let t = ((luma - lo) / (hi - lo).max(0.01)).clamp(0.0, 1.0);
+                let smooth = t * t * (3.0 - 2.0 * t);
+                alpha_core *= smooth;
+                if alpha_core <= 0.002 {
+                    continue;
+                }
             }
             let smooth = 0.5 * (1.0 + (std::f32::consts::PI * u).cos());
             let spec = (smooth * smooth * 0.68 + smooth.powi(6) * 0.32)

@@ -53,6 +53,7 @@ fn make_track(id: &str, z_index: i32, content: TrackKind) -> Track {
         z_index,
         depth: 0.0,
         parallax_factor: 1.0,
+        screen_space: false,
         blend_mode: BlendMode::SrcOver,
         exposure: ExposureMode::OnOnes,
         transform: AnimTrack::constant(Transform2D::default()),

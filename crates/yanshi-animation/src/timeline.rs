@@ -1072,6 +1072,9 @@ pub struct Track {
     /// 多平面视差系数（0=锁屏，0.3=远景，1.0=主平面，1.4=前景）。
     #[serde(default = "default_parallax")]
     pub parallax_factor: f32,
+    /// 是否锁定到屏幕空间（true 时完全免疫 Camera2D 平移与缩放，适合字幕、片头文字与 HUD 叠层）。
+    #[serde(default)]
+    pub screen_space: bool,
     #[serde(default)]
     pub blend_mode: BlendMode,
     #[serde(default)]
@@ -1122,6 +1125,7 @@ impl Default for Track {
             z_index: 0,
             depth: 0.0,
             parallax_factor: 1.0,
+            screen_space: false,
             blend_mode: BlendMode::SrcOver,
             exposure: ExposureMode::OnOnes,
             transform: AnimTrack::constant(Transform2D::default()),
@@ -2035,6 +2039,7 @@ pub struct TextTrackBuilder {
     skew_x_deg: f32,
     font_family: Option<String>,
     font_path: Option<String>,
+    screen_space: bool,
 }
 
 impl TextTrackBuilder {
@@ -2068,6 +2073,7 @@ impl TextTrackBuilder {
             skew_x_deg: 0.0,
             font_family: None,
             font_path: None,
+            screen_space: false,
         }
     }
 
@@ -2142,6 +2148,12 @@ impl TextTrackBuilder {
         self
     }
 
+    /// 锁定到屏幕空间，免疫相机缩放与平移（适合电影标题、角落角标与 UI 文字）。
+    pub fn screen_space(mut self, enabled: bool) -> Self {
+        self.screen_space = enabled;
+        self
+    }
+
     pub fn build(self, id: impl Into<String>, name: impl Into<String>, z_index: i32) -> Track {
         let mut effects = LayerEffects::default();
         effects.glow = self.outer_glow;
@@ -2154,6 +2166,7 @@ impl TextTrackBuilder {
             effects,
             in_frame: self.in_frame,
             out_frame: self.out_frame,
+            screen_space: self.screen_space,
             content: TrackKind::Text {
                 canvas_w: self.canvas_w,
                 canvas_h: self.canvas_h,
@@ -2253,6 +2266,12 @@ impl SubtitleTrackBuilder {
         self
     }
 
+    /// 自定义或关闭字幕底框（传入 `None` 可去掉半透明灰底，仅保留干净文字描边）。
+    pub fn bg_box(mut self, rgba: Option<[u8; 4]>) -> Self {
+        self.bg_box_color = rgba;
+        self
+    }
+
     pub fn build(self, id: impl Into<String>, name: impl Into<String>, z_index: i32) -> Track {
         let fmt_ts = |sec: f32| -> String {
             let ms_total = (sec.max(0.0) * 1000.0).round() as u64;
@@ -2292,6 +2311,7 @@ impl SubtitleTrackBuilder {
                 bottom_margin_px: self.bottom_margin_px,
                 line_spacing: 1.25,
             },
+            screen_space: true,
             ..Track::default()
         }
     }

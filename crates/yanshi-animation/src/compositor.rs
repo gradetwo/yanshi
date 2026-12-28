@@ -560,7 +560,7 @@ impl AnimationEngine {
                 baked_ids.insert(track.id.clone());
                 continue;
             }
-            let cam_affine = cam.world_to_screen(w, h, track.parallax_factor);
+            let cam_affine = if track.screen_space { Affine2D::identity() } else { cam.world_to_screen(w, h, track.parallax_factor) };
             let final_affine = cam_affine.then_after(world_affine);
             composite_affine_layer(
                 &mut base,
@@ -790,7 +790,7 @@ impl AnimationEngine {
 
             let q_frame = track.exposure.quantize_frame(frame);
             let q_frame_f = q_frame as f32;
-            let cam_affine = cam.world_to_screen(w, h, track.parallax_factor);
+            let cam_affine = if track.screen_space { Affine2D::identity() } else { cam.world_to_screen(w, h, track.parallax_factor) };
 
             // 屏幕空间直绘快路径：PointLight 无额外层特效/变形/遮罩/景深时直接按世界变换后屏幕中心光栅化，
             // 彻底消除局部画布边缘硬裁切，并跳过一次全图双线性仿射采样！
@@ -2243,7 +2243,7 @@ impl AnimationEngine {
                 return None;
             };
 
-        let cam_affine = cam.world_to_screen(w, h, track.parallax_factor);
+        let cam_affine = if track.screen_space { Affine2D::identity() } else { cam.world_to_screen(w, h, track.parallax_factor) };
         let final_affine = cam_affine.then_after(world_affine);
         let mut screen = vec![0u8; (w as usize) * (h as usize) * 4];
         composite_affine_layer(

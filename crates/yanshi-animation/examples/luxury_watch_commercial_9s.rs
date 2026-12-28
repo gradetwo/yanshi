@@ -98,10 +98,11 @@ fn studio_product_track(
         angle_deg: 32.0,
         width_px: 88.0,
         color: [255, 232, 194, 255],
-        intensity: 0.34,
+        intensity: 0.52,
         start_frame: sweep_start,
         end_frame: sweep_end,
         repeat: false,
+        luma_threshold: 0.20,
     });
     tr
 }

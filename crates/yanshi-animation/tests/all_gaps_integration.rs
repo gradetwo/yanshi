@@ -39,6 +39,7 @@ fn make_track(id: &str, z_index: i32, kind: TrackKind) -> Track {
         z_index,
         depth: 0.0,
         parallax_factor: 1.0,
+        screen_space: false,
         blend_mode: BlendMode::SrcOver,
         exposure: ExposureMode::OnOnes,
         transform: AnimTrack::constant(Transform2D::default()),
@@ -1727,4 +1728,75 @@ fn test_live2d_expression_mesh_editorial_fonts_and_vermilion_seal() {
     assert_ne!(f0, f6, "blink frame should swap expression texture");
     assert_ne!(f6, f13, "speak frame should swap expression texture");
     assert_ne!(f0, f13, "base and speak frames should differ");
+}
+
+#[test]
+fn test_luma_gated_light_sweep_and_screen_space_camera_lock() {
+    use yanshi_animation::text_and_fx::apply_light_sweep_in_place;
+    use yanshi_animation::{
+        AnimTrack, AnimationEngine, AnimationProject, Camera2D, LightSweep, SubtitleTrackBuilder,
+        TextAlign, TextTrackBuilder,
+    };
+
+    // 1. Verify LightSweep::luma_threshold protects dark studio backgrounds while sweeping lit highlights
+    let (w, h) = (120u32, 80u32);
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let off = ((y * w + x) * 4) as usize;
+            if x < w / 2 {
+                // Dark obsidian studio background (opaque alpha=255, low luma ~0.04)
+                buf[off..off + 4].copy_from_slice(&[10, 10, 12, 255]);
+            } else {
+                // Lit metallic bezel highlight (luma ~0.75)
+                buf[off..off + 4].copy_from_slice(&[190, 185, 178, 255]);
+            }
+        }
+    }
+    let sweep = LightSweep {
+        angle_deg: 0.0,
+        width_px: 160.0,
+        color: [255, 240, 200, 255],
+        intensity: 1.0,
+        start_frame: 0.0,
+        end_frame: 20.0,
+        repeat: false,
+        luma_threshold: 0.22,
+    };
+    apply_light_sweep_in_place(&mut buf, w, h, &sweep, 10.0);
+    let dark_px = buf[((40 * w + 20) * 4) as usize];
+    let bright_px = buf[((40 * w + 90) * 4) as usize];
+    assert_eq!(dark_px, 10, "dark studio background below luma_threshold must remain untouched");
+    assert!(bright_px > 210, "lit metallic highlight above luma_threshold should receive sweep (got {bright_px})");
+
+    // 2. Verify Track::screen_space locks text & subtitles against dramatic Camera2D zoom/pan
+    let build_proj = |zoom: f32, cam_x: f32| {
+        let mut proj = AnimationProject::new("screen_space_test", 240, 135, 24, 12)
+            .with_background([12, 14, 20, 255])
+            .with_tracks(vec![
+                TextTrackBuilder::new(240, 135, "HUD", 120.0, 20.0)
+                    .font_size(24.0)
+                    .align(TextAlign::Center)
+                    .screen_space(true)
+                    .build("hud_text", "hud_text", 10),
+                SubtitleTrackBuilder::new(240, 135)
+                    .add_line(0.0, 1.0, "锁屏字幕", None)
+                    .font_size(16.0, 10.0)
+                    .bg_box(None)
+                    .bottom_margin(14.0)
+                    .build("hud_sub", "hud_sub", 12),
+            ]);
+        let mut cam = Camera2D::centered(240, 135);
+        cam.zoom = AnimTrack::constant(zoom);
+        cam.x = AnimTrack::constant(cam_x);
+        proj.camera = cam;
+        proj
+    };
+    let mut eng_a = AnimationEngine::new(build_proj(1.0, 120.0));
+    let mut eng_b = AnimationEngine::new(build_proj(2.4, 260.0));
+    assert_eq!(
+        eng_a.render_frame(4),
+        eng_b.render_frame(4),
+        "screen_space tracks must be 100% invariant to Camera2D zoom and pan"
+    );
 }
