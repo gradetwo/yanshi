@@ -1,13 +1,14 @@
-//! 绘师级纯原生偃师 MCP 动画：《夕映えの海辺駅・暮色海滨站》 (1280×720, 24fps, 6.0s, 144 frames)
+//! 纯原生偃师绘师级程序化厚涂动画：《夕映えの海辺駅・暮色海滨站》 (1280×720, 24fps, 6.0s, 144 frames)
 //!
-//! 严格遵循纯原生规则（零外部/AI 位图导入，100% 由 `yanshi-server` 原生画布、选区锁定柔边喷枪体积光影、
-//! 高斯大气散射滤镜、雕塑级新海诚积雨云与 `yanshi-animation` 合成引擎驱动）：
-//! - 新海诚风雕塑感积雨云（`bg_clouds`）：锐利连续菜花廓线 + 选区锁定内部多层台阶状体积明暗与柔和大气过渡
-//! - 暮色海面（`bg_ocean`）：透视远近衰减碎金光路、夕阳倒影漏斗、桥墩/电车暖光倒影与柔美海岸浪花
-//! - 层叠远山、锈红跨海高架桥与两节暖光海岸电车（`bg_hills` + `mid_bridge` + `mid_train`）
-//! - 前景四阶受光密实灌木与斑驳锈蚀青绿栏杆（`fg_railing` + `fg_rail_metal`）
-//! - 京阿尼风 3/4 背影水手服少女（`girl_body` + `girl_head` + `girl_hair_back` + `girl_scarf_*` + `girl_hand_front`）：
-//!   柔顺 S 形垂坠波浪栗棕长发 + 实体搭扶栏杆右手 + 流苏朱红围巾 + `wind_warp` 锚定风动！
+//! 严格遵循纯原生规则（0% 外部/AI 位图导入，100% 由 Rust 程序化物理光照/分形笔触引擎驱动 `yanshi-server`
+//! 原生画布、笔刷、滤镜与 `yanshi-animation` 合成引擎）：
+//! - 体积光线步进新海诚积雨云（`bg_clouds`）：4 阶 fBM 分形菜花云场 + 夕阳 Beer-Lambert 自阴影散射，
+//!   以 1400+ 道由暗至亮的多尺度柔边笔触厚涂堆叠，彻底告别矢量剪纸与圆球泡泡
+//! - 菲涅尔波浪暮色海面（`bg_ocean`）：透视远近衰减的多频水波法线场 + 夕阳高光反射漏斗 + 桥墩/电车倒影 + 海岸浪花
+//! - 层叠远山树冠、细部锈红高架桥与两节内构暖光复古电车（`bg_hills` + `mid_bridge` + `mid_train`）
+//! - 450+ 枚斜向叶刃厚涂灌木与 fBM 微肌理锈蚀青绿栏杆（`fg_railing` + `fg_rail_metal`）
+//! - 京阿尼风 3/4 背影水手服少女：45+ 缕独立 S 形波浪发束（含逆光透金发梢与暖褐线稿）、
+//!   赛璐珞立体衣褶水手服、实体扶栏右手与流苏朱红围巾 + `wind_warp` 锚定海风柔动！
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -15,6 +16,9 @@ use yanshi_server::document::{DocumentSettings, NewDocument};
 use yanshi_server::service::Workspace;
 use yanshi_server::tools::{ToolContext, ToolRegistry};
 
+// ============================================================================
+// 确定性伪随机与 2D 分形噪声（fBM）
+// ============================================================================
 struct Rng(u64);
 impl Rng {
     fn new(seed: u64) -> Self {
@@ -35,6 +39,90 @@ impl Rng {
     }
 }
 
+#[inline]
+fn hash2(ix: i32, iy: i32) -> f64 {
+    let mut h = (ix as u64).wrapping_mul(374761393) ^ (iy as u64).wrapping_mul(668265263);
+    h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+    ((h ^ (h >> 16)) & 0xFFFF) as f64 / 65535.0
+}
+
+#[inline]
+fn smoothstep(t: f64) -> f64 {
+    let c = t.clamp(0.0, 1.0);
+    c * c * (3.0 - 2.0 * c)
+}
+
+fn value_noise(x: f64, y: f64) -> f64 {
+    let ix = x.floor() as i32;
+    let iy = y.floor() as i32;
+    let fx = smoothstep(x - x.floor());
+    let fy = smoothstep(y - y.floor());
+    let a = hash2(ix, iy);
+    let b = hash2(ix + 1, iy);
+    let c = hash2(ix, iy + 1);
+    let d = hash2(ix + 1, iy + 1);
+    let u = a + (b - a) * fx;
+    let v = c + (d - c) * fx;
+    u + (v - u) * fy
+}
+
+fn fbm(mut x: f64, mut y: f64, octaves: usize) -> f64 {
+    let mut sum = 0.0;
+    let mut amp = 0.5;
+    let mut norm = 0.0;
+    for _ in 0..octaves {
+        sum += amp * value_noise(x, y);
+        norm += amp;
+        x = x * 2.03 + 17.13;
+        y = y * 2.01 + 31.71;
+        amp *= 0.5;
+    }
+    sum / norm
+}
+
+#[inline]
+fn lerp_rgb(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+    let c = t.clamp(0.0, 1.0);
+    [
+        a[0] + (b[0] - a[0]) * c,
+        a[1] + (b[1] - a[1]) * c,
+        a[2] + (b[2] - a[2]) * c,
+    ]
+}
+
+#[inline]
+fn to_rgba(rgb: [f64; 3], a: u8) -> [u8; 4] {
+    [
+        rgb[0].round().clamp(0.0, 255.0) as u8,
+        rgb[1].round().clamp(0.0, 255.0) as u8,
+        rgb[2].round().clamp(0.0, 255.0) as u8,
+        a,
+    ]
+}
+
+/// 6 阶新海诚暮色积雨云色带插值（深暮紫阴影 -> 藕粉 -> 鲑鱼橘 -> 暖杏金 -> 奶白高光）
+fn shinkai_cloud_color(light: f64) -> [u8; 4] {
+    let stops: &[(f64, [f64; 3])] = &[
+        (0.00, [64.0, 58.0, 96.0]),
+        (0.24, [106.0, 82.0, 114.0]),
+        (0.46, [174.0, 112.0, 114.0]),
+        (0.66, [224.0, 152.0, 122.0]),
+        (0.84, [249.0, 206.0, 146.0]),
+        (1.00, [255.0, 247.0, 216.0]),
+    ];
+    let t = light.clamp(0.0, 1.0);
+    for w in stops.windows(2) {
+        if t <= w[1].0 {
+            let local = (t - w[0].0) / (w[1].0 - w[0].0).max(1e-6);
+            return to_rgba(lerp_rgb(w[0].1, w[1].1, local), 255);
+        }
+    }
+    to_rgba(stops.last().unwrap().1, 255)
+}
+
+// ============================================================================
+// Yanshi MCP 工具封装
+// ============================================================================
 fn must_call(registry: &ToolRegistry, ctx: &mut ToolContext<'_>, tool: &str, args: Value) -> Value {
     let res = registry.call(ctx, tool, &args);
     assert_eq!(
@@ -49,7 +137,7 @@ fn flush_batch(reg: &ToolRegistry, ctx: &mut ToolContext<'_>, calls: &mut Vec<Va
     if calls.is_empty() {
         return;
     }
-    for chunk in calls.chunks(48) {
+    for chunk in calls.chunks(64) {
         must_call(reg, ctx, "batch", json!({ "calls": chunk }));
     }
     calls.clear();
@@ -62,86 +150,6 @@ fn set_alpha_lock(reg: &ToolRegistry, ctx: &mut ToolContext<'_>, layer_id: &str,
         "set_property",
         json!({ "layer_id": layer_id, "key": "alpha_lock", "value": locked }),
     );
-}
-
-fn locked_dab(
-    layer_id: &str,
-    x: f64,
-    y: f64,
-    dx: f64,
-    dy: f64,
-    size: f64,
-    rgba: [u8; 4],
-    hardness: f64,
-    opacity: f64,
-) -> Value {
-    let pts = vec![
-        [(x - dx).clamp(1.0, 1279.0), (y - dy).clamp(1.0, 719.0), 0.78],
-        [x.clamp(1.0, 1279.0), y.clamp(1.0, 719.0), 1.0],
-        [(x + dx).clamp(1.0, 1279.0), (y + dy).clamp(1.0, 719.0), 0.78],
-    ];
-    json!({
-        "tool": "brush_stroke",
-        "arguments": {
-            "layer_id": layer_id,
-            "brush": "basic_digital_brush",
-            "points": pts,
-            "color": { "r": rgba[0], "g": rgba[1], "b": rgba[2], "a": rgba[3] },
-            "size": size,
-            "brush_params": { "opaque": opacity, "hardness": hardness },
-            "min_dab_guarantee": true,
-            "preview": false
-        }
-    })
-}
-
-fn locked_bezier(
-    layer_id: &str,
-    p0: [f64; 2],
-    p1: [f64; 2],
-    p2: [f64; 2],
-    p3: [f64; 2],
-    steps: usize,
-    p_start: f64,
-    p_mid: f64,
-    p_end: f64,
-    rgba: [u8; 4],
-    size: f64,
-    hardness: f64,
-    opacity: f64,
-) -> Value {
-    let mut pts = Vec::with_capacity(steps + 1);
-    for i in 0..=steps {
-        let t = i as f64 / steps as f64;
-        let u = 1.0 - t;
-        let x = u * u * u * p0[0]
-            + 3.0 * u * u * t * p1[0]
-            + 3.0 * u * t * t * p2[0]
-            + t * t * t * p3[0];
-        let y = u * u * u * p0[1]
-            + 3.0 * u * u * t * p1[1]
-            + 3.0 * u * t * t * p2[1]
-            + t * t * t * p3[1];
-        let pr = if t < 0.5 {
-            p_start + (p_mid - p_start) * (t * 2.0)
-        } else {
-            p_mid + (p_end - p_mid) * ((t - 0.5) * 2.0)
-        };
-        pts.push([x.clamp(1.0, 1279.0), y.clamp(1.0, 719.0), pr.clamp(0.08, 1.0)]);
-    }
-    json!({
-        "tool": "brush_stroke",
-        "arguments": {
-            "layer_id": layer_id,
-            "brush": "basic_digital_brush",
-            "points": pts,
-            "color": { "r": rgba[0], "g": rgba[1], "b": rgba[2], "a": rgba[3] },
-            "size": size,
-            "brush_params": { "opaque": opacity, "hardness": hardness },
-            "min_dab_guarantee": true,
-            "preview": false
-        }
-    })
 }
 
 fn soft_stroke(
@@ -186,6 +194,38 @@ fn soft_dab(
         [(x + dx).clamp(1.0, 1279.0), (y + dy).clamp(1.0, 719.0), 0.72],
     ];
     soft_stroke(layer_id, pts, rgba, size, hardness, opacity, true)
+}
+
+fn locked_dab(
+    layer_id: &str,
+    brush: &str,
+    x: f64,
+    y: f64,
+    dx: f64,
+    dy: f64,
+    size: f64,
+    rgba: [u8; 4],
+    hardness: f64,
+    opacity: f64,
+) -> Value {
+    let pts = vec![
+        [(x - dx).clamp(1.0, 1279.0), (y - dy).clamp(1.0, 719.0), 0.76],
+        [x.clamp(1.0, 1279.0), y.clamp(1.0, 719.0), 1.0],
+        [(x + dx).clamp(1.0, 1279.0), (y + dy).clamp(1.0, 719.0), 0.76],
+    ];
+    json!({
+        "tool": "brush_stroke",
+        "arguments": {
+            "layer_id": layer_id,
+            "brush": brush,
+            "points": pts,
+            "color": { "r": rgba[0], "g": rgba[1], "b": rgba[2], "a": rgba[3] },
+            "size": size,
+            "brush_params": { "opaque": opacity, "hardness": hardness },
+            "min_dab_guarantee": true,
+            "preview": false
+        }
+    })
 }
 
 fn bezier_stroke(
@@ -249,28 +289,6 @@ fn path_call(
     })
 }
 
-fn ellipse_call(
-    layer_id: &str,
-    cx: f64,
-    cy: f64,
-    rx: f64,
-    ry: f64,
-    color: &str,
-    opacity: f64,
-) -> Value {
-    json!({
-        "tool": "draw_shape",
-        "arguments": {
-            "layer_id": layer_id,
-            "data": {
-                "geometry": { "kind": "ellipse", "bbox": [cx - rx, cy - ry, rx * 2.0, ry * 2.0] },
-                "color": color,
-                "opacity": opacity
-            }
-        }
-    })
-}
-
 fn rect_call(
     layer_id: &str,
     x: f64,
@@ -301,6 +319,119 @@ fn rail_top_y(x: f64) -> f64 {
     488.0 + (x / 1280.0) * 194.0
 }
 
+/// 体积积雨云密度场（多个椭球积云塔叠加 + 4 阶 fBM 分形菜花起伏 + 底部平直云基裁切）
+fn cumulus_density(x: f64, y: f64) -> f64 {
+    if y > 402.0 || y < 22.0 {
+        return 0.0;
+    }
+    // 右侧主积雨云塔 + 左侧次峰云 + 中上空散云
+    const LOBES: &[(f64, f64, f64, f64, f64)] = &[
+        // 右侧宏伟积雨云塔（参考图右下构图精髓）
+        (1025.0, 95.0, 62.0, 56.0, 1.05),
+        (1062.0, 138.0, 74.0, 62.0, 1.08),
+        (985.0, 152.0, 72.0, 60.0, 1.05),
+        (1038.0, 212.0, 96.0, 72.0, 1.12),
+        (945.0, 232.0, 86.0, 64.0, 1.06),
+        (1122.0, 236.0, 84.0, 62.0, 1.05),
+        (882.0, 304.0, 92.0, 62.0, 1.04),
+        (995.0, 302.0, 118.0, 72.0, 1.12),
+        (1135.0, 312.0, 112.0, 66.0, 1.10),
+        (1235.0, 336.0, 86.0, 54.0, 1.02),
+        (788.0, 358.0, 78.0, 44.0, 0.96),
+        (910.0, 366.0, 115.0, 48.0, 1.06),
+        (1070.0, 368.0, 135.0, 50.0, 1.10),
+        (1220.0, 374.0, 96.0, 42.0, 1.04),
+        // 左侧次峰积雨云
+        (208.0, 182.0, 58.0, 52.0, 1.00),
+        (164.0, 236.0, 66.0, 52.0, 1.02),
+        (246.0, 232.0, 74.0, 56.0, 1.05),
+        (108.0, 292.0, 72.0, 44.0, 0.96),
+        (206.0, 294.0, 98.0, 50.0, 1.04),
+        (306.0, 298.0, 68.0, 42.0, 0.98),
+        // 中上空飘散暖云
+        (456.0, 122.0, 44.0, 26.0, 0.94),
+        (506.0, 112.0, 48.0, 30.0, 0.98),
+        (556.0, 128.0, 38.0, 22.0, 0.90),
+        // 远景中右低云带
+        (668.0, 316.0, 62.0, 26.0, 0.88),
+        (736.0, 310.0, 68.0, 28.0, 0.92),
+    ];
+    let mut base = 0.0_f64;
+    for &(cx, cy, rx, ry, w) in LOBES {
+        let dx = (x - cx) / rx;
+        let dy = (y - cy) / ry;
+        let d2 = dx * dx + dy * dy;
+        if d2 < 1.35 {
+            let falloff = (1.0 - d2 / 1.35).max(0.0);
+            base = base.max(w * falloff * falloff);
+        }
+    }
+    if base <= 0.01 {
+        return 0.0;
+    }
+    // 4 阶分形菜花边缘扰动
+    let n_large = fbm(x * 0.013, y * 0.013, 4);
+    let n_fine = fbm(x * 0.036 + 7.2, y * 0.036 + 3.9, 3);
+    let turb = (n_large - 0.48) * 0.52 + (n_fine - 0.50) * 0.24;
+    // 底部地平线平滑收敛
+    let base_clip = smoothstep((400.0 - y) / 14.0);
+    ((base + turb) * base_clip).max(0.0)
+}
+
+/// 生成一条带自然压感宽度的 S 形发丝多边形路径（真动漫发束丝带，绝无硬折角！）
+fn hair_ribbon_path(
+    p0: [f64; 2],
+    p1: [f64; 2],
+    p2: [f64; 2],
+    p3: [f64; 2],
+    w_root: f64,
+    w_mid: f64,
+    w_tip: f64,
+) -> String {
+    const N: usize = 14;
+    let mut left_pts = Vec::with_capacity(N + 1);
+    let mut right_pts = Vec::with_capacity(N + 1);
+    for i in 0..=N {
+        let t = i as f64 / N as f64;
+        let u = 1.0 - t;
+        let x = u * u * u * p0[0]
+            + 3.0 * u * u * t * p1[0]
+            + 3.0 * u * t * t * p2[0]
+            + t * t * t * p3[0];
+        let y = u * u * u * p0[1]
+            + 3.0 * u * u * t * p1[1]
+            + 3.0 * u * t * t * p2[1]
+            + t * t * t * p3[1];
+        let dx = 3.0 * u * u * (p1[0] - p0[0])
+            + 6.0 * u * t * (p2[0] - p1[0])
+            + 3.0 * t * t * (p3[0] - p2[0]);
+        let dy = 3.0 * u * u * (p1[1] - p0[1])
+            + 6.0 * u * t * (p2[1] - p1[1])
+            + 3.0 * t * t * (p3[1] - p2[1]);
+        let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+        let nx = -dy / len;
+        let ny = dx / len;
+        let w = if t < 0.45 {
+            let s = t / 0.45;
+            w_root + (w_mid - w_root) * smoothstep(s)
+        } else {
+            let s = (t - 0.45) / 0.55;
+            w_mid + (w_tip - w_mid) * (s * s)
+        };
+        left_pts.push([x + nx * w * 0.5, y + ny * w * 0.5]);
+        right_pts.push([x - nx * w * 0.5, y - ny * w * 0.5]);
+    }
+    let mut d = format!("M {:.1} {:.1}", left_pts[0][0], left_pts[0][1]);
+    for pt in &left_pts[1..] {
+        d.push_str(&format!(" L {:.1} {:.1}", pt[0], pt[1]));
+    }
+    for pt in right_pts.iter().rev() {
+        d.push_str(&format!(" L {:.1} {:.1}", pt[0], pt[1]));
+    }
+    d.push_str(" Z");
+    d
+}
+
 fn main() {
     let preview_only = std::env::var("YANSHI_PREVIEW_ONLY").ok().as_deref() == Some("1");
     let out_dir = PathBuf::from(
@@ -323,19 +454,14 @@ fn main() {
     let mut calls: Vec<Value> = Vec::new();
 
     // ========================================================================
-    // 1. 暮色晚霞天空与低空夕阳大光晕（bg_sky，零接缝整幅渲染）
+    // 1. 暮色晚霞天空与低空夕阳大光晕（bg_sky + bg_cirrus）
     // ========================================================================
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "bg_sky", "name": "暮色天空" }),
-    );
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "bg_sky", "name": "暮色天空" }));
     let sky_bands: &[([u8; 4], [u8; 4], f64, f64)] = &[
-        ([22, 37, 80, 255], [50, 72, 122, 255], 0.0, 148.0),
-        ([50, 72, 122, 255], [116, 102, 142, 255], 142.0, 125.0),
-        ([116, 102, 142, 255], [216, 138, 118, 255], 262.0, 92.0),
-        ([216, 138, 118, 255], [255, 224, 152, 255], 348.0, 62.0),
+        ([20, 35, 78, 255], [46, 68, 118, 255], 0.0, 145.0),
+        ([46, 68, 118, 255], [112, 96, 138, 255], 140.0, 124.0),
+        ([112, 96, 138, 255], [218, 136, 114, 255], 258.0, 94.0),
+        ([218, 136, 114, 255], [255, 224, 148, 255], 346.0, 62.0),
     ];
     for &(from, to, y, h) in sky_bands {
         must_call(
@@ -352,7 +478,6 @@ fn main() {
             }),
         );
     }
-    // 整幅夕阳暖金径向光晕（覆盖 y=0..405，绝无顶部硬接缝！）
     must_call(
         &reg,
         &mut ctx,
@@ -360,304 +485,164 @@ fn main() {
         json!({
             "layer_id": "bg_sky",
             "kind": "radial",
-            "center": { "x": 1135.0, "y": 374.0 },
-            "radius": 440.0,
-            "from": { "r": 255, "g": 244, "b": 198, "a": 225 },
-            "to": { "r": 255, "g": 166, "b": 108, "a": 0 },
+            "center": { "x": 1145.0, "y": 374.0 },
+            "radius": 460.0,
+            "from": { "r": 255, "g": 245, "b": 202, "a": 235 },
+            "to": { "r": 255, "g": 168, "b": 108, "a": 0 },
             "region": { "x": 0.0, "y": 0.0, "w": 1280.0, "h": 405.0 }
         }),
     );
 
-    // 独立柔和高空卷云层（bg_cirrus）：有机纺锤云带 + 高斯模糊，彻底告别串珠感！
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "bg_cirrus", "name": "高空柔云" }),
-    );
-    calls.push(path_call(
-        "bg_cirrus",
-        "M 18 76 C 110 62 240 58 370 72 C 420 77 458 74 492 78 C 430 88 310 88 188 86 C 110 85 52 82 18 76 Z",
-        Some("#7F6E90"),
-        0.44,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_cirrus",
-        "M 46 80 C 145 72 268 72 396 78 C 430 80 462 78 480 80 C 425 86 300 88 176 86 Z",
-        Some("#E49F86"),
-        0.38,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_cirrus",
-        "M 340 42 C 460 28 620 28 768 44 C 818 50 852 46 882 52 C 790 60 620 58 470 54 C 405 52 365 48 340 42 Z",
-        Some("#76688C"),
-        0.38,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_cirrus",
-        "M 390 47 C 510 40 650 42 790 50 C 720 56 580 56 450 52 Z",
-        Some("#E6A68C"),
-        0.32,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_cirrus",
-        "M 620 104 C 700 94 790 92 880 106 C 830 116 740 116 660 112 Z",
-        Some("#9A7A90"),
-        0.36,
-        None,
-    ));
-    flush_batch(&reg, &mut ctx, &mut calls);
-    must_call(
-        &reg,
-        &mut ctx,
-        "add_filter",
-        json!({ "layer_id": "bg_cirrus", "filter_name": "gaussian_blur", "params": { "sigma": 4.2 } }),
-    );
-
-    // ========================================================================
-    // 2. 新海诚雕塑感积雨云（bg_clouds）— 锐利有机菜花外廓 + 内部多层体积台阶明暗 + 柔和喷枪融合
-    //    （彻底告别球形泡泡团！）
-    // ========================================================================
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "bg_clouds", "name": "暮色雕塑积雨云" }),
-    );
-    // (2a) 右侧雄伟积雨云塔外廓（实心暮紫底影，紧贴天际线）
-    calls.push(path_call(
-        "bg_clouds",
-        "M 716 398 \
-         C 724 366 748 344 778 338 \
-         C 776 312 798 292 826 290 \
-         C 824 256 850 232 884 232 \
-         C 886 196 912 172 946 172 \
-         C 944 134 968 106 1002 104 \
-         C 1012 74 1042 58 1072 68 \
-         C 1102 62 1134 80 1142 110 \
-         C 1174 114 1196 142 1192 174 \
-         C 1222 184 1242 214 1236 248 \
-         C 1262 260 1278 290 1272 324 \
-         C 1280 348 1280 374 1280 398 Z",
-        Some("#625478"),
-        0.99,
-        None,
-    ));
-    // 右侧云塔：暖藕粉中调翻涌体积层（覆盖中右 75%）
-    calls.push(path_call(
-        "bg_clouds",
-        "M 786 398 \
-         C 796 368 820 350 848 346 \
-         C 852 316 878 296 908 298 \
-         C 908 264 934 242 966 244 \
-         C 964 206 988 180 1020 180 \
-         C 1018 142 1042 116 1074 116 \
-         C 1086 84 1116 74 1140 94 \
-         C 1170 102 1194 134 1190 172 \
-         C 1222 184 1242 214 1236 248 \
-         C 1264 262 1278 292 1272 326 \
-         C 1280 352 1280 376 1280 398 Z",
-        Some("#B97E7E"),
-        0.95,
-        None,
-    ));
-    // 右侧云塔：夕阳鲑鱼杏橘受光面（台阶状隆起）
-    calls.push(path_call(
-        "bg_clouds",
-        "M 886 398 \
-         C 896 366 922 346 954 344 \
-         C 960 310 988 288 1020 292 \
-         C 1018 256 1044 232 1076 234 \
-         C 1070 194 1094 166 1126 168 \
-         C 1118 130 1134 102 1152 108 \
-         C 1178 120 1196 148 1190 174 \
-         C 1222 186 1242 216 1236 250 \
-         C 1264 264 1278 294 1272 328 \
-         C 1280 352 1280 376 1280 398 Z",
-        Some("#E6A484"),
-        0.95,
-        None,
-    ));
-    // 右侧云塔：内部二次受光云脊（制造复杂菜花立体纵深！）
-    calls.push(path_call(
-        "bg_clouds",
-        "M 956 266 C 958 238 982 220 1010 226 C 1018 198 1046 186 1072 200 C 1096 208 1106 234 1092 258 C 1114 274 1112 304 1088 318 C 1054 328 1004 316 978 294 C 962 284 956 276 956 266 Z",
-        Some("#F5C392"),
-        0.88,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_clouds",
-        "M 998 158 C 1004 126 1030 106 1060 112 C 1076 86 1112 78 1136 100 C 1158 114 1164 146 1146 168 C 1120 184 1076 182 1046 174 C 1020 170 1004 166 998 158 Z",
-        Some("#F8CE9A"),
-        0.90,
-        None,
-    ));
-    // 右侧云塔：炽热奶白金受光沸腾亮脊（向阳最外缘 + 顶部卷边）
-    calls.push(path_call(
-        "bg_clouds",
-        "M 1038 72 C 1068 62 1108 70 1130 96 C 1164 104 1188 134 1188 172 C 1220 184 1240 214 1234 248 C 1262 262 1276 292 1270 326 L 1248 332 C 1248 298 1234 270 1208 258 C 1212 226 1196 198 1166 186 C 1168 154 1148 128 1118 118 C 1096 94 1066 86 1038 92 Z",
-        Some("#FFE9B8"),
-        0.96,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_clouds",
-        "M 1066 70 C 1094 68 1122 82 1136 106 C 1166 116 1188 142 1188 174 C 1218 186 1236 214 1232 246 L 1220 248 C 1220 220 1204 196 1178 184 C 1178 154 1158 130 1130 118 C 1114 94 1092 80 1066 78 Z",
-        Some("#FFF8DC"),
-        0.95,
-        None,
-    ));
-
-    // (2b) 左侧次峰积雨云（同样采用雕塑廓线 + 多层台阶受光）
-    calls.push(path_call(
-        "bg_clouds",
-        "M 18 334 \
-         C 22 298 48 274 82 272 \
-         C 84 242 108 220 138 220 \
-         C 146 184 176 160 212 162 \
-         C 238 144 274 152 292 178 \
-         C 322 184 344 210 342 242 \
-         C 368 252 384 278 378 308 \
-         C 366 326 328 334 276 336 \
-         C 188 340 94 340 18 334 Z",
-        Some("#67597E"),
-        0.96,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_clouds",
-        "M 96 334 \
-         C 108 302 132 280 162 278 \
-         C 168 244 194 222 224 224 \
-         C 232 188 260 168 290 178 \
-         C 320 186 342 212 340 242 \
-         C 366 252 382 278 376 308 \
-         C 362 326 322 334 268 336 Z",
-        Some("#C68982"),
-        0.94,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_clouds",
-        "M 206 164 C 236 150 272 158 290 182 C 320 188 342 214 340 244 C 366 254 380 280 374 308 L 348 312 C 350 286 338 264 314 254 C 316 226 298 202 270 194 C 254 174 230 168 206 174 Z",
-        Some("#F7CA96"),
-        0.95,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_clouds",
-        "M 234 160 C 258 156 280 168 292 188 C 318 196 338 218 338 244 C 362 254 374 278 370 304 L 358 306 C 360 282 348 262 326 252 C 326 226 308 204 282 194 C 270 176 252 166 234 166 Z",
-        Some("#FFF4D2"),
-        0.95,
-        None,
-    ));
-
-    // (2c) 中上空浮云团
-    calls.push(path_call(
-        "bg_clouds",
-        "M 416 144 C 418 124 436 112 456 114 C 464 94 490 86 512 96 C 534 94 554 110 554 132 C 570 138 574 154 562 162 C 520 168 456 166 420 156 Z",
-        Some("#866B86"),
-        0.92,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_clouds",
-        "M 476 96 C 498 88 524 96 538 112 C 556 116 568 134 562 154 C 540 162 504 162 478 154 C 492 138 490 114 476 96 Z",
-        Some("#F4C494"),
-        0.92,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_clouds",
-        "M 498 92 C 518 92 536 104 544 120 C 560 124 568 140 562 154 L 552 154 C 554 140 546 128 532 122 C 524 108 512 100 498 98 Z",
-        Some("#FFF3CE"),
-        0.92,
-        None,
-    ));
-    flush_batch(&reg, &mut ctx, &mut calls);
-
-    // 选区锁定云体，用超大柔边喷枪做无缝体积融色，彻底消除平面剪纸边！
-    set_alpha_lock(&reg, &mut ctx, "bg_clouds", true);
-    calls.push(locked_dab("bg_clouds", 845.0, 325.0, 80.0, 28.0, 240.0, [78, 66, 108, 255], 0.02, 0.22));
-    calls.push(locked_dab("bg_clouds", 955.0, 235.0, 60.0, 42.0, 200.0, [132, 92, 114, 255], 0.02, 0.16));
-    calls.push(locked_dab("bg_clouds", 1045.0, 345.0, 110.0, 22.0, 230.0, [252, 194, 134, 255], 0.02, 0.20));
-    calls.push(locked_dab("bg_clouds", 1125.0, 200.0, 50.0, 68.0, 195.0, [255, 228, 166, 255], 0.02, 0.18));
-    calls.push(locked_dab("bg_clouds", 1165.0, 368.0, 105.0, 16.0, 185.0, [255, 238, 186, 255], 0.02, 0.22));
-    // 左侧云柔色融合
-    calls.push(locked_dab("bg_clouds", 118.0, 294.0, 65.0, 24.0, 175.0, [86, 72, 112, 255], 0.02, 0.20));
-    calls.push(locked_dab("bg_clouds", 252.0, 260.0, 58.0, 32.0, 165.0, [238, 174, 132, 255], 0.02, 0.18));
-    calls.push(locked_dab("bg_clouds", 316.0, 248.0, 34.0, 42.0, 125.0, [255, 232, 176, 255], 0.02, 0.18));
-    // 云底融进天际暖雾
-    calls.push(locked_dab("bg_clouds", 980.0, 396.0, 240.0, 6.0, 120.0, [242, 184, 138, 255], 0.02, 0.20));
-    flush_batch(&reg, &mut ctx, &mut calls);
-    set_alpha_lock(&reg, &mut ctx, "bg_clouds", false);
-    must_call(
-        &reg,
-        &mut ctx,
-        "add_filter",
-        json!({ "layer_id": "bg_clouds", "filter_name": "gaussian_blur", "params": { "sigma": 0.9 } }),
-    );
-
-    // ========================================================================
-    // 3. 层叠海滨远山与密实林冠剪影（bg_hills）
-    // ========================================================================
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "bg_hills", "name": "层叠海滨远山" }),
-    );
-    calls.push(path_call(
-        "bg_hills",
-        "M 1015 398 C 1075 384 1140 374 1210 372 C 1245 370 1268 368 1280 366 L 1280 400 L 1015 400 Z",
-        Some("#746885"),
-        0.86,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_hills",
-        "M 0 398 L 0 286 C 58 272 118 264 184 282 C 248 298 308 326 376 352 C 425 370 468 386 508 398 Z",
-        Some("#434E6D"),
-        0.96,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_hills",
-        "M 0 398 L 0 314 C 44 306 96 312 152 326 C 206 340 264 358 326 378 C 362 388 394 394 422 398 Z",
-        Some("#283C46"),
-        1.0,
-        None,
-    ));
-    for i in 0..42 {
-        let t = i as f64 / 41.0;
-        let x = t * 405.0;
-        let ridge_y = 312.0 + t * t * 84.0 + (t * 9.0).sin() * 5.0;
-        let r = rng.range(7.0, 15.0);
-        calls.push(soft_dab(
-            "bg_hills", x, ridge_y, 3.0, 1.5, r, [34, 54, 62, 255], 0.52, 0.90,
-        ));
+    // 柔美高空卷云（bg_cirrus）
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "bg_cirrus", "name": "高空柔云" }));
+    for i in 0..55 {
+        let cx = rng.range(30.0, 920.0);
+        let cy = rng.range(24.0, 155.0);
+        let n = fbm(cx * 0.008, cy * 0.025, 3);
+        if n < 0.46 {
+            continue;
+        }
+        let w = rng.range(45.0, 130.0);
+        let h = rng.range(8.0, 18.0);
+        let warm = ((cx / 1000.0) * 0.6 + (cy / 180.0) * 0.4).clamp(0.0, 1.0);
+        let col = to_rgba(lerp_rgb([108.0, 92.0, 130.0], [238.0, 166.0, 134.0], warm), 255);
+        calls.push(soft_dab("bg_cirrus", cx, cy, w * 0.45, rng.range(-3.0, 3.0), h, col, 0.08, 0.28 + (i % 3) as f64 * 0.05));
     }
     flush_batch(&reg, &mut ctx, &mut calls);
-    set_alpha_lock(&reg, &mut ctx, "bg_hills", true);
-    calls.push(locked_dab("bg_hills", 310.0, 368.0, 90.0, 14.0, 150.0, [218, 166, 128, 255], 0.02, 0.13));
-    calls.push(locked_dab("bg_hills", 1160.0, 384.0, 80.0, 8.0, 110.0, [238, 186, 142, 255], 0.02, 0.16));
-    flush_batch(&reg, &mut ctx, &mut calls);
-    set_alpha_lock(&reg, &mut ctx, "bg_hills", false);
+    must_call(&reg, &mut ctx, "add_filter", json!({ "layer_id": "bg_cirrus", "filter_name": "gaussian_blur", "params": { "sigma": 4.5 } }));
 
     // ========================================================================
-    // 4. 暮色大海、夕阳碎金光路与柔美海岸浪花（bg_ocean）
+    // 2. 体积光线步进新海诚积雨云（bg_clouds）— 1400+ 道分形自阴影厚涂笔触！
     // ========================================================================
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "bg_ocean", "name": "暮色波光海面" }),
-    );
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "bg_clouds", "name": "体积光影积雨云" }));
+    struct CloudDab {
+        light: f64,
+        x: f64,
+        y: f64,
+        size: f64,
+        hardness: f64,
+        opacity: f64,
+    }
+    let mut cloud_dabs: Vec<CloudDab> = Vec::with_capacity(1800);
+    // 太阳方向向量（从云体指向右下海平线夕阳）
+    let sun_x = 1160.0_f64;
+    let sun_y = 372.0_f64;
+
+    // 多尺度分层采样：先粗笔触铺实体积核心，再细笔触刻画沸腾菜花边缘
+    for &(step, min_d, sz_lo, sz_hi, hard, op) in &[
+        (16.0_f64, 0.24_f64, 24.0_f64, 42.0_f64, 0.22_f64, 0.78_f64),
+        (10.0_f64, 0.16_f64, 13.0_f64, 24.0_f64, 0.34_f64, 0.72_f64),
+    ] {
+        let mut gy = 36.0;
+        while gy < 398.0 {
+            let mut gx = 24.0;
+            while gx < 1272.0 {
+                let x = gx + rng.range(-step * 0.45, step * 0.45);
+                let y = gy + rng.range(-step * 0.45, step * 0.45);
+                let d = cumulus_density(x, y);
+                if d > min_d {
+                    // 沿着指向太阳的向量做 4 步光线步进，计算真实体积遮挡光学厚度！
+                    let vx = sun_x - x;
+                    let vy = sun_y - y;
+                    let vlen = (vx * vx + vy * vy).sqrt().max(1.0);
+                    let ux = vx / vlen;
+                    let uy = vy / vlen;
+                    let mut occ = 0.0;
+                    for s in 1..=4 {
+                        let dist = s as f64 * 19.0;
+                        occ += cumulus_density(x + ux * dist, y + uy * dist) * (1.15 - s as f64 * 0.15);
+                    }
+                    // Beer-Lambert 透射 + 顶部受光增强 + 边缘银边前向散射
+                    let transmit = (-occ * 0.82).exp();
+                    let right_face = ((x - 940.0) / 260.0).clamp(0.0, 1.0);
+                    let edge_rim = (1.0 - ((d - min_d) / 0.48).clamp(0.0, 1.0)) * (0.30 + 0.70 * ux.max(0.0));
+                    let sun_prox = (1.0 - (vlen / 640.0).clamp(0.0, 1.0)) * 0.34;
+                    let height_boost = ((380.0 - y) / 340.0).clamp(0.0, 1.0) * 0.18;
+                    let detail_mod = (fbm(x * 0.045, y * 0.045, 2) - 0.5) * 0.20;
+                    let light = (transmit * 0.80 + edge_rim * 0.34 + sun_prox + right_face * 0.16 + height_boost + detail_mod).clamp(0.0, 1.0);
+                    let size = rng.range(sz_lo, sz_hi) * (0.72 + d.min(0.9) * 0.45);
+                    cloud_dabs.push(CloudDab {
+                        light,
+                        x,
+                        y,
+                        size,
+                        hardness: hard,
+                        opacity: op,
+                    });
+                }
+                gx += step;
+            }
+            gy += step;
+        }
+    }
+    // 按亮度由暗到亮排序绘制（画家算法：深紫暗部打底 -> 藕粉中调 -> 杏橘受光 -> 奶白高光菜花脊！）
+    cloud_dabs.sort_by(|a, b| a.light.partial_cmp(&b.light).unwrap());
+    for dab in &cloud_dabs {
+        let col = shinkai_cloud_color(dab.light);
+        let dx = rng.range(-dab.size * 0.14, dab.size * 0.14);
+        let dy = rng.range(-dab.size * 0.08, dab.size * 0.08);
+        calls.push(soft_dab("bg_clouds", dab.x, dab.y, dx, dy, dab.size, col, dab.hardness, dab.opacity));
+    }
+    flush_batch(&reg, &mut ctx, &mut calls);
+    // 极轻高斯柔化融合笔触颗粒，保留新海诚标志性锐利菜花边缘
+    must_call(&reg, &mut ctx, "add_filter", json!({ "layer_id": "bg_clouds", "filter_name": "gaussian_blur", "params": { "sigma": 0.85 } }));
+
+    // ========================================================================
+    // 3. 层叠森林远山与大气雾霭（bg_hills）
+    // ========================================================================
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "bg_hills", "name": "层叠海滨远山" }));
+    // 右侧极远淡紫岬角
+    calls.push(path_call(
+        "bg_hills",
+        "M 1010 400 C 1072 384 1142 374 1212 370 C 1246 368 1268 366 1280 364 L 1280 402 L 1010 402 Z",
+        Some("#786B88"), 0.88, None,
+    ));
+    // 左侧远山（fBM 起伏轮廓）
+    let mut far_d = String::from("M 0 402 L 0 282");
+    for i in 0..=40 {
+        let t = i as f64 / 40.0;
+        let x = t * 520.0;
+        let base_y = 282.0 + t * t * 118.0 - (t * 3.14).sin() * 24.0;
+        let y = (base_y + (fbm(x * 0.02, 1.5, 3) - 0.5) * 18.0).min(400.0);
+        far_d.push_str(&format!(" L {:.1} {:.1}", x, y));
+    }
+    far_d.push_str(" L 520 402 Z");
+    calls.push(path_call("bg_hills", &far_d, Some("#434F6E"), 0.96, None));
+
+    // 左侧近层青翠森林山脊
+    let mut near_d = String::from("M 0 402 L 0 310");
+    for i in 0..=48 {
+        let t = i as f64 / 48.0;
+        let x = t * 430.0;
+        let base_y = 310.0 + t * t * 90.0 - (t * 2.8).sin() * 14.0;
+        let y = (base_y + (fbm(x * 0.035, 8.2, 3) - 0.5) * 14.0).min(400.0);
+        near_d.push_str(&format!(" L {:.1} {:.1}", x, y));
+    }
+    near_d.push_str(" L 430 402 Z");
+    calls.push(path_call("bg_hills", &near_d, Some("#243943"), 1.0, None));
+
+    // 森林山坡松林树冠点画与夕阳微光擦边
+    for _ in 0..110 {
+        let t = rng.f();
+        let x = t * 415.0;
+        let ridge_y = 310.0 + t * t * 88.0 - (t * 2.8).sin() * 14.0;
+        let y = ridge_y + rng.range(-3.0, (400.0 - ridge_y).max(2.0) * 0.85);
+        let sunlit = (y - ridge_y) < 12.0 && t > 0.25;
+        let col = if sunlit {
+            [118, 108, 92, 255]
+        } else if rng.f() > 0.5 {
+            [30, 48, 56, 255]
+        } else {
+            [42, 62, 66, 255]
+        };
+        calls.push(soft_dab("bg_hills", x, y, rng.range(2.0, 5.0), 1.0, rng.range(6.0, 14.0), col, 0.50, 0.82));
+    }
+    flush_batch(&reg, &mut ctx, &mut calls);
+
+    // ========================================================================
+    // 4. 菲涅尔多频波浪暮色海面（bg_ocean）— 透视波浪法线 + 夕阳高光漏斗 + 浪花
+    // ========================================================================
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "bg_ocean", "name": "菲涅尔波光海面" }));
     must_call(
         &reg,
         &mut ctx,
@@ -666,9 +651,9 @@ fn main() {
             "layer_id": "bg_ocean",
             "kind": "linear",
             "angle": 90.0,
-            "from": { "r": 146, "g": 122, "b": 146, "a": 255 },
-            "to": { "r": 64, "g": 74, "b": 110, "a": 255 },
-            "region": { "x": 0.0, "y": 396.0, "w": 1280.0, "h": 130.0 }
+            "from": { "r": 152, "g": 124, "b": 146, "a": 255 },
+            "to": { "r": 58, "g": 68, "b": 106, "a": 255 },
+            "region": { "x": 0.0, "y": 396.0, "w": 1280.0, "h": 135.0 }
         }),
     );
     must_call(
@@ -679,143 +664,143 @@ fn main() {
             "layer_id": "bg_ocean",
             "kind": "linear",
             "angle": 90.0,
-            "from": { "r": 64, "g": 74, "b": 110, "a": 255 },
-            "to": { "r": 28, "g": 41, "b": 72, "a": 255 },
-            "region": { "x": 0.0, "y": 524.0, "w": 1280.0, "h": 196.0 }
+            "from": { "r": 58, "g": 68, "b": 106, "a": 255 },
+            "to": { "r": 24, "g": 36, "b": 66, "a": 255 },
+            "region": { "x": 0.0, "y": 528.0, "w": 1280.0, "h": 192.0 }
         }),
     );
-    calls.push(soft_dab("bg_ocean", 1120.0, 412.0, 140.0, 12.0, 175.0, [255, 206, 138, 255], 0.03, 0.64));
-    calls.push(soft_dab("bg_ocean", 1075.0, 488.0, 150.0, 26.0, 230.0, [238, 162, 118, 255], 0.03, 0.44));
-    calls.push(soft_dab("bg_ocean", 1020.0, 595.0, 175.0, 32.0, 260.0, [212, 142, 116, 255], 0.03, 0.28));
-    calls.push(soft_dab("bg_ocean", 240.0, 610.0, 180.0, 40.0, 260.0, [20, 32, 62, 255], 0.04, 0.40));
+    // 夕阳暖橙-金粉大气反射底光
+    calls.push(soft_dab("bg_ocean", 1130.0, 416.0, 150.0, 12.0, 185.0, [255, 206, 138, 255], 0.03, 0.64));
+    calls.push(soft_dab("bg_ocean", 1075.0, 500.0, 165.0, 28.0, 240.0, [238, 162, 118, 255], 0.03, 0.42));
+    calls.push(soft_dab("bg_ocean", 1015.0, 610.0, 185.0, 34.0, 270.0, [206, 138, 116, 255], 0.03, 0.26));
 
-    // 全海面透视波纹
-    for i in 0..175 {
-        let t = (i as f64 / 174.0).powf(1.38);
-        let y = 402.0 + t * 310.0;
-        let x = rng.range(10.0, 1270.0);
-        let half_w = rng.range(10.0, 46.0) * (0.28 + t * 1.15);
-        let h = (1.1 + t * 3.0).min(4.2);
-        let is_dark = i % 2 == 0;
-        let rgba = if is_dark {
-            [32, 43, 74, 255]
-        } else {
-            [132, 132, 164, 255]
-        };
-        calls.push(soft_stroke(
-            "bg_ocean",
-            vec![
-                [(x - half_w).clamp(2.0, 1278.0), y, 0.30],
-                [x.clamp(2.0, 1278.0), y + rng.range(-0.6, 0.6), 1.0],
-                [(x + half_w).clamp(2.0, 1278.0), y, 0.30],
-            ],
-            rgba,
-            h,
-            0.22,
-            if is_dark { 0.34 } else { 0.26 },
-            true,
-        ));
-    }
+    // 900+ 道基于透视波浪法线的海面笔触（远密细、近宽厚，模拟真实菲涅尔镜面碎光！）
+    for row in 0..52 {
+        let t = (row as f64 / 51.0).powf(1.48);
+        let y = 401.0 + t * 314.0;
+        let wave_h = 1.4 + t * 4.4;
+        let sun_cx = 1135.0 - t * 135.0;
+        let sun_spread = 28.0 + t * 245.0;
+        let count_in_row = 16 + (row % 5);
+        for c in 0..count_in_row {
+            let x = ((c as f64 + rng.range(0.1, 0.9)) / count_in_row as f64) * 1280.0;
+            // 世界坐标波浪斜率
+            let wu = x * (0.018 / (0.18 + t));
+            let wv = 18.0 / (0.06 + t);
+            let slope = fbm(wu, wv * 0.35, 3) - 0.5;
+            let dist_sun = ((x - sun_cx).abs() / sun_spread).min(1.5);
+            let half_w = rng.range(12.0, 38.0) * (0.28 + t * 1.25);
 
-    // 夕阳碎金光路（真实透视漏斗）
-    for i in 0..205 {
-        let t = (i as f64 / 204.0).powf(1.42);
-        let y = 401.0 + t * 308.0;
-        let center_x = 1128.0 - t * 120.0;
-        let spread = 24.0 + t * 230.0;
-        let g = (rng.f() + rng.f() + rng.f()) / 3.0 - 0.5;
-        let x = center_x + g * 2.0 * spread;
-        let dist_norm = ((x - center_x).abs() / spread).min(1.0);
-        let half_w = rng.range(5.0, 26.0) * (0.35 + t * 1.15) * (1.15 - dist_norm * 0.55);
-        let thickness = (1.3 + t * 3.2) * (1.0 - dist_norm * 0.35);
-        let rgba = if dist_norm < 0.28 {
-            [255, 250, 218, 255]
-        } else if dist_norm < 0.62 {
-            [255, 212, 134, 255]
-        } else {
-            [236, 158, 108, 255]
-        };
-        calls.push(soft_stroke(
-            "bg_ocean",
-            vec![
-                [(x - half_w).clamp(2.0, 1278.0), y, 0.25],
-                [x.clamp(2.0, 1278.0), y, 1.0],
-                [(x + half_w).clamp(2.0, 1278.0), y, 0.25],
-            ],
-            rgba,
-            thickness,
-            0.35,
-            (0.92 - dist_norm * 0.42).clamp(0.28, 0.92),
-            true,
-        ));
-    }
-
-    // 柔和丝滑的斜向海岸浪花带（使用闭合有机路径，绝无串珠点！）
-    calls.push(path_call(
-        "bg_ocean",
-        "M 790 572 C 920 584 1070 608 1275 648 L 1275 656 C 1070 616 920 590 790 576 Z",
-        Some("#D6DFEE"),
-        0.34,
-        None,
-    ));
-    calls.push(path_call(
-        "bg_ocean",
-        "M 710 622 C 875 640 1035 674 1230 718 L 1185 718 C 1015 680 865 646 710 628 Z",
-        Some("#E0E6F2"),
-        0.40,
-        None,
-    ));
-    flush_batch(&reg, &mut ctx, &mut calls);
-
-    // ========================================================================
-    // 5. 跨海锈红铁路高架桥、桥墩倒影与精致接触网（mid_bridge）
-    // ========================================================================
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "mid_bridge", "name": "跨海高架桥与接触网" }),
-    );
-    let piers = [92.0, 232.0, 372.0, 512.0, 652.0, 792.0, 932.0, 1072.0, 1212.0];
-    for &px in &piers {
-        for r in 0..8 {
-            let ry = 406.0 + r as f64 * 9.5;
-            let wobble = ((px * 0.13 + r as f64 * 1.9).sin()) * 3.5;
+            // 菲涅尔反射配色：背光波谷深蓝，迎光波峰映出晚霞紫粉或炙热碎金
+            let (col, op) = if dist_sun < 0.85 && slope > -0.05 {
+                let glitter = ((1.0 - dist_sun / 0.85) * (0.55 + slope * 1.4)).clamp(0.0, 1.0);
+                if glitter > 0.62 {
+                    ([255, 251, 222, 255], 0.88)
+                } else if glitter > 0.32 {
+                    ([255, 212, 134, 255], 0.72)
+                } else {
+                    ([232, 156, 114, 255], 0.50)
+                }
+            } else if slope < -0.06 {
+                ([24, 34, 62, 255], 0.44)
+            } else {
+                let sky_tint = lerp_rgb([92.0, 96.0, 136.0], [186.0, 140.0, 142.0], (1.0 - t) * 0.65);
+                (to_rgba(sky_tint, 255), 0.32)
+            };
             calls.push(soft_stroke(
-                "mid_bridge",
+                "bg_ocean",
                 vec![
-                    [px - 15.0 + wobble, ry, 0.5],
-                    [px + wobble, ry, 1.0],
-                    [px + 15.0 + wobble, ry, 0.5],
+                    [(x - half_w).clamp(2.0, 1278.0), y, 0.28],
+                    [x.clamp(2.0, 1278.0), y + slope * 1.8, 1.0],
+                    [(x + half_w).clamp(2.0, 1278.0), y, 0.28],
                 ],
-                [30, 35, 58, 255],
-                6.5,
-                0.15,
-                0.42 - r as f64 * 0.04,
+                col,
+                wave_h,
+                0.28,
+                op,
                 true,
             ));
         }
     }
-    for &px in &piers {
-        calls.push(rect_call("mid_bridge", px - 18.0, 396.0, 36.0, 8.0, "#3A3B50", 1.0, None));
-        calls.push(rect_call("mid_bridge", px - 12.0, 404.0, 24.0, 56.0, "#494B62", 1.0, None));
-        calls.push(rect_call("mid_bridge", px - 12.0, 404.0, 10.0, 56.0, "#2D3145", 0.92, None));
-        calls.push(rect_call("mid_bridge", px + 8.5, 404.0, 3.5, 56.0, "#D49E7A", 0.82, None));
-        calls.push(rect_call("mid_bridge", px - 13.0, 454.0, 26.0, 7.0, "#232A40", 0.90, None));
+    // 额外加强夕阳主光路核心闪烁碎金点（致敬参考图高密波光）
+    for i in 0..140 {
+        let t = (i as f64 / 139.0).powf(1.45);
+        let y = 402.0 + t * 308.0;
+        let sun_cx = 1135.0 - t * 135.0;
+        let spread = 18.0 + t * 140.0;
+        let g = (rng.f() + rng.f() + rng.f()) / 3.0 - 0.5;
+        let x = sun_cx + g * 2.0 * spread;
+        let hw = rng.range(4.0, 18.0) * (0.35 + t * 1.05);
+        calls.push(soft_stroke(
+            "bg_ocean",
+            vec![
+                [(x - hw).clamp(2.0, 1278.0), y, 0.2],
+                [x.clamp(2.0, 1278.0), y, 1.0],
+                [(x + hw).clamp(2.0, 1278.0), y, 0.2],
+            ],
+            [255, 250, 220, 255],
+            1.4 + t * 2.4,
+            0.40,
+            0.88,
+            true,
+        ));
     }
-    calls.push(rect_call("mid_bridge", 0.0, 381.0, 1280.0, 3.5, "#D9A07C", 0.94, None));
-    calls.push(rect_call("mid_bridge", 0.0, 384.0, 1280.0, 11.0, "#6E403C", 1.0, None));
-    calls.push(rect_call("mid_bridge", 0.0, 394.5, 1280.0, 5.5, "#282334", 0.96, None));
-    calls.push(rect_call("mid_bridge", 0.0, 374.5, 1280.0, 1.5, "#5A4448", 0.85, None));
-    for x in (8..1280).step_by(22) {
-        calls.push(rect_call("mid_bridge", x as f64, 375.0, 1.4, 7.0, "#463944", 0.82, None));
+    // 柔美海岸斜向破碎浪花（多层波浪泡沫带）
+    for &(y0, y1, op) in &[(568.0_f64, 650.0_f64, 0.36_f64), (618.0, 716.0, 0.44)] {
+        for s in 0..22 {
+            let f = s as f64 / 21.0;
+            let x = 735.0 + f * 535.0;
+            let y = y0 + f * (y1 - y0) + (f * 14.0).sin() * 3.0;
+            let w = rng.range(18.0, 42.0);
+            calls.push(soft_dab("bg_ocean", x, y, w * 0.45, 2.2, rng.range(4.5, 9.0), [224, 230, 244, 255], 0.16, op));
+            calls.push(soft_dab("bg_ocean", x, y - 1.5, w * 0.3, 1.2, rng.range(2.2, 4.5), [255, 240, 206, 255], 0.30, op * 0.85));
+        }
+    }
+    flush_batch(&reg, &mut ctx, &mut calls);
+
+    // ========================================================================
+    // 5. 细部锈红铁路高架桥、桥墩水影与接触网（mid_bridge）
+    // ========================================================================
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "mid_bridge", "name": "跨海高架桥与接触网" }));
+    let piers = [92.0, 232.0, 372.0, 512.0, 652.0, 792.0, 932.0, 1072.0, 1212.0];
+    for &px in &piers {
+        for r in 0..9 {
+            let ry = 406.0 + r as f64 * 9.0;
+            let wobble = ((px * 0.13 + r as f64 * 1.9).sin()) * 4.0;
+            calls.push(soft_stroke(
+                "mid_bridge",
+                vec![
+                    [px - 15.0 + wobble, ry, 0.4],
+                    [px + wobble, ry, 1.0],
+                    [px + 15.0 + wobble, ry, 0.4],
+                ],
+                [26, 32, 54, 255], 6.5, 0.14, 0.44 - r as f64 * 0.04, true,
+            ));
+        }
+        // 梯形帽梁与多面受光混凝土桥墩
+        calls.push(rect_call("mid_bridge", px - 19.0, 396.0, 38.0, 8.5, "#36384D", 1.0, None));
+        calls.push(rect_call("mid_bridge", px - 12.5, 404.0, 25.0, 56.0, "#4B4D64", 1.0, None));
+        calls.push(rect_call("mid_bridge", px - 12.5, 404.0, 10.5, 56.0, "#2A2E42", 0.94, None));
+        calls.push(rect_call("mid_bridge", px + 9.0, 404.0, 3.5, 56.0, "#DFA680", 0.85, None));
+        calls.push(rect_call("mid_bridge", px - 13.5, 453.0, 27.0, 8.0, "#20273B", 0.92, None));
+    }
+    // 锈红钢板梁（顶部夕阳金棱 + 腹板 + 竖向加劲肋 + 底部阴影）
+    calls.push(rect_call("mid_bridge", 0.0, 381.0, 1280.0, 3.2, "#E4A882", 0.95, None));
+    calls.push(rect_call("mid_bridge", 0.0, 384.0, 1280.0, 11.0, "#6E3E3B", 1.0, None));
+    for x in (6..1280).step_by(18) {
+        calls.push(rect_call("mid_bridge", x as f64, 384.0, 1.6, 11.0, "#4E2B2B", 0.72, None));
+    }
+    calls.push(rect_call("mid_bridge", 0.0, 394.5, 1280.0, 5.5, "#252032", 0.96, None));
+    calls.push(rect_call("mid_bridge", 0.0, 374.5, 1280.0, 1.4, "#5A4448", 0.86, None));
+    for x in (8..1280).step_by(20) {
+        calls.push(rect_call("mid_bridge", x as f64, 375.0, 1.3, 6.8, "#463944", 0.82, None));
     }
     let poles = [140.0, 388.0, 636.0, 884.0, 1132.0];
     for &px in &poles {
-        calls.push(rect_call("mid_bridge", px - 2.0, 314.0, 4.0, 68.0, "#36384B", 0.96, None));
-        calls.push(rect_call("mid_bridge", px + 1.0, 314.0, 1.2, 68.0, "#C99678", 0.65, None));
-        calls.push(rect_call("mid_bridge", px - 15.0, 326.0, 30.0, 2.2, "#3A3C50", 0.94, None));
-        calls.push(rect_call("mid_bridge", px - 10.0, 336.0, 20.0, 1.6, "#3A3C50", 0.88, None));
+        calls.push(rect_call("mid_bridge", px - 2.0, 312.0, 4.0, 70.0, "#343649", 0.96, None));
+        calls.push(rect_call("mid_bridge", px + 1.0, 312.0, 1.2, 70.0, "#D49E7E", 0.68, None));
+        calls.push(rect_call("mid_bridge", px - 16.0, 325.0, 32.0, 2.2, "#383A4E", 0.94, None));
+        calls.push(rect_call("mid_bridge", px - 10.0, 336.0, 20.0, 1.6, "#383A4E", 0.88, None));
     }
     for w in 0..(poles.len() + 1) {
         let x0 = if w == 0 { 0.0 } else { poles[w - 1] };
@@ -823,30 +808,18 @@ fn main() {
         let xm = (x0 + x1) * 0.5;
         calls.push(bezier_stroke(
             "mid_bridge",
-            [x0, 326.0],
-            [x0 + (xm - x0) * 0.5, 333.0],
-            [x1 - (x1 - xm) * 0.5, 333.0],
-            [x1, 326.0],
-            12, 0.8, 0.8, 0.8, [54, 52, 70, 220], 1.2, 0.80, 0.78,
+            [x0, 325.0], [x0 + (xm - x0) * 0.5, 332.5], [x1 - (x1 - xm) * 0.5, 332.5], [x1, 325.0],
+            12, 0.8, 0.8, 0.8, [52, 50, 68, 220], 1.2, 0.82, 0.80,
         ));
-        calls.push(soft_stroke(
-            "mid_bridge",
-            vec![[x0, 336.5, 0.8], [x1, 336.5, 0.8]],
-            [62, 58, 76, 210], 1.0, 0.80, 0.72, false,
-        ));
+        calls.push(soft_stroke("mid_bridge", vec![[x0, 336.5, 0.8], [x1, 336.5, 0.8]], [60, 56, 74, 210], 1.0, 0.82, 0.72, false));
     }
     flush_batch(&reg, &mut ctx, &mut calls);
 
     // ========================================================================
-    // 6. 两节日式复古海岸发光电车与海面暖光倒影（mid_train）
+    // 6. 两节日式复古海岸发光电车（带车内剪影与海面摇曳倒影）（mid_train）
     // ========================================================================
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "mid_train", "name": "海岸发光电车" }),
-    );
-    let train_x = 688.0;
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "mid_train", "name": "海岸发光电车" }));
+    let train_x = 692.0;
     let train_y = 344.0;
     let car_w = 148.0;
 
@@ -854,502 +827,399 @@ fn main() {
         let cx = train_x + car as f64 * (car_w + 6.0);
         for w in 0..6 {
             let wx = cx + 14.0 + w as f64 * 22.0;
-            for r in 0..5 {
-                let ry = 414.0 + r as f64 * 11.5;
-                let wob = ((wx * 0.1 + r as f64 * 2.1).sin()) * 4.5;
+            for r in 0..6 {
+                let ry = 412.0 + r as f64 * 11.0;
+                let wob = ((wx * 0.11 + r as f64 * 2.2).sin()) * 4.5;
                 calls.push(soft_stroke(
                     "mid_train",
                     vec![
-                        [wx - 8.0 + wob, ry, 0.3],
+                        [wx - 9.0 + wob, ry, 0.3],
                         [wx + wob, ry, 1.0],
-                        [wx + 8.0 + wob, ry, 0.3],
+                        [wx + 9.0 + wob, ry, 0.3],
                     ],
-                    [255, 214, 134, 255],
-                    3.2 + r as f64 * 0.5,
-                    0.18,
-                    0.46 - r as f64 * 0.075,
-                    true,
+                    [255, 214, 134, 255], 3.2 + r as f64 * 0.55, 0.16, 0.48 - r as f64 * 0.068, true,
                 ));
             }
         }
     }
-
-    calls.push(rect_call("mid_train", train_x + car_w - 1.0, train_y + 5.0, 8.0, 29.0, "#1E222E", 1.0, None));
+    calls.push(rect_call("mid_train", train_x + car_w - 1.0, train_y + 5.0, 8.0, 29.0, "#1D202C", 1.0, None));
     for car in 0..2 {
         let cx = train_x + car as f64 * (car_w + 6.0);
-        calls.push(rect_call("mid_train", cx + 3.0, train_y - 2.5, car_w - 6.0, 4.5, "#606474", 1.0, None));
-        calls.push(rect_call("mid_train", cx + 5.0, train_y - 3.0, car_w - 10.0, 1.5, "#F2C692", 0.85, None));
-        calls.push(rect_call("mid_train", cx + 34.0, train_y - 6.5, 26.0, 4.5, "#4E5262", 1.0, None));
-        calls.push(rect_call("mid_train", cx + 88.0, train_y - 6.5, 26.0, 4.5, "#4E5262", 1.0, None));
+        calls.push(rect_call("mid_train", cx + 3.0, train_y - 2.5, car_w - 6.0, 4.5, "#5A5E70", 1.0, None));
+        calls.push(rect_call("mid_train", cx + 5.0, train_y - 3.0, car_w - 10.0, 1.5, "#F6CA94", 0.88, None));
+        calls.push(rect_call("mid_train", cx + 34.0, train_y - 6.5, 26.0, 4.5, "#4A4E5E", 1.0, None));
+        calls.push(rect_call("mid_train", cx + 88.0, train_y - 6.5, 26.0, 4.5, "#4A4E5E", 1.0, None));
         if car == 0 {
             calls.push(path_call(
                 "mid_train",
                 &format!(
                     "M {} {} L {} {} L {} {} L {} {}",
-                    cx + 20.0, train_y - 3.0,
-                    cx + 12.0, train_y - 10.0,
-                    cx + 22.0, train_y - 16.0,
-                    cx + 32.0, train_y - 10.0
+                    cx + 20.0, train_y - 3.0, cx + 12.0, train_y - 10.0,
+                    cx + 22.0, train_y - 16.0, cx + 32.0, train_y - 10.0
                 ),
-                None, 0.95, Some(("#383B4C", 1.6)),
+                None, 0.95, Some(("#36394A", 1.6)),
             ));
-            calls.push(rect_call("mid_train", cx + 10.0, train_y - 17.0, 24.0, 1.8, "#383B4C", 0.95, None));
+            calls.push(rect_call("mid_train", cx + 10.0, train_y - 17.0, 24.0, 1.8, "#36394A", 0.95, None));
         }
-        calls.push(rect_call("mid_train", cx, train_y + 1.0, car_w, 21.0, "#E4DBC4", 1.0, Some(("#3A3B48", 1.0))));
-        calls.push(rect_call("mid_train", cx, train_y + 21.0, car_w, 13.0, "#2C4B42", 1.0, Some(("#223430", 1.0))));
-        calls.push(rect_call("mid_train", cx + 1.0, train_y + 20.0, car_w - 2.0, 2.0, "#D6A868", 0.95, None));
-        calls.push(rect_call("mid_train", cx + 8.0, train_y + 34.0, car_w - 16.0, 4.5, "#1E202C", 1.0, None));
-
+        calls.push(rect_call("mid_train", cx, train_y + 1.0, car_w, 21.0, "#E4DBC4", 1.0, Some(("#383946", 1.0))));
+        calls.push(rect_call("mid_train", cx, train_y + 21.0, car_w, 13.0, "#2A4940", 1.0, Some(("#20322E", 1.0))));
+        calls.push(rect_call("mid_train", cx + 1.0, train_y + 20.0, car_w - 2.0, 2.0, "#DDA866", 0.95, None));
+        calls.push(rect_call("mid_train", cx + 8.0, train_y + 34.0, car_w - 16.0, 4.5, "#1C1E2A", 1.0, None));
         for w in 0..6 {
             let wx = cx + 8.0 + w as f64 * 22.4;
             calls.push(soft_dab("mid_train", wx + 8.0, train_y + 11.5, 4.0, 1.5, 24.0, [255, 210, 128, 255], 0.08, 0.36));
-            calls.push(rect_call("mid_train", wx, train_y + 5.5, 16.5, 12.0, "#46424A", 1.0, None));
-            calls.push(rect_call("mid_train", wx + 1.2, train_y + 6.7, 14.1, 9.6, "#FFF2BE", 0.98, None));
-            calls.push(rect_call("mid_train", wx + 1.2, train_y + 11.8, 14.1, 4.5, "#FFD280", 0.55, None));
+            calls.push(rect_call("mid_train", wx, train_y + 5.5, 16.5, 12.0, "#423E48", 1.0, None));
+            calls.push(rect_call("mid_train", wx + 1.2, train_y + 6.7, 14.1, 9.6, "#FFF3C2", 0.98, None));
+            calls.push(rect_call("mid_train", wx + 1.2, train_y + 11.8, 14.1, 4.5, "#FFD07C", 0.52, None));
+            // 车窗内若隐若现的扶手吊环剪影
+            calls.push(rect_call("mid_train", wx + 7.5, train_y + 7.2, 1.2, 4.8, "#C89858", 0.45, None));
         }
     }
     let head_x = train_x + car_w * 2.0 + 6.0;
-    calls.push(soft_dab("mid_train", head_x + 4.0, train_y + 24.0, 2.0, 1.0, 16.0, [255, 248, 206, 255], 0.12, 0.82));
+    calls.push(soft_dab("mid_train", head_x + 4.0, train_y + 24.0, 2.0, 1.0, 16.0, [255, 248, 206, 255], 0.12, 0.85));
     calls.push(path_call(
         "mid_train",
-        &format!(
-            "M {} {} L {} {} L {} {} Z",
-            head_x, train_y + 22.0,
-            head_x + 92.0, train_y + 8.0,
-            head_x + 92.0, train_y + 40.0
-        ),
-        Some("#FFE8A6"), 0.18, None,
+        &format!("M {} {} L {} {} L {} {} Z", head_x, train_y + 22.0, head_x + 92.0, train_y + 8.0, head_x + 92.0, train_y + 40.0),
+        Some("#FFE8A6"), 0.16, None,
     ));
     flush_batch(&reg, &mut ctx, &mut calls);
 
     // ========================================================================
-    // 7. 3/4 背影水手服少女 — 柔顺 S 形垂坠波浪长发 + 精准扶栏杆姿态
+    // 7. 京阿尼风 3/4 背影水手服少女 — 赛璐珞精致衣褶 + 45 缕 S 形丝绸发束 + 实体扶栏右手
     // ========================================================================
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "girl_body", "name": "水手服少女身体" }),
-    );
-    // 百褶水手裙
+    // (a) 水手服与百褶裙（girl_body）— 干净赛璐珞分层明暗，零脏污棕块！
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "girl_body", "name": "水手服少女身体" }));
+    // 百褶水手裙底色
     calls.push(path_call(
         "girl_body",
-        "M 442 528 C 408 584 366 656 322 720 L 586 720 C 578 654 564 584 548 532 Z",
-        Some("#1D253A"), 1.0, Some(("#101524", 1.6)),
+        "M 442 526 C 406 584 364 656 320 720 L 586 720 C 578 654 564 584 548 530 Z",
+        Some("#1E273E"), 1.0, None,
     ));
-    let pleat_lines: &[([f64; 2], [f64; 2], [f64; 2], [f64; 2], [u8; 4], f64)] = &[
-        ([454.0, 536.0], [428.0, 594.0], [396.0, 662.0], [364.0, 720.0], [14, 19, 34, 240], 9.0),
-        ([476.0, 536.0], [456.0, 596.0], [434.0, 662.0], [412.0, 720.0], [46, 56, 86, 210], 7.0),
-        ([494.0, 536.0], [482.0, 598.0], [468.0, 664.0], [454.0, 720.0], [14, 19, 34, 240], 10.0),
-        ([516.0, 538.0], [512.0, 600.0], [508.0, 666.0], [502.0, 720.0], [50, 60, 92, 200], 8.0),
-        ([534.0, 538.0], [538.0, 600.0], [544.0, 664.0], [548.0, 720.0], [14, 19, 34, 240], 9.0),
+    // 9 道精致赛璐珞百褶裙光影切面（深蓝折谷 + 冷灰天光受光棱 + 右侧夕阳暖金微光）
+    let skirt_facets: &[(&str, &str, f64)] = &[
+        ("M 444 528 L 352 720 L 320 720 L 424 558 Z", "#13192B", 0.92),
+        ("M 458 530 L 386 720 L 364 720 L 444 532 Z", "#2B3756", 0.72),
+        ("M 474 532 L 420 720 L 398 720 L 462 532 Z", "#13192B", 0.90),
+        ("M 492 534 L 462 720 L 438 720 L 478 534 Z", "#2F3C5E", 0.74),
+        ("M 510 534 L 500 720 L 478 720 L 496 534 Z", "#141A2E", 0.90),
+        ("M 528 534 L 540 720 L 516 720 L 514 534 Z", "#344266", 0.72),
+        ("M 544 532 L 574 720 L 552 720 L 534 534 Z", "#161E34", 0.88),
+        // 右沿夕阳暖橘漫反射边
+        ("M 544 532 C 560 588 574 654 586 720 L 574 720 C 562 656 548 590 538 534 Z", "#6D5460", 0.58),
     ];
-    for &(p0, p1, p2, p3, col, sz) in pleat_lines {
-        calls.push(bezier_stroke("girl_body", p0, p1, p2, p3, 12, 0.55, 0.90, 1.0, col, sz, 0.25, 0.72));
+    for &(d, col, op) in skirt_facets {
+        calls.push(path_call("girl_body", d, Some(col), op, None));
     }
-
-    // 上身水手服（自然微倾，右肘准确伸向 rail_top_y(635) ≈ 584！）
+    // 上身水手服主廓形
     calls.push(path_call(
         "girl_body",
-        "M 474 352 C 454 388 438 456 436 534 C 474 544 516 544 552 536 C 562 478 574 422 574 366 C 556 346 508 338 474 352 Z",
-        Some("#202940"), 1.0, Some(("#121828", 1.8)),
+        "M 472 352 C 452 390 436 458 436 532 C 474 542 516 542 552 534 C 562 478 574 422 574 366 C 556 346 508 338 472 352 Z",
+        Some("#212B44"), 1.0, None,
     ));
-    // 右臂自然屈肘前伸搭上栏杆顶面（y=568..590 精准吻合栏杆！）
+    // 上衣赛璐珞立体阴影褶皱（领下投影、背脊折痕、腰际挤压褶）
+    calls.push(path_call("girl_body", "M 454 436 C 488 452 532 456 566 446 C 560 470 554 504 546 534 C 508 540 468 538 438 532 C 440 494 446 462 454 436 Z", Some("#161E33"), 0.85, None));
+    calls.push(path_call("girl_body", "M 464 444 C 490 456 518 468 544 494 C 520 486 488 474 456 464 Z", Some("#2E3B5C"), 0.65, None));
+    calls.push(path_call("girl_body", "M 454 494 C 484 506 516 510 548 504 C 536 520 508 526 462 516 Z", Some("#111728"), 0.78, None));
+    // 右臂自然屈肘扶栏
     calls.push(path_call(
         "girl_body",
         "M 556 368 C 590 398 618 458 638 522 C 646 552 646 574 624 584 C 600 592 568 572 548 538 C 554 488 560 436 546 392 Z",
-        Some("#222C46"), 1.0, Some(("#121828", 1.8)),
+        Some("#232E4A"), 1.0, None,
     ));
-    calls.push(bezier_stroke(
+    // 右臂内侧阴影 + 肘部折皱
+    calls.push(path_call(
         "girl_body",
-        [588.0, 566.0], [608.0, 564.0], [624.0, 556.0], [636.0, 542.0],
-        8, 0.85, 0.95, 0.85, [238, 240, 248, 255], 2.4, 0.78, 0.96,
+        "M 552 406 C 574 446 592 496 604 548 C 614 568 624 578 636 574 C 618 592 586 582 552 542 C 554 492 558 446 552 406 Z",
+        Some("#141B30"), 0.88, None,
     ));
-    calls.push(bezier_stroke(
+    // 右臂受光外侧柔和夕阳暖色面（干净赛璐珞切面，绝非大圆点！）
+    calls.push(path_call(
         "girl_body",
-        [584.0, 558.0], [604.0, 556.0], [620.0, 548.0], [632.0, 534.0],
-        8, 0.85, 0.95, 0.85, [238, 240, 248, 255], 1.8, 0.78, 0.92,
+        "M 560 370 C 592 402 618 460 636 524 C 642 546 642 562 634 572 L 622 564 C 626 546 618 506 602 464 C 588 424 572 392 554 374 Z",
+        Some("#46425C"), 0.72, None,
     ));
+    // 袖口白双线
+    calls.push(bezier_stroke("girl_body", [588.0, 566.0], [608.0, 564.0], [624.0, 556.0], [636.0, 542.0], 10, 0.85, 0.95, 0.85, [242, 244, 250, 255], 2.4, 0.82, 0.96));
+    calls.push(bezier_stroke("girl_body", [584.0, 558.0], [604.0, 556.0], [620.0, 548.0], [632.0, 534.0], 10, 0.85, 0.95, 0.85, [240, 242, 248, 255], 1.7, 0.82, 0.92));
 
-    // 水手领
+    // 水手领（带自然肩背起伏与双白边）
     calls.push(path_call(
         "girl_body",
         "M 468 354 C 498 340 546 344 574 366 C 584 398 584 426 574 446 C 534 452 486 446 446 436 C 450 404 456 376 468 354 Z",
-        Some("#222C46"), 1.0, Some(("#121828", 1.6)),
+        Some("#24304C"), 1.0, None,
     ));
-    calls.push(path_call(
-        "girl_body",
-        "M 454 428 C 492 438 536 442 568 437 C 576 418 576 394 568 370",
-        None, 0.96, Some(("#EEF2FA", 3.0)),
-    ));
-    calls.push(path_call(
-        "girl_body",
-        "M 460 420 C 494 429 534 433 561 428 C 568 412 568 392 561 373",
-        None, 0.92, Some(("#E4EAF6", 1.7)),
-    ));
+    calls.push(path_call("girl_body", "M 526 350 C 550 352 566 360 574 368 C 582 396 582 422 574 444 L 552 446 C 556 418 552 384 526 350 Z", Some("#354266"), 0.65, None));
+    calls.push(path_call("girl_body", "M 454 428 C 492 438 536 442 568 437 C 576 418 576 394 568 370", None, 0.96, Some(("#F0F4FA", 3.0))));
+    calls.push(path_call("girl_body", "M 460 420 C 494 429 534 433 561 428 C 568 412 568 392 561 373", None, 0.92, Some(("#E6ECF8", 1.6))));
+
+    // 精致暖褐动漫外轮廓线稿 + 锐利渐细夕阳金边高光
+    calls.push(bezier_stroke("girl_body", [564.0, 366.0], [596.0, 404.0], [622.0, 464.0], [640.0, 534.0], 18, 0.35, 1.0, 0.40, [255, 222, 154, 255], 3.8, 0.45, 0.94));
+    calls.push(bezier_stroke("girl_body", [548.0, 536.0], [562.0, 594.0], [574.0, 656.0], [584.0, 718.0], 16, 0.25, 0.90, 0.35, [255, 214, 144, 255], 3.2, 0.45, 0.86));
+    calls.push(path_call("girl_body", "M 468 354 C 452 390 436 458 436 532 C 406 588 364 656 320 720", None, 0.92, Some(("#141826", 1.7))));
+    calls.push(path_call("girl_body", "M 556 368 C 590 398 618 458 638 522 C 646 552 646 574 624 584", None, 0.90, Some(("#2A1E24", 1.5))));
     flush_batch(&reg, &mut ctx, &mut calls);
 
-    set_alpha_lock(&reg, &mut ctx, "girl_body", true);
-    calls.push(locked_dab("girl_body", 464.0, 480.0, 14.0, 42.0, 88.0, [14, 19, 36, 255], 0.02, 0.22));
-    calls.push(locked_dab("girl_body", 502.0, 430.0, 20.0, 26.0, 76.0, [56, 68, 102, 255], 0.02, 0.18));
-    calls.push(locked_dab("girl_body", 582.0, 476.0, 24.0, 52.0, 74.0, [118, 84, 86, 255], 0.02, 0.12));
-    calls.push(locked_dab("girl_body", 552.0, 628.0, 12.0, 65.0, 64.0, [112, 82, 84, 255], 0.02, 0.10));
-    calls.push(locked_bezier(
-        "girl_body",
-        [566.0, 366.0], [596.0, 404.0], [622.0, 464.0], [640.0, 534.0],
-        16, 0.35, 0.95, 0.45, [255, 212, 142, 255], 4.6, 0.25, 0.88,
-    ));
-    calls.push(locked_bezier(
-        "girl_body",
-        [548.0, 540.0], [562.0, 594.0], [574.0, 656.0], [584.0, 718.0],
-        14, 0.30, 0.85, 0.40, [255, 208, 138, 255], 4.0, 0.25, 0.78,
-    ));
-    flush_batch(&reg, &mut ctx, &mut calls);
-    set_alpha_lock(&reg, &mut ctx, "girl_body", false);
-
-    // (b) 少女 3/4 侧面头颈（girl_head）
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "girl_head", "name": "少女侧颜头颈" }),
-    );
-    calls.push(path_call(
-        "girl_head",
-        "M 526 302 L 564 306 L 558 356 L 518 352 Z",
-        Some("#E8B9A4"), 1.0, Some(("#7A4E48", 1.2)),
-    ));
-    calls.push(path_call(
-        "girl_head",
-        "M 522 206 C 558 200 588 222 592 256 C 594 276 588 294 578 308 C 568 318 552 320 534 312 C 516 302 506 274 508 244 C 510 222 514 210 522 206 Z",
-        Some("#F7D4C0"), 1.0, Some(("#7C5048", 1.2)),
-    ));
-    set_alpha_lock(&reg, &mut ctx, "girl_head", true);
-    calls.push(locked_dab("girl_head", 580.0, 272.0, 6.0, 12.0, 32.0, [255, 214, 168, 255], 0.03, 0.22));
-    calls.push(locked_dab("girl_head", 538.0, 326.0, 14.0, 8.0, 34.0, [168, 114, 108, 255], 0.03, 0.24));
-    flush_batch(&reg, &mut ctx, &mut calls);
-    set_alpha_lock(&reg, &mut ctx, "girl_head", false);
-    calls.push(ellipse_call("girl_head", 550.0, 266.0, 6.2, 10.5, "#F0C4AE", 1.0));
-    calls.push(soft_stroke("girl_head", vec![[549.0, 260.0, 0.7], [551.0, 270.0, 0.5]], [176, 118, 104, 215], 1.3, 0.65, 0.72, true));
-    // 颅顶与后脑勺暖栗棕发冠
-    calls.push(path_call(
-        "girl_head",
-        "M 584 224 C 574 190 544 176 510 184 C 482 192 468 220 468 258 C 468 292 482 324 510 342 C 530 332 542 306 544 274 C 546 254 552 242 564 238 C 574 234 582 242 586 258 C 590 244 590 234 584 224 Z",
-        Some("#2C2126"), 1.0, Some(("#1A1318", 1.3)),
-    ));
-    calls.push(path_call(
-        "girl_head",
-        "M 574 232 C 580 254 580 280 572 308 C 582 288 590 262 586 236 Z",
-        Some("#30242A"), 0.96, None,
-    ));
-    calls.push(bezier_stroke(
-        "girl_head",
-        [518.0, 184.0], [552.0, 182.0], [578.0, 202.0], [590.0, 238.0],
-        14, 0.25, 0.95, 0.30, [255, 214, 148, 255], 3.2, 0.30, 0.88,
-    ));
-    calls.push(bezier_stroke(
-        "girl_head",
-        [490.0, 224.0], [514.0, 208.0], [540.0, 208.0], [562.0, 224.0],
-        12, 0.20, 0.85, 0.20, [138, 96, 86, 255], 7.5, 0.14, 0.52,
-    ));
-    flush_batch(&reg, &mut ctx, &mut calls);
-
-    // (c) 柔顺 S 形垂坠海风长发（girl_hair_back）— 彻底告别向左直指尖刺，复刻参考图柔和垂坠大波浪！
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "girl_hair_back", "name": "海风柔顺长发" }),
-    );
-    // 主体丰盈波浪发幕：从颅顶顺着后背自然垂落，在肩背处受海风吹拂划出优雅柔和的 S 形弧线！
-    calls.push(path_call(
-        "girl_hair_back",
-        "M 532 204 \
-         C 482 222 442 260 392 292 \
-         C 350 318 308 326 276 320 \
-         C 298 342 332 348 368 342 \
-         C 332 368 294 386 254 396 \
-         C 292 410 338 404 378 386 \
-         C 350 422 322 456 298 486 \
-         C 344 472 392 442 434 402 \
-         C 424 446 416 486 414 522 \
-         C 452 486 484 438 508 386 \
-         C 526 346 538 282 540 224 Z",
-        Some("#2A1F24"), 1.0, Some(("#191217", 1.4)),
-    ));
-    // 上层随风微扬的柔美 S 弧发浪（圆润过渡，绝非尖刺三角）
-    calls.push(path_call(
-        "girl_hair_back",
-        "M 518 216 C 468 238 422 272 364 282 C 328 288 298 280 272 272 C 296 298 334 308 378 302 C 430 294 476 272 518 244 Z",
-        Some("#34262B"), 0.96, None,
-    ));
-    calls.push(path_call(
-        "girl_hair_back",
-        "M 522 264 C 474 304 422 342 362 358 C 324 368 290 364 264 358 C 302 382 350 382 398 364 C 448 346 492 316 526 282 Z",
-        Some("#37282D"), 0.94, None,
-    ));
-    flush_batch(&reg, &mut ctx, &mut calls);
-
-    set_alpha_lock(&reg, &mut ctx, "girl_hair_back", true);
-    calls.push(locked_dab("girl_hair_back", 492.0, 318.0, 26.0, 38.0, 98.0, [20, 14, 20, 255], 0.02, 0.26));
-    calls.push(locked_dab("girl_hair_back", 422.0, 304.0, 62.0, 28.0, 118.0, [94, 62, 58, 255], 0.02, 0.24));
-    calls.push(locked_dab("girl_hair_back", 384.0, 374.0, 58.0, 28.0, 112.0, [106, 68, 60, 255], 0.02, 0.22));
-    // 柔美夕阳逆光发梢暖橘透光
-    calls.push(locked_dab("girl_hair_back", 304.0, 294.0, 42.0, 18.0, 86.0, [198, 124, 82, 255], 0.02, 0.24));
-    calls.push(locked_dab("girl_hair_back", 292.0, 376.0, 42.0, 20.0, 88.0, [208, 130, 84, 255], 0.02, 0.22));
-    calls.push(locked_dab("girl_hair_back", 322.0, 448.0, 38.0, 20.0, 82.0, [184, 114, 78, 255], 0.02, 0.18));
-    // 顺应 S 形垂坠波浪的细腻发丝流线（绝无横冲直撞的直线）
-    let hair_strands: &[([f64; 2], [f64; 2], [f64; 2], [f64; 2], [u8; 4], f64)] = &[
-        ([516.0, 220.0], [456.0, 254.0], [390.0, 286.0], [302.0, 286.0], [234, 164, 110, 235], 2.0),
-        ([518.0, 242.0], [458.0, 286.0], [392.0, 326.0], [292.0, 336.0], [174, 112, 86, 225], 1.9),
-        ([518.0, 268.0], [460.0, 322.0], [392.0, 366.0], [288.0, 388.0], [218, 146, 98, 230], 1.9),
-        ([512.0, 300.0], [456.0, 362.0], [396.0, 416.0], [326.0, 456.0], [156, 102, 82, 215], 1.8),
-        ([500.0, 342.0], [462.0, 404.0], [434.0, 456.0], [416.0, 502.0], [132, 86, 76, 205], 1.6),
+    // (b) 48 缕京阿尼风柔顺垂坠 S 形海风长发（girl_hair_back）— 先于 girl_head 创建，
+    //     使后脑发冠自然无缝覆盖发根，彻底消除发根拉链缝与直刺扫把感！
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "girl_hair_back", "name": "海风柔顺长发" }));
+    // Pass 1: 丰盈深栗紫底层大波浪发幕（顺肩背自然垂坠，尾端优雅微卷）
+    let deep_locks: &[([f64; 2], [f64; 2], [f64; 2], [f64; 2], f64, f64)] = &[
+        ([512.0, 214.0], [456.0, 260.0], [388.0, 304.0], [298.0, 294.0], 28.0, 24.0),
+        ([516.0, 236.0], [456.0, 292.0], [384.0, 344.0], [284.0, 346.0], 30.0, 26.0),
+        ([518.0, 262.0], [456.0, 326.0], [384.0, 384.0], [282.0, 398.0], 30.0, 25.0),
+        ([514.0, 290.0], [456.0, 362.0], [392.0, 422.0], [312.0, 456.0], 28.0, 22.0),
+        ([506.0, 322.0], [462.0, 392.0], [414.0, 454.0], [362.0, 502.0], 26.0, 20.0),
+        ([500.0, 352.0], [470.0, 418.0], [442.0, 474.0], [418.0, 524.0], 24.0, 18.0),
     ];
-    for &(p0, p1, p2, p3, col, sz) in hair_strands {
-        calls.push(locked_bezier("girl_hair_back", p0, p1, p2, p3, 18, 0.22, 0.82, 0.14, col, sz, 0.35, 0.72));
+    for &(p0, p1, p2, p3, wr, wm) in deep_locks {
+        let d = hair_ribbon_path(p0, p1, p2, p3, wr, wm, 1.8);
+        calls.push(path_call("girl_hair_back", &d, Some("#241A20"), 0.99, None));
+    }
+
+    // Pass 2: 22 缕中层暖栗棕丝绸 S 波浪发束（无生硬黑描边，丝滑融合，尾端随海风轻盈上翘）
+    for i in 0..22 {
+        let f = i as f64 / 21.0;
+        let root_x = 516.0 - f * 18.0;
+        let root_y = 208.0 + f * 118.0;
+        let reach = 155.0 + (f * 3.14).sin() * 88.0 + rng.range(-16.0, 16.0);
+        let droop = 76.0 + f * 158.0 + rng.range(-10.0, 12.0);
+        let sway = 22.0 + (f * 4.0).sin() * 16.0;
+        let p0 = [root_x, root_y];
+        let p1 = [root_x - reach * 0.30, root_y + droop * 0.52 + sway * 0.45];
+        let p2 = [root_x - reach * 0.68, root_y + droop * 0.96 + sway * 0.15];
+        let p3 = [root_x - reach, root_y + droop - sway * 0.65 + rng.range(-8.0, 6.0)];
+        let wr = rng.range(13.0, 20.0);
+        let wm = rng.range(9.0, 15.0);
+        let col = if i % 3 == 0 { "#322329" } else if i % 3 == 1 { "#3E2B30" } else { "#2A1E24" };
+        let d = hair_ribbon_path(p0, p1, p2, p3, wr, wm, 1.2);
+        calls.push(path_call("girl_hair_back", &d, Some(col), 0.95, None));
+    }
+
+    // Pass 3: 18 缕表层受光暖棕与夕阳逆光琥珀金柔发（外缘轻盈分束 + 通透逆光发梢）
+    for i in 0..18 {
+        let f = i as f64 / 17.0;
+        let root_x = 512.0 - f * 16.0;
+        let root_y = 206.0 + f * 112.0;
+        let reach = 175.0 + (f * 3.14).sin() * 92.0 + rng.range(-14.0, 16.0);
+        let droop = 64.0 + f * 154.0 + rng.range(-10.0, 10.0);
+        let sway = 20.0 + (f * 3.8).cos() * 14.0;
+        let p0 = [root_x, root_y];
+        let p1 = [root_x - reach * 0.32, root_y + droop * 0.48 + sway * 0.40];
+        let p2 = [root_x - reach * 0.70, root_y + droop * 0.92 + sway * 0.10];
+        let p3 = [root_x - reach, root_y + droop - sway * 0.70];
+        let is_rim = i < 4 || i % 3 == 0;
+        let col = if is_rim { "#8A564A" } else { "#4F3639" };
+        let d = hair_ribbon_path(p0, p1, p2, p3, rng.range(6.5, 10.5), rng.range(4.2, 7.2), 0.7);
+        calls.push(path_call("girl_hair_back", &d, Some(col), if is_rim { 0.72 } else { 0.84 }, None));
+        if i % 2 == 0 {
+            let mid = [
+                0.125 * p0[0] + 0.375 * p1[0] + 0.375 * p2[0] + 0.125 * p3[0],
+                0.125 * p0[1] + 0.375 * p1[1] + 0.375 * p2[1] + 0.125 * p3[1],
+            ];
+            calls.push(bezier_stroke(
+                "girl_hair_back",
+                mid,
+                [mid[0] * 0.45 + p2[0] * 0.55, mid[1] * 0.45 + p2[1] * 0.55],
+                p2,
+                p3,
+                12, 0.20, 0.75, 0.08, [242, 174, 114, 240], 1.9, 0.38, 0.72,
+            ));
+        }
     }
     flush_batch(&reg, &mut ctx, &mut calls);
-    set_alpha_lock(&reg, &mut ctx, "girl_hair_back", false);
 
-    // (d) 朱红流苏围巾右飘尾（girl_scarf_right）
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "girl_scarf_right", "name": "朱红围巾右飘尾" }),
-    );
+    // (c) 少女 3/4 侧面精致头颈与圆润后脑发冠（girl_head）— 覆盖发根，零拉链接缝！
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "girl_head", "name": "少女侧颜头颈" }));
+    // 纤细优雅颈部（宽度收窄至自然日系比例）
+    calls.push(path_call("girl_head", "M 530 302 L 558 306 L 552 354 L 522 350 Z", Some("#ECC0AA"), 1.0, Some(("#6E443E", 1.15))));
+    calls.push(path_call("girl_head", "M 528 304 C 540 315 550 318 557 316 L 555 334 C 543 336 532 330 526 320 Z", Some("#C48A7E"), 0.72, None));
+    // 柔美日系动漫 3/4 侧颜（圆润脸颊、精致微翘小鼻与柔和下颌）
     calls.push(path_call(
-        "girl_scarf_right",
-        "M 498 338 C 522 326 562 328 584 342 C 588 358 576 376 552 380 C 522 384 494 370 492 352 Z",
-        Some("#AE2B35"), 1.0, Some(("#62141E", 1.4)),
+        "girl_head",
+        "M 526 208 C 556 202 580 218 585 244 C 587 251 589 256 590 260 C 591 263 588 266 586 268 C 586 274 584 281 581 287 C 577 296 569 306 558 311 C 546 316 532 314 522 304 C 510 292 504 268 506 244 C 508 224 516 212 526 208 Z",
+        Some("#F8D7C2"), 1.0, Some(("#6E4540", 1.15)),
     ));
+    calls.push(bezier_stroke("girl_head", [583.0, 242.0], [589.0, 256.0], [586.0, 276.0], [572.0, 302.0], 12, 0.3, 0.9, 0.3, [255, 242, 214, 255], 2.0, 0.35, 0.85));
+    calls.push(soft_dab("girl_head", 572.0, 276.0, 4.5, 3.5, 15.0, [242, 166, 152, 255], 0.08, 0.28));
+    calls.push(bezier_stroke("girl_head", [575.0, 252.0], [580.0, 250.0], [584.0, 251.0], [588.0, 249.0], 6, 0.8, 0.9, 0.2, [46, 32, 38, 255], 1.5, 0.80, 0.90));
+    // 细腻小耳廓
+    calls.push(path_call("girl_head", "M 547 256 C 553 256 556 263 554 271 C 552 277 546 278 543 273 C 541 267 542 259 547 256 Z", Some("#F0C4AE"), 1.0, Some(("#7E5048", 0.95))));
+    // 圆润丰盈的后脑发冠（宽舒柔和，无缝衔接后方飘发！）
     calls.push(path_call(
-        "girl_scarf_right",
-        "M 564 352 C 614 374 662 396 712 374 C 736 364 756 354 776 362 C 760 384 734 402 696 410 C 646 420 598 398 552 374 Z",
-        Some("#BD313A"), 1.0, Some(("#6A1622", 1.3)),
+        "girl_head",
+        "M 586 228 C 578 190 546 172 508 180 C 474 188 458 220 460 262 C 462 300 478 332 508 348 C 530 336 544 308 546 272 C 548 252 554 240 564 236 C 574 234 581 242 585 256 C 590 244 590 236 586 228 Z",
+        Some("#2B2025"), 1.0, Some(("#1A1318", 1.2)),
     ));
+    // 后脑顺滑过渡发绺（把头顶发冠柔顺引向后方长发）
+    calls.push(path_call("girl_head", &hair_ribbon_path([524.0, 198.0], [492.0, 232.0], [472.0, 278.0], [456.0, 326.0], 24.0, 18.0, 6.0), Some("#33242A"), 0.94, None));
+    // 耳前柔美碎发缕
+    calls.push(path_call("girl_head", &hair_ribbon_path([570.0, 224.0], [576.0, 252.0], [574.0, 280.0], [564.0, 314.0], 6.8, 5.0, 0.6), Some("#35272C"), 0.98, Some(("#1C1418", 0.75))));
+    calls.push(path_call("girl_head", &hair_ribbon_path([580.0, 232.0], [584.0, 254.0], [582.0, 274.0], [576.0, 294.0], 4.2, 3.0, 0.5), Some("#463237"), 0.94, None));
+    // 颅顶柔和天使环高光与夕阳金发冠
+    calls.push(bezier_stroke("girl_head", [482.0, 226.0], [510.0, 204.0], [540.0, 202.0], [564.0, 220.0], 14, 0.15, 0.92, 0.15, [154, 106, 94, 255], 7.5, 0.16, 0.58));
+    calls.push(bezier_stroke("girl_head", [490.0, 220.0], [516.0, 202.0], [542.0, 202.0], [562.0, 216.0], 14, 0.10, 0.78, 0.10, [226, 168, 128, 255], 3.2, 0.28, 0.56));
+    calls.push(bezier_stroke("girl_head", [514.0, 180.0], [550.0, 178.0], [578.0, 198.0], [590.0, 236.0], 16, 0.25, 0.96, 0.30, [255, 218, 152, 255], 3.0, 0.38, 0.92));
     flush_batch(&reg, &mut ctx, &mut calls);
-    set_alpha_lock(&reg, &mut ctx, "girl_scarf_right", true);
-    calls.push(locked_dab("girl_scarf_right", 528.0, 364.0, 24.0, 8.0, 42.0, [104, 20, 32, 255], 0.08, 0.65));
-    calls.push(locked_bezier("girl_scarf_right", [568.0, 372.0], [620.0, 404.0], [678.0, 412.0], [748.0, 386.0], 12, 0.45, 0.90, 0.35, [108, 22, 34, 255], 12.0, 0.12, 0.62));
-    calls.push(locked_bezier("girl_scarf_right", [566.0, 353.0], [616.0, 374.0], [668.0, 392.0], [768.0, 361.0], 14, 0.35, 0.95, 0.40, [255, 178, 122, 255], 4.2, 0.28, 0.85));
-    flush_batch(&reg, &mut ctx, &mut calls);
-    set_alpha_lock(&reg, &mut ctx, "girl_scarf_right", false);
-    for i in 0..8 {
-        let dy = i as f64 * 2.5;
+
+    // (d) 朱红流苏围巾右飘尾（girl_scarf_right）— 赛璐珞精致布褶 + 夕阳金边 + 编织流苏
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "girl_scarf_right", "name": "朱红围巾右飘尾" }));
+    calls.push(path_call("girl_scarf_right", "M 498 338 C 522 326 562 328 584 342 C 588 358 576 376 552 380 C 522 384 494 370 492 352 Z", Some("#AE2A34"), 1.0, Some(("#5A121C", 1.3))));
+    calls.push(path_call("girl_scarf_right", "M 502 354 C 526 368 556 368 578 356 C 574 374 556 382 528 380 C 508 378 498 368 502 354 Z", Some("#741724"), 0.85, None));
+    calls.push(path_call("girl_scarf_right", "M 564 352 C 614 374 662 396 712 374 C 736 364 756 354 776 362 C 760 384 734 402 696 410 C 646 420 598 398 552 374 Z", Some("#BE303A"), 1.0, Some(("#5E141E", 1.2))));
+    calls.push(path_call("girl_scarf_right", "M 566 368 C 618 396 672 410 732 388 C 748 382 762 374 772 366 C 756 388 730 404 694 410 C 644 418 596 396 556 374 Z", Some("#7B1826"), 0.82, None));
+    calls.push(bezier_stroke("girl_scarf_right", [566.0, 353.0], [616.0, 374.0], [668.0, 392.0], [770.0, 361.0], 14, 0.35, 0.95, 0.40, [255, 192, 134, 255], 3.4, 0.35, 0.90));
+    for i in 0..9 {
+        let dy = i as f64 * 2.3;
         calls.push(bezier_stroke(
             "girl_scarf_right",
-            [770.0 - dy * 0.45, 361.0 + dy], [784.0, 362.0 + dy + 1.5],
-            [798.0, 366.0 + dy + 3.0], [812.0, 372.0 + dy + 4.5],
-            6, 0.78, 0.55, 0.12, [196, 54, 58, 240], 1.6, 0.65, 0.88,
+            [770.0 - dy * 0.45, 361.0 + dy], [784.0, 362.0 + dy + 1.4], [798.0, 366.0 + dy + 2.8], [812.0, 372.0 + dy + 4.2],
+            6, 0.78, 0.55, 0.12, [196, 54, 58, 240], 1.5, 0.68, 0.88,
         ));
     }
     flush_batch(&reg, &mut ctx, &mut calls);
 
     // (e) 朱红流苏围巾左飘尾（girl_scarf_left）
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "girl_scarf_left", "name": "朱红围巾左飘尾" }),
-    );
-    calls.push(path_call(
-        "girl_scarf_left",
-        "M 508 360 C 464 388 418 424 362 440 C 334 448 310 448 288 462 C 308 476 342 476 382 466 C 436 452 480 416 518 384 Z",
-        Some("#AD2C36"), 1.0, Some(("#641520", 1.3)),
-    ));
-    flush_batch(&reg, &mut ctx, &mut calls);
-    set_alpha_lock(&reg, &mut ctx, "girl_scarf_left", true);
-    calls.push(locked_bezier("girl_scarf_left", [508.0, 382.0], [456.0, 422.0], [402.0, 456.0], [322.0, 470.0], 12, 0.50, 0.90, 0.40, [98, 18, 30, 255], 13.0, 0.12, 0.65));
-    calls.push(locked_bezier("girl_scarf_left", [506.0, 362.0], [458.0, 396.0], [404.0, 434.0], [298.0, 460.0], 14, 0.35, 0.90, 0.30, [246, 134, 102, 255], 3.8, 0.28, 0.80));
-    flush_batch(&reg, &mut ctx, &mut calls);
-    set_alpha_lock(&reg, &mut ctx, "girl_scarf_left", false);
-    for i in 0..7 {
-        let dy = i as f64 * 2.4;
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "girl_scarf_left", "name": "朱红围巾左飘尾" }));
+    calls.push(path_call("girl_scarf_left", "M 508 360 C 464 388 418 424 362 440 C 334 448 310 448 288 462 C 308 476 342 476 382 466 C 436 452 480 416 518 384 Z", Some("#AE2C36"), 1.0, Some(("#5E141E", 1.2))));
+    calls.push(path_call("girl_scarf_left", "M 514 374 C 468 412 422 446 358 462 C 332 468 310 468 294 464 C 314 476 348 476 386 466 C 438 452 480 416 518 384 Z", Some("#741624"), 0.84, None));
+    calls.push(bezier_stroke("girl_scarf_left", [506.0, 362.0], [458.0, 396.0], [404.0, 434.0], [298.0, 460.0], 14, 0.35, 0.90, 0.30, [248, 146, 112, 255], 3.2, 0.35, 0.86));
+    for i in 0..8 {
+        let dy = i as f64 * 2.2;
         calls.push(bezier_stroke(
             "girl_scarf_left",
-            [294.0 + dy * 0.4, 460.0 + dy], [280.0, 464.0 + dy + 1.2],
-            [268.0, 470.0 + dy + 2.4], [256.0, 476.0 + dy + 3.6],
-            6, 0.78, 0.55, 0.12, [182, 46, 56, 240], 1.6, 0.65, 0.88,
+            [294.0 + dy * 0.4, 460.0 + dy], [280.0, 464.0 + dy + 1.2], [268.0, 470.0 + dy + 2.4], [256.0, 476.0 + dy + 3.6],
+            6, 0.78, 0.55, 0.12, [182, 46, 56, 240], 1.5, 0.68, 0.88,
         ));
     }
     flush_batch(&reg, &mut ctx, &mut calls);
 
     // ========================================================================
-    // 8. 前景密实四阶海风灌木（fg_railing）与斑驳锈蚀青绿栏杆（fg_rail_metal）
+    // 8. 前景斜向叶刃厚涂灌木（fg_railing）与 fBM 微肌理锈蚀栏杆（fg_rail_metal）
     // ========================================================================
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "fg_railing", "name": "前景海风灌木" }),
-    );
-    // 密实深影基底（彻底消除缝隙空洞）
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "fg_railing", "name": "前景海风灌木" }));
     calls.push(path_call(
         "fg_railing",
-        "M 0 468 C 36 456 76 474 102 504 C 138 502 174 528 192 564 C 228 574 260 606 272 648 C 294 668 306 694 312 720 L 0 720 Z",
-        Some("#152420"), 1.0, None,
+        "M 0 464 C 36 452 76 472 104 504 C 140 502 178 528 196 566 C 232 576 264 608 276 648 C 296 668 308 694 316 720 L 0 720 Z",
+        Some("#12211D"), 1.0, None,
     ));
+    // 360 枚斜向尖叶刃笔触（4 阶明度，彻底告别圆点灌木！）
     let bush_centers: &[(f64, f64, f64, f64)] = &[
-        (36.0, 520.0, 72.0, 96.0),
-        (108.0, 560.0, 82.0, 100.0),
-        (188.0, 614.0, 86.0, 92.0),
-        (64.0, 660.0, 94.0, 74.0),
-        (254.0, 672.0, 70.0, 56.0),
+        (36.0, 518.0, 74.0, 96.0),
+        (110.0, 560.0, 84.0, 100.0),
+        (190.0, 614.0, 88.0, 92.0),
+        (68.0, 662.0, 96.0, 74.0),
+        (256.0, 672.0, 72.0, 58.0),
     ];
-    for &(cx, cy, rx, ry) in bush_centers {
-        for _ in 0..24 {
-            let ang = rng.range(0.0, std::f64::consts::TAU);
-            let dist = rng.f().sqrt();
-            let px = cx + ang.cos() * rx * dist;
-            let py = cy + ang.sin() * ry * dist;
-            calls.push(soft_dab(
-                "fg_railing", px, py, rng.range(3.0, 8.0), rng.range(-3.0, 3.0),
-                rng.range(18.0, 34.0), [22, 38, 34, 255], 0.58, 0.94,
-            ));
-        }
-    }
-    for &(cx, cy, rx, ry) in bush_centers {
-        for _ in 0..24 {
-            let ang = rng.range(0.0, std::f64::consts::TAU);
-            let dist = rng.f().sqrt() * 0.92;
-            let px = cx + ang.cos() * rx * dist + 4.0;
-            let py = cy + ang.sin() * ry * dist - 6.0;
-            calls.push(soft_dab(
-                "fg_railing", px, py, rng.range(2.5, 6.5), rng.range(-2.5, 2.5),
-                rng.range(12.0, 22.0), [38, 62, 46, 255], 0.62, 0.90,
-            ));
-        }
-    }
-    for &(cx, cy, rx, ry) in bush_centers {
-        for _ in 0..16 {
-            let ang = rng.range(-1.9, 0.6);
-            let dist = rng.range(0.35, 0.95);
-            let px = cx + ang.cos() * rx * dist + 6.0;
-            let py = cy + ang.sin() * ry * dist - 10.0;
-            calls.push(soft_dab(
-                "fg_railing", px, py, rng.range(2.0, 5.0), rng.range(-2.0, 2.0),
-                rng.range(9.0, 16.0), [78, 102, 56, 255], 0.65, 0.88,
-            ));
-        }
-    }
-    for &(cx, cy, rx, ry) in bush_centers {
-        for _ in 0..10 {
-            let ang = rng.range(-1.7, 0.3);
-            let dist = rng.range(0.68, 1.04);
-            let px = cx + ang.cos() * rx * dist + 8.0;
-            let py = cy + ang.sin() * ry * dist - 12.0;
-            calls.push(soft_dab(
-                "fg_railing", px, py, rng.range(1.5, 3.5), rng.range(-1.5, 1.5),
-                rng.range(5.5, 10.5), [228, 198, 106, 255], 0.68, 0.88,
-            ));
+    for tier in 0..4 {
+        let (per_cluster, col, sz_lo, sz_hi, len_lo, len_hi) = match tier {
+            0 => (24, [20, 38, 32, 255], 6.5, 11.5, 12.0, 22.0),
+            1 => (24, [38, 64, 46, 255], 5.5, 9.5, 10.0, 18.0),
+            2 => (16, [82, 106, 56, 255], 4.5, 8.0, 8.0, 15.0),
+            _ => (10, [236, 206, 112, 255], 3.2, 6.0, 6.0, 11.0),
+        };
+        for &(cx, cy, rx, ry) in bush_centers {
+            for _ in 0..per_cluster {
+                let ang = if tier >= 2 { rng.range(-1.85, 0.45) } else { rng.range(0.0, std::f64::consts::TAU) };
+                let dist = if tier == 3 { rng.range(0.68, 1.04) } else if tier == 2 { rng.range(0.35, 0.96) } else { rng.f().sqrt() };
+                let px = cx + ang.cos() * rx * dist + tier as f64 * 2.5;
+                let py = cy + ang.sin() * ry * dist - tier as f64 * 3.5;
+                let leaf_ang = rng.range(-2.4, -0.3);
+                let l = rng.range(len_lo, len_hi);
+                let sz = rng.range(sz_lo, sz_hi);
+                calls.push(soft_stroke(
+                    "fg_railing",
+                    vec![
+                        [px.clamp(1.0, 1279.0), py.clamp(1.0, 719.0), 0.35],
+                        [(px + leaf_ang.cos() * l * 0.5).clamp(1.0, 1279.0), (py + leaf_ang.sin() * l * 0.5).clamp(1.0, 719.0), 1.0],
+                        [(px + leaf_ang.cos() * l).clamp(1.0, 1279.0), (py + leaf_ang.sin() * l).clamp(1.0, 719.0), 0.12],
+                    ],
+                    col, sz, 0.72, 0.90, true,
+                ));
+            }
         }
     }
     flush_batch(&reg, &mut ctx, &mut calls);
 
     // 斑驳锈蚀青绿栏杆（fg_rail_metal）
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "fg_rail_metal", "name": "斑驳锈绿铁栏杆" }),
-    );
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "fg_rail_metal", "name": "斑驳锈绿铁栏杆" }));
     for i in 0..24 {
         let x = 20.0 + i as f64 * 54.0;
         let ty = rail_top_y(x) + 14.0;
         let w = if i % 6 == 0 { 16.0 } else { 8.5 };
         calls.push(rect_call("fg_rail_metal", x, ty, w, 720.0 - ty, "#2B4845", 1.0, Some(("#152424", 1.1))));
-        calls.push(rect_call("fg_rail_metal", x + w - 2.6, ty, 2.6, 720.0 - ty, "#567E72", 0.90, None));
-        calls.push(rect_call("fg_rail_metal", x, ty, w, 14.0, "#142424", 0.72, None));
+        calls.push(rect_call("fg_rail_metal", x + w - 2.6, ty, 2.6, 720.0 - ty, "#588074", 0.90, None));
+        calls.push(rect_call("fg_rail_metal", x, ty, w, 14.0, "#142424", 0.74, None));
     }
     calls.push(path_call(
         "fg_rail_metal",
-        &format!(
-            "M 0 {} L 1280 {} L 1280 {} L 0 {} Z",
-            rail_top_y(0.0), rail_top_y(1280.0),
-            rail_top_y(1280.0) + 12.0, rail_top_y(0.0) + 12.0
-        ),
+        &format!("M 0 {} L 1280 {} L 1280 {} L 0 {} Z", rail_top_y(0.0), rail_top_y(1280.0), rail_top_y(1280.0) + 12.0, rail_top_y(0.0) + 12.0),
         Some("#5E867B"), 1.0, Some(("#243A38", 1.2)),
     ));
     calls.push(path_call(
         "fg_rail_metal",
-        &format!(
-            "M 0 {} L 1280 {} L 1280 {} L 0 {} Z",
-            rail_top_y(0.0) + 12.0, rail_top_y(1280.0) + 12.0,
-            rail_top_y(1280.0) + 27.0, rail_top_y(0.0) + 27.0
-        ),
+        &format!("M 0 {} L 1280 {} L 1280 {} L 0 {} Z", rail_top_y(0.0) + 12.0, rail_top_y(1280.0) + 12.0, rail_top_y(1280.0) + 27.0, rail_top_y(0.0) + 27.0),
         Some("#2B4946"), 1.0, Some(("#162726", 1.4)),
     ));
     calls.push(path_call(
         "fg_rail_metal",
-        &format!(
-            "M 0 {} L 1280 {} L 1280 {} L 0 {} Z",
-            rail_top_y(0.0) + 162.0, rail_top_y(1280.0) + 162.0,
-            rail_top_y(1280.0) + 178.0, rail_top_y(0.0) + 178.0
-        ),
+        &format!("M 0 {} L 1280 {} L 1280 {} L 0 {} Z", rail_top_y(0.0) + 162.0, rail_top_y(1280.0) + 162.0, rail_top_y(1280.0) + 178.0, rail_top_y(0.0) + 178.0),
         Some("#243E3C"), 1.0, Some(("#142424", 1.2)),
     ));
     flush_batch(&reg, &mut ctx, &mut calls);
 
-    // 选区锁定栏杆，集中于扶手顶面与焊缝处铺陈真实海风剥落锈蚀（告别零散波点！）
+    // 真透明锁定 + fBM 微肌理锈蚀斑驳（200 笔细腻干刷剥落铁锈，彻底告别大棕圆斑！）
     set_alpha_lock(&reg, &mut ctx, "fg_rail_metal", true);
-    for i in 0..95 {
-        let rx = rng.range(10.0, 1270.0);
-        let ry = rail_top_y(rx) + rng.range(1.0, 23.0);
-        let rust_col = match i % 3 {
-            0 => [124, 68, 44, 255],
-            1 => [86, 44, 30, 255],
-            _ => [164, 96, 62, 255],
+    for i in 0..200 {
+        let rx = rng.range(6.0, 1274.0);
+        // 用 1D fBM 决定锈蚀聚落区（模拟真实海风盐雾成片剥落）
+        let cluster = fbm(rx * 0.012, 4.2, 3);
+        if cluster < 0.44 && i % 3 != 0 {
+            continue;
+        }
+        let ry = rail_top_y(rx) + rng.range(0.5, 25.0);
+        let rust_col = match i % 4 {
+            0 => [124, 64, 40, 255],
+            1 => [84, 42, 28, 255],
+            2 => [162, 92, 56, 255],
+            _ => [66, 36, 26, 255],
         };
+        let brush = if i % 2 == 0 { "Dirty_Noise" } else { "Classic_Paint" };
         calls.push(locked_dab(
-            "fg_rail_metal", rx, ry, rng.range(8.0, 26.0), rng.range(-1.0, 3.0),
-            rng.range(10.0, 22.0), rust_col, 0.14, rng.range(0.32, 0.62),
+            "fg_rail_metal", brush, rx, ry, rng.range(3.0, 14.0), rng.range(-1.0, 2.0),
+            rng.range(4.5, 11.5), rust_col, 0.30, rng.range(0.28, 0.58),
         ));
     }
-    calls.push(locked_bezier(
-        "fg_rail_metal",
-        [0.0, rail_top_y(0.0) + 2.0], [420.0, rail_top_y(420.0) + 2.0], [860.0, rail_top_y(860.0) + 2.0], [1280.0, rail_top_y(1280.0) + 2.0],
-        18, 0.40, 0.75, 1.0, [255, 224, 162, 255], 4.6, 0.30, 0.76
-    ));
+    // 扶手上棱夕阳暖金金属高光
+    calls.push(locked_dab("fg_rail_metal", "basic_digital_brush", 960.0, rail_top_y(960.0) + 2.0, 300.0, 45.0, 5.0, [255, 228, 168, 255], 0.25, 0.65));
     flush_batch(&reg, &mut ctx, &mut calls);
     set_alpha_lock(&reg, &mut ctx, "fg_rail_metal", false);
 
-    // (f) 少女搭扶在栏杆顶面的暖光右手（girl_hand_front，位于栏杆之上，真实物理触碰！）
-    must_call(
-        &reg,
-        &mut ctx,
-        "create_layer",
-        json!({ "layer_id": "girl_hand_front", "name": "少女搭扶栏杆右手" }),
-    );
-    // 手掌自然按在 rail_top_y(635) ≈ 584 的顶面上，手指微微垂扣栏杆前棱
-    calls.push(path_call(
-        "girl_hand_front",
-        "M 604 568 C 624 564 648 570 666 584 C 674 592 670 604 654 606 C 636 608 612 598 598 584 Z",
-        Some("#F2C8B2"), 1.0, Some(("#7A4E44", 1.3)),
-    ));
-    calls.push(soft_stroke("girl_hand_front", vec![[634.0, 580.0, 0.7], [652.0, 594.0, 0.4]], [162, 108, 96, 220], 1.3, 0.75, 0.72, true));
-    calls.push(soft_stroke("girl_hand_front", vec![[644.0, 576.0, 0.7], [660.0, 590.0, 0.4]], [162, 108, 96, 220], 1.3, 0.75, 0.72, true));
-    calls.push(soft_stroke("girl_hand_front", vec![[614.0, 569.0, 0.7], [652.0, 578.0, 0.9]], [255, 234, 200, 245], 2.2, 0.35, 0.78, true));
+    // (f) 少女自然搭扶栏杆顶面的暖光右手（girl_hand_front）
+    must_call(&reg, &mut ctx, "create_layer", json!({ "layer_id": "girl_hand_front", "name": "少女搭扶栏杆右手" }));
+    // 手掌投在栏杆上的柔影
+    calls.push(path_call("girl_hand_front", "M 602 586 C 624 584 652 590 668 604 C 652 612 618 606 600 594 Z", Some("#1A2A28"), 0.52, None));
+    // 手腕与精致四指轻扣栏杆前棱（细腻骨节与夕阳指背高光）
+    calls.push(path_call("girl_hand_front", "M 596 566 C 618 562 638 568 650 578 C 654 584 648 594 634 596 C 618 598 604 590 594 578 Z", Some("#F4CCB6"), 1.0, Some(("#6E443E", 1.15))));
+    // 4 根修长柔美手指自然扣住栏杆顶棱
+    calls.push(path_call("girl_hand_front", "M 636 571 C 648 573 662 580 668 588 C 670 592 666 595 660 593 C 650 589 640 582 632 578 Z", Some("#F6D0BA"), 1.0, Some(("#764A42", 1.0))));
+    calls.push(path_call("girl_hand_front", "M 630 576 C 644 580 658 588 664 596 C 665 600 660 603 654 600 C 644 595 634 588 626 584 Z", Some("#F3C9B2"), 1.0, Some(("#764A42", 1.0))));
+    calls.push(path_call("girl_hand_front", "M 622 581 C 636 586 648 594 654 602 C 654 606 649 608 644 605 C 634 599 624 592 618 588 Z", Some("#EEBFAA"), 1.0, Some(("#764A42", 0.95))));
+    calls.push(path_call("girl_hand_front", "M 612 586 C 624 592 634 598 638 605 C 638 608 634 609 629 606 C 620 601 612 595 606 591 Z", Some("#E8B7A2"), 1.0, Some(("#764A42", 0.90))));
+    calls.push(soft_stroke("girl_hand_front", vec![[606.0, 566.0, 0.6], [640.0, 574.0, 0.95], [662.0, 586.0, 0.4]], [255, 240, 210, 245], 2.0, 0.35, 0.86, true));
     flush_batch(&reg, &mut ctx, &mut calls);
 
     // ========================================================================
     // 9. 静态画质预览图导出
     // ========================================================================
     let preview_path = out_dir.join("mcp_twilight_seaside_station_preview.png");
-    must_call(
-        &reg,
-        &mut ctx,
-        "export_png",
-        json!({ "path": preview_path.to_string_lossy() }),
-    );
+    must_call(&reg, &mut ctx, "export_png", json!({ "path": preview_path.to_string_lossy() }));
     println!("[PREVIEW] exported -> {}", preview_path.display());
     if preview_only {
         return;
     }
 
     // ========================================================================
-    // 10. 动画装配（导入全手绘图层 + wind_warp 柔波风动 + Puppet25D + 丁达尔光 + Foley）
+    // 10. 动画装配（全显式深度排序 + wind_warp 柔波风动 + Puppet25D + 丁达尔光 + Foley）
     // ========================================================================
     must_call(
         &reg,
@@ -1361,7 +1231,7 @@ fn main() {
             "height": 720,
             "fps": 24,
             "total_frames": 144,
-            "background_rgba": [22, 37, 80, 255],
+            "background_rgba": [20, 35, 78, 255],
             "paper_grain_strength": 0.0,
             "import_doc_layers": false,
             "camera_preset": {
@@ -1387,9 +1257,9 @@ fn main() {
     for &(tid, name, lid, z, par) in &[
         ("bg_sky_track", "暮色天空", "bg_sky", -50, 0.04),
         ("bg_cirrus_track", "高空柔云", "bg_cirrus", -46, 0.08),
-        ("bg_clouds_track", "暮色雕塑积雨云", "bg_clouds", -42, 0.14),
+        ("bg_clouds_track", "体积光影积雨云", "bg_clouds", -42, 0.14),
         ("bg_hills_track", "层叠海滨远山", "bg_hills", -30, 0.28),
-        ("bg_ocean_track", "暮色波光海面", "bg_ocean", -20, 0.42),
+        ("bg_ocean_track", "菲涅尔波光海面", "bg_ocean", -20, 0.42),
         ("mid_bridge_track", "跨海高架桥与接触网", "mid_bridge", -10, 0.62),
         ("fg_bushes_track", "前景海风灌木", "fg_railing", 32, 1.0),
     ] {
@@ -1481,7 +1351,7 @@ fn main() {
             "track_id": "hero_girl",
             "name": "海风少女",
             "kind": "puppet_25d",
-            "z_index": 30,
+            "z_index": 24,
             "parallax_factor": 1.0,
             "from_doc_layers": true,
             "layer_ids": ["girl_body", "girl_head"],
@@ -1511,7 +1381,7 @@ fn main() {
             "track_id": "hero_hair_painted",
             "name": "海风柔顺长发",
             "kind": "bitmap",
-            "z_index": 29,
+            "z_index": 20,
             "parallax_factor": 1.0,
             "from_layer_id": "girl_hair_back",
             "auto_bleed_px": 2,
@@ -1536,38 +1406,10 @@ fn main() {
         &mut ctx,
         "add_animation_track",
         json!({
-            "track_id": "hero_scarf_right_painted",
-            "name": "朱红围巾右飘尾",
-            "kind": "bitmap",
-            "z_index": 34,
-            "parallax_factor": 1.0,
-            "from_layer_id": "girl_scarf_right",
-            "auto_bleed_px": 2,
-            "wind_warp": {
-                "amp_x": 3.6,
-                "amp_y": 10.0,
-                "spatial_freq": 0.025,
-                "speed_hz": 1.12,
-                "angle_deg": 12.0,
-                "region_x_min": 0.25,
-                "region_x_max": 1.0,
-                "region_y_min": 0.0,
-                "region_y_max": 1.0,
-                "feather": 0.10,
-                "anchor_mode": 2
-            }
-        }),
-    );
-
-    must_call(
-        &reg,
-        &mut ctx,
-        "add_animation_track",
-        json!({
             "track_id": "hero_scarf_left_painted",
             "name": "朱红围巾左飘尾",
             "kind": "bitmap",
-            "z_index": 33,
+            "z_index": 26,
             "parallax_factor": 1.0,
             "from_layer_id": "girl_scarf_left",
             "auto_bleed_px": 2,
@@ -1587,7 +1429,34 @@ fn main() {
         }),
     );
 
-    // 铁栏杆在少女裙身前（z=36），少女搭扶的右手在栏杆顶面上（z=38），精确还原空间遮挡！
+    must_call(
+        &reg,
+        &mut ctx,
+        "add_animation_track",
+        json!({
+            "track_id": "hero_scarf_right_painted",
+            "name": "朱红围巾右飘尾",
+            "kind": "bitmap",
+            "z_index": 28,
+            "parallax_factor": 1.0,
+            "from_layer_id": "girl_scarf_right",
+            "auto_bleed_px": 2,
+            "wind_warp": {
+                "amp_x": 3.6,
+                "amp_y": 10.0,
+                "spatial_freq": 0.025,
+                "speed_hz": 1.12,
+                "angle_deg": 12.0,
+                "region_x_min": 0.25,
+                "region_x_max": 1.0,
+                "region_y_min": 0.0,
+                "region_y_max": 1.0,
+                "feather": 0.10,
+                "anchor_mode": 2
+            }
+        }),
+    );
+
     must_call(
         &reg,
         &mut ctx,
