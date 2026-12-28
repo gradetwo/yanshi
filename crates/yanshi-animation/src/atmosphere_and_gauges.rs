@@ -1253,14 +1253,21 @@ pub fn rasterize_gobo_shadow(buf: &mut [u8], w: u32, h: u32, p: GoboShadowParams
                     1.0 - smoothstep(half_bar, half_bar + local_soft, d)
                 }
                 GoboPattern::TreeCanopy => {
-                    let k = std::f32::consts::TAU / spacing;
-                    let w1 = (u * k + (v * k * 0.6 + p.time_sec * 0.9).sin() * 0.8).sin();
-                    let w2 = (v * k * 1.15 - (u * k * 0.5 - p.time_sec * 0.7).cos() * 0.7).cos();
-                    let w3 = ((u + v) * k * 0.72 + p.time_sec * 0.5).sin();
-                    let val = (w1 * 0.45 + w2 * 0.35 + w3 * 0.20 + 1.0) * 0.5;
-                    let thresh = (half_bar / spacing).clamp(0.15, 0.75);
-                    let s_norm = (local_soft / spacing).clamp(0.04, 0.35);
-                    1.0 - smoothstep(thresh, thresh + s_norm, val)
+                    // 两层有机树冠阴影：大尺度树枝轮廓包络 × 柔边叶隙斑驳（杜绝孤立硬边波点感）
+                    let k = std::f32::consts::TAU / (spacing * 1.6);
+                    let macro_branch = (u * k * 0.42 + (v * k * 0.28 + p.time_sec * 0.35).sin() * 1.2).sin() * 0.5
+                        + (v * k * 0.36 - (u * k * 0.25 - p.time_sec * 0.28).cos() * 1.1).cos() * 0.5;
+                    let leaf1 = (u * k * 1.15 + (v * k * 0.75 + p.time_sec * 0.8).sin() * 0.9).sin();
+                    let leaf2 = (v * k * 1.28 - (u * k * 0.68 - p.time_sec * 0.65).cos() * 0.85).cos();
+                    let leaf3 = ((u - v) * k * 0.88 + p.time_sec * 0.45).sin();
+                    let dapple = (leaf1 * 0.42 + leaf2 * 0.35 + leaf3 * 0.23 + 1.0) * 0.5;
+                    let env = ((macro_branch + 1.0) * 0.5).clamp(0.0, 1.0);
+                    let val = dapple * 0.55 + env * 0.45;
+                    let thresh = (0.36 + (half_bar / spacing) * 0.35).clamp(0.32, 0.62);
+                    let s_norm = (local_soft / spacing + 0.18).clamp(0.20, 0.42);
+                    // 仅对地面/建筑中下部施加自然树冠斑驳，天空顶部平滑衰减，柔和不发脏
+                    let vertical_ground_bias = smoothstep(0.18, 0.68, ny);
+                    (1.0 - smoothstep(thresh - s_norm * 0.5, thresh + s_norm, val)) * 0.62 * (0.25 + 0.75 * vertical_ground_bias)
                 }
             };
 

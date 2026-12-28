@@ -39,6 +39,12 @@ pub enum FoleyKind {
     ComicPop,
     /// 港口/灯塔黄铜雾钟余韵（FM 金属钟鸣，适合海港/绘本/回忆开场）。
     HarborBell,
+    /// 卡通弹簧弹跳/喜剧绊倒音效（频率颤音滑音，适合追逐喜剧）。
+    ComicBoing,
+    /// 卡通急促脚步哒哒声（适合奔跑追逐节奏铺底）。
+    FootstepPatter,
+    /// 科幻/科普水晶和弦提示音（适合矢量形变切换与数据卡片揭示）。
+    SciFiChime,
 }
 
 /// 单个时间轴音效事件。
@@ -388,6 +394,52 @@ pub fn render_foley_wav(
                         + (tau * f * 3.12 * t).sin() * 0.12 * (-t * 4.5).exp())
                         * env
                         * 0.62;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::ComicBoing => {
+                let len_sec = if cue.duration_sec > 0.08 { cue.duration_sec } else { 0.52 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let mut phase = 0.0f32;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let env = (t / 0.008).min(1.0) * (-t * 5.2).exp();
+                    let vib = (tau * 18.0 * t).sin() * 75.0 * (-t * 2.5).exp();
+                    let freq = (190.0 + 280.0 * (t / len_sec) + vib).max(60.0) * pitch;
+                    phase += tau * freq / sr as f32;
+                    let s = (phase.sin() * 0.72 + (phase * 2.0).sin() * 0.22) * env * 0.70;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::FootstepPatter => {
+                let len_sec = if cue.duration_sec > 0.1 { cue.duration_sec } else { 2.0 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let step_hz = 6.5 * pitch;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let fade = (t / 0.1).min(1.0) * ((len_sec - t) / 0.15).clamp(0.0, 1.0);
+                    let st = (t * step_hz).fract();
+                    let hit = (-st * 42.0).exp();
+                    let thud = (tau * 145.0 * pitch * t).sin() * 0.55 + rng.next_f32() * 0.35;
+                    let s = thud * hit * fade * 0.48;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::SciFiChime => {
+                let len_sec = if cue.duration_sec > 0.08 { cue.duration_sec } else { 0.85 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let f = 587.33 * pitch;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let env = (t / 0.01).min(1.0) * (-t * 4.0).exp();
+                    let s = ((tau * f * t).sin() * 0.45
+                        + (tau * f * 1.498 * t).sin() * 0.30
+                        + (tau * f * 2.0 * t).sin() * 0.20 * (-t * 5.5).exp())
+                        * env
+                        * 0.58;
                     left[start_idx + i] += s * gl;
                     right[start_idx + i] += s * gr;
                 }

@@ -5734,6 +5734,17 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
         if !t.visible {
             continue;
         }
+        if let Some(ref mp) = t.motion_path {
+            if mp.points.len() < 2 {
+                layout_warnings.push(format!("轨道 `{}` 的 MotionPath 控制点少于 2 个，路径无效", t.id));
+            }
+            if mp.end_frame <= mp.start_frame {
+                layout_warnings.push(format!(
+                    "轨道 `{}` 的 MotionPath end_frame({:.1}) <= start_frame({:.1})",
+                    t.id, mp.end_frame, mp.start_frame
+                ));
+            }
+        }
         let in_f = t.in_frame.unwrap_or(0);
         let out_f = t.out_frame.unwrap_or(project.total_frames.saturating_sub(1));
         match &t.content {
@@ -5882,8 +5893,22 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
                     }
                 }
             }
+            TrackKind::VectorMorph { closed, keyframes, .. } => {
+                dynamic_tracks += 1;
+                if keyframes.len() < 2 {
+                    layout_warnings.push(format!(
+                        "矢量形变轨道 `{}` 关键帧少于 2 个（当前 {}），不会产生形变动画",
+                        t.id, keyframes.len()
+                    ));
+                }
+                if *closed && keyframes.iter().any(|k| k.points.len() < 3) {
+                    layout_warnings.push(format!(
+                        "闭合矢量形变轨道 `{}` 存在少于 3 个顶点的关键帧，无法构成封闭多边形",
+                        t.id
+                    ));
+                }
+            }
             TrackKind::CelSequence { .. }
-            | TrackKind::VectorMorph { .. }
             | TrackKind::SymbolInstance { .. }
             | TrackKind::VideoClip { .. }
             | TrackKind::Precomp { .. }

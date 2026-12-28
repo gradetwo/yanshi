@@ -1000,10 +1000,13 @@ pub fn export_qa_sequence_sheet(
         let f2 = *key_frames.last().unwrap_or(&(total.saturating_sub(1)));
 
         let mut engine = AnimationEngine::new(proj.clone());
+        let mut f0_rgba = Vec::new();
         let mut mid_rgba = Vec::new();
         for (col_idx, f) in [f0, f1, f2].into_iter().enumerate() {
             let rgba = engine.render_frame(f);
-            if col_idx == 1 {
+            if col_idx == 0 {
+                f0_rgba = rgba.clone();
+            } else if col_idx == 1 {
                 mid_rgba = rgba.clone();
             }
             let resized = crate::asset_prep::resize_rgba_bilinear(&rgba, proj.width, proj.height, tw, th);
@@ -1011,12 +1014,40 @@ pub fn export_qa_sequence_sheet(
             labels.push(format!("{}:f{}", clip.id, f));
         }
 
-        // 第 4 列：对中帧主体区域做 2× 放大细节裁剪（自动定位非背景或居中偏上/偏下焦点）
+        // 第 4 列：对中帧最活跃动态区域做 2× 自适应放大裁剪（基于帧间运动差分质心定位，不再盲裁正中）
         if !mid_rgba.is_empty() {
             let crop_w = (proj.width / 2).max(16);
             let crop_h = (proj.height / 2).max(16);
-            let cx0 = (proj.width.saturating_sub(crop_w)) / 2;
-            let cy0 = (proj.height.saturating_sub(crop_h)) / 2;
+            let mut sum_x = 0.0f64;
+            let mut sum_y = 0.0f64;
+            let mut sum_w = 0.0f64;
+            if f0_rgba.len() == mid_rgba.len() {
+                let step = 4usize;
+                for y in (0..proj.height as usize).step_by(step) {
+                    for x in (0..proj.width as usize).step_by(step) {
+                        let i = (y * proj.width as usize + x) * 4;
+                        let dr = (mid_rgba[i] as i32 - f0_rgba[i] as i32).abs();
+                        let dg = (mid_rgba[i + 1] as i32 - f0_rgba[i + 1] as i32).abs();
+                        let db = (mid_rgba[i + 2] as i32 - f0_rgba[i + 2] as i32).abs();
+                        let diff = dr + dg + db;
+                        if diff > 42 {
+                            let w = diff as f64;
+                            sum_x += x as f64 * w;
+                            sum_y += y as f64 * w;
+                            sum_w += w;
+                        }
+                    }
+                }
+            }
+            let (focus_x, focus_y) = if sum_w > 1000.0 {
+                ((sum_x / sum_w) as f32, (sum_y / sum_w) as f32)
+            } else {
+                (proj.width as f32 * 0.5, proj.height as f32 * 0.5)
+            };
+            let max_x0 = proj.width.saturating_sub(crop_w) as f32;
+            let max_y0 = proj.height.saturating_sub(crop_h) as f32;
+            let cx0 = (focus_x - crop_w as f32 * 0.5).clamp(0.0, max_x0).round() as u32;
+            let cy0 = (focus_y - crop_h as f32 * 0.5).clamp(0.0, max_y0).round() as u32;
             let mut crop = vec![0u8; (crop_w * crop_h * 4) as usize];
             for y in 0..crop_h {
                 let s0 = (((cy0 + y) * proj.width + cx0) * 4) as usize;

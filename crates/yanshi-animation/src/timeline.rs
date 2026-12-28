@@ -2970,6 +2970,45 @@ impl Track {
     }
 
 
+
+    /// 快捷创建赛璐璐手绘特效轨道（烟尘 / 闪电 / 火花 / 中村方块 / 月牙斩击）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn cel_fx(
+        id: impl Into<String>,
+        z_index: i32,
+        canvas_w: u32,
+        canvas_h: u32,
+        kind: crate::sakuga::CelFxKind,
+        start_frame: u32,
+        duration_frames: u32,
+        origin_uv: [f32; 2],
+        scale: f32,
+    ) -> Self {
+        let id_s = id.into();
+        Track {
+            id: id_s.clone(),
+            name: id_s,
+            z_index,
+            content: TrackKind::CelFx {
+                params: crate::sakuga::CelFxParams {
+                    canvas_w,
+                    canvas_h,
+                    kind,
+                    start_frame,
+                    duration_frames,
+                    origin_uv,
+                    lit_color: [248, 240, 224, 240],
+                    shade_color: [198, 180, 156, 230],
+                    outline_color: [42, 34, 28, 225],
+                    count: 9,
+                    scale,
+                    seed: 99,
+                },
+            },
+            ..Default::default()
+        }
+    }
+
     /// 快捷创建真物理水墨宣纸轨道（默认生宣 + 湿墨实时晕染）。
     pub fn ink_physics(
         id: impl Into<String>,
@@ -3069,5 +3108,228 @@ impl AnimationProject {
     pub fn with_post_process(mut self, pp: PostProcess) -> Self {
         self.post_process = pp;
         self
+    }
+}
+
+
+// ── 矢量形变、运动路径与遮罩揭示流式构建器（科普/动态图形高阶原语） ──
+
+/// 生成闭合正圆多边形控制点（用于 `VectorMorphBuilder` 平滑形变）。
+pub fn morph_circle(cx: f32, cy: f32, radius: f32, segments: usize) -> Vec<[f32; 2]> {
+    let n = segments.max(8);
+    (0..n)
+        .map(|i| {
+            let a = std::f32::consts::TAU * (i as f32) / (n as f32) - std::f32::consts::FRAC_PI_2;
+            [cx + radius * a.cos(), cy + radius * a.sin()]
+        })
+        .collect()
+}
+
+/// 生成闭合多角星形控制点（用于 `VectorMorphBuilder` 平滑形变）。
+pub fn morph_star(cx: f32, cy: f32, r_outer: f32, r_inner: f32, spikes: usize) -> Vec<[f32; 2]> {
+    let s = spikes.max(3);
+    let n = s * 2;
+    (0..n)
+        .map(|i| {
+            let a = std::f32::consts::TAU * (i as f32) / (n as f32) - std::f32::consts::FRAC_PI_2;
+            let r = if i % 2 == 0 { r_outer } else { r_inner };
+            [cx + r * a.cos(), cy + r * a.sin()]
+        })
+        .collect()
+}
+
+/// 生成闭合圆角矩形轮廓点（用于卡片/芯片/舱体与圆形平滑形变）。
+pub fn morph_rounded_rect(cx: f32, cy: f32, w: f32, h: f32, corner_r: f32, per_corner: usize) -> Vec<[f32; 2]> {
+    let hw = (w * 0.5).max(4.0);
+    let hh = (h * 0.5).max(4.0);
+    let r = corner_r.clamp(1.0, hw.min(hh) * 0.95);
+    let steps = per_corner.max(3);
+    let corners = [
+        (cx + hw - r, cy - hh + r, -std::f32::consts::FRAC_PI_2, 0.0),
+        (cx + hw - r, cy + hh - r, 0.0, std::f32::consts::FRAC_PI_2),
+        (cx - hw + r, cy + hh - r, std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+        (cx - hw + r, cy - hh + r, std::f32::consts::PI, std::f32::consts::PI * 1.5),
+    ];
+    let mut pts = Vec::with_capacity(steps * 4);
+    for (kx, ky, a0, a1) in corners {
+        for i in 0..steps {
+            let t = i as f32 / steps as f32;
+            let a = a0 + (a1 - a0) * t;
+            pts.push([kx + r * a.cos(), ky + r * a.sin()]);
+        }
+    }
+    pts
+}
+
+/// 生成简洁火箭轮廓点（适合科普/科技形变动画）。
+pub fn morph_rocket(cx: f32, cy: f32, scale: f32) -> Vec<[f32; 2]> {
+    let raw: &[[f32; 2]] = &[
+        [0.0, -96.0],
+        [24.0, -56.0],
+        [34.0, -10.0],
+        [34.0, 38.0],
+        [58.0, 68.0],
+        [30.0, 64.0],
+        [20.0, 84.0],
+        [0.0, 74.0],
+        [-20.0, 84.0],
+        [-30.0, 64.0],
+        [-58.0, 68.0],
+        [-34.0, 38.0],
+        [-34.0, -10.0],
+        [-24.0, -56.0],
+    ];
+    raw.iter().map(|[x, y]| [cx + x * scale, cy + y * scale]).collect()
+}
+
+/// 矢量形状平滑形变（`TrackKind::VectorMorph`）流式构建器。
+#[derive(Debug, Clone)]
+pub struct VectorMorphBuilder {
+    canvas_w: u32,
+    canvas_h: u32,
+    closed: bool,
+    keyframes: Vec<MorphKeyframe>,
+    glow: Option<crate::text_and_fx::OuterGlow>,
+}
+
+impl VectorMorphBuilder {
+    pub fn new(canvas_w: u32, canvas_h: u32) -> Self {
+        Self {
+            canvas_w,
+            canvas_h,
+            closed: true,
+            keyframes: Vec::new(),
+            glow: None,
+        }
+    }
+
+    pub fn closed(mut self, closed: bool) -> Self {
+        self.closed = closed;
+        self
+    }
+
+    pub fn keyframe(
+        mut self,
+        frame: f32,
+        points: Vec<[f32; 2]>,
+        fill: [u8; 4],
+        stroke: Option<[u8; 4]>,
+        stroke_width: f32,
+    ) -> Self {
+        self.keyframes.push(MorphKeyframe {
+            frame,
+            points,
+            fill,
+            stroke,
+            stroke_width,
+        });
+        self
+    }
+
+    pub fn outer_glow(mut self, color: [u8; 4], radius_px: f32, intensity: f32) -> Self {
+        self.glow = Some(crate::text_and_fx::OuterGlow { color, radius_px, intensity });
+        self
+    }
+
+    pub fn build(mut self, id: impl Into<String>, name: impl Into<String>, z_index: i32) -> Track {
+        self.keyframes.sort_by(|a, b| a.frame.partial_cmp(&b.frame).unwrap_or(std::cmp::Ordering::Equal));
+        let mut effects = LayerEffects::default();
+        effects.glow = self.glow;
+        Track {
+            id: id.into(),
+            name: name.into(),
+            z_index,
+            effects,
+            content: TrackKind::VectorMorph {
+                canvas_w: self.canvas_w,
+                canvas_h: self.canvas_h,
+                closed: self.closed,
+                keyframes: self.keyframes,
+            },
+            ..Default::default()
+        }
+    }
+}
+
+impl MotionPath {
+    /// 快捷生成椭圆轨道运动路径（适合行星公转、卫星环绕与环形运镜）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn orbit_ellipse(
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        samples: usize,
+        start_frame: f32,
+        end_frame: f32,
+        auto_orient: bool,
+    ) -> Self {
+        let n = samples.max(12);
+        let points = (0..=n)
+            .map(|i| {
+                let a = std::f32::consts::TAU * (i as f32) / (n as f32);
+                [cx + rx * a.cos(), cy + ry * a.sin()]
+            })
+            .collect();
+        Self {
+            points,
+            start_frame,
+            end_frame,
+            easing: Easing::Linear,
+            auto_orient,
+            orient_offset_deg: 0.0,
+            loop_path: true,
+        }
+    }
+
+    /// 快捷生成二次贝塞尔平滑飞行/跃动路径。
+    #[allow(clippy::too_many_arguments)]
+    pub fn quadratic_curve(
+        p0: [f32; 2],
+        p1: [f32; 2],
+        p2: [f32; 2],
+        samples: usize,
+        start_frame: f32,
+        end_frame: f32,
+        auto_orient: bool,
+    ) -> Self {
+        let n = samples.max(8);
+        let points = (0..n)
+            .map(|i| {
+                let t = i as f32 / (n - 1) as f32;
+                let u = 1.0 - t;
+                [
+                    u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0],
+                    u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1],
+                ]
+            })
+            .collect();
+        Self {
+            points,
+            start_frame,
+            end_frame,
+            easing: Easing::EaseInOutCubic,
+            auto_orient,
+            orient_offset_deg: 0.0,
+            loop_path: false,
+        }
+    }
+}
+
+impl RevealMask {
+    /// 快捷创建擦除/虹膜揭示遮罩（`start_frame` 全隐 → `end_frame` 全显）。
+    pub fn wipe(kind: RevealKind, start_frame: f32, end_frame: f32, feather_px: f32) -> Self {
+        Self {
+            kind,
+            progress: AnimTrack {
+                default_value: 0.0,
+                keyframes: vec![
+                    crate::keyframe::Keyframe::new(start_frame, 0.0, Easing::EaseOutCubic),
+                    crate::keyframe::Keyframe::new(end_frame.max(start_frame + 1.0), 1.0, Easing::EaseOutCubic),
+                ],
+            },
+            feather_px: feather_px.max(1.0),
+            invert: false,
+        }
     }
 }

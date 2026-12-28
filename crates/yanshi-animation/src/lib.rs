@@ -55,7 +55,7 @@ pub use mesh_skinning::{
 pub use rig::{
     BoneAttachment, BoneAttachmentShape, BoneDef, BonePose, FabrikIkConstraint, FootLockConstraint, FootPlantSpan, PoseCue, PoseLayer, PoseSnapshot, Rig2D, SolvedBone, SpringBoneConfig, TwoBoneIkConstraint,
 };
-pub use gait_library::{build_biped_gait_poses, import_bvh_2d_sagittal, BipedBoneMap, Bvh2DImportResult, GaitStyle};
+pub use gait_library::{build_biped_gait_poses, build_stylized_biped_rig, import_bvh_2d_sagittal, BipedBoneMap, BipedPalette, Bvh2DImportResult, GaitStyle};
 pub use skelform::{convert_skelform_armature, import_skelform_armature_json, SkelFormArmature};
 pub use spine::{import_spine_json, import_spine_json_scaled, list_spine_animations, unpack_spine_atlas};
 pub use media::{extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles, parse_ass, parse_srt, LoadedRgba, SubtitleCue};
@@ -63,7 +63,7 @@ pub use sequencer::{export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSe
 pub use atmosphere_and_gauges::{CableParams, GaugeKind, GoboPattern, GoboShadowParams, PointLightParams, ProceduralGaugeParams, RainGlassParams, SmokeFlowParams, WaterReflectionParams};
 pub use warp_and_vfx::{apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays, render_custom_sprite_particles, MeshWarp, MeshWarpKeyframe, PerspectiveQuad, VolumetricRaysParams};
 pub use timeline::{
-    LipSyncTrackBuilder, ParticleTrackBuilder, PostProcessKeyframe, SlotAsset, SlotCue, SpeechBubbleBuilder, SpeechBubbleStyle, SpriteFacing, SubtitleTrackBuilder, TextTrackBuilder, WalkOnGroundPlane,
+    LipSyncTrackBuilder, ParticleTrackBuilder, VectorMorphBuilder, morph_circle, morph_rocket, morph_rounded_rect, morph_star, PostProcessKeyframe, SlotAsset, SlotCue, SpeechBubbleBuilder, SpeechBubbleStyle, SpriteFacing, SubtitleTrackBuilder, TextTrackBuilder, WalkOnGroundPlane,
     decode_base64, encode_base64, AnimationProject, BlendMode, CelFrame, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, Oscillate2D, WindWarp, PostProcess, LoopMode, MorphKeyframe, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind,
     RevealMask, TimelineMarker, Track, TrackKind, TransitionClip, TransitionKind, VectorShape,

@@ -472,3 +472,118 @@ Frame Time: 0.0416667
         assert!((leg.sample(2.0) - (-10.0)).abs() < 0.2);
     }
 }
+
+
+/// 风格化双足角色配色方案（供 `build_stylized_biped_rig` 一键构建 2D 生物力学步态角色）。
+#[derive(Debug, Clone, Copy)]
+pub struct BipedPalette {
+    pub skin: [u8; 4],
+    pub coat: [u8; 4],
+    pub pants: [u8; 4],
+    pub shoe: [u8; 4],
+    pub scarf: [u8; 4],
+    pub hair: [u8; 4],
+}
+
+impl Default for BipedPalette {
+    fn default() -> Self {
+        Self {
+            skin: [248, 214, 182, 255],
+            coat: [54, 118, 206, 255],
+            pants: [42, 48, 66, 255],
+            shoe: [216, 72, 62, 255],
+            scarf: [244, 184, 52, 255],
+            hair: [44, 34, 30, 255],
+        }
+    }
+}
+
+/// 一键构建接入生物力学步态库（`build_biped_gait_poses`）与弹簧围巾的完整 2D 双足角色骨骼。
+///
+/// - `origin_x`: 角色髋部世界 X 坐标（像素）
+/// - `ground_y`: 地面脚底基线 Y 坐标（像素）
+/// - `scale`: 角色整体缩放（`1.0` 约 240px 高）
+/// - `style`: 步态风格（`WinterHumanWalk` / `WilliamsBriskWalk` / `CartoonSneak` / `CartoonRun`）
+/// - `cycle_frames`: 一个完整步态周期的帧数（奔跑推荐 14~16，步行推荐 22~26）
+pub fn build_stylized_biped_rig(
+    origin_x: f32,
+    ground_y: f32,
+    scale: f32,
+    style: GaitStyle,
+    cycle_frames: f32,
+    palette: BipedPalette,
+) -> crate::rig::Rig2D {
+    use crate::rig::{BoneAttachmentShape, BoneDef, Rig2D, SpringBoneConfig};
+
+    let s = scale.max(0.3);
+    let thigh_l = 48.0 * s;
+    let shin_l = 46.0 * s;
+    let foot_l = 24.0 * s;
+    let torso_l = 66.0 * s;
+    let head_r = 28.0 * s;
+    let arm_u = 36.0 * s;
+    let arm_f = 32.0 * s;
+    let hip_y = ground_y - (thigh_l + shin_l + 10.0 * s);
+
+    let bones_map = BipedBoneMap {
+        hip: "hip".into(),
+        torso: Some("torso".into()),
+        r_thigh: "r_thigh".into(),
+        r_shin: "r_shin".into(),
+        r_foot: Some("r_foot".into()),
+        l_thigh: "l_thigh".into(),
+        l_shin: "l_shin".into(),
+        l_foot: Some("l_foot".into()),
+        r_upper_arm: Some("r_arm".into()),
+        r_forearm: Some("r_forearm".into()),
+        l_upper_arm: Some("l_arm".into()),
+        l_forearm: Some("l_forearm".into()),
+    };
+
+    let (pose_library, pose_layer) = build_biped_gait_poses(style, &bones_map, cycle_frames, 1.0 * s, true);
+
+    let mut rig = Rig2D::new()
+        .with_bone(BoneDef::new("hip", None, origin_x, hip_y, 12.0 * s, AnimTrack::constant(0.0)))
+        .with_bone(BoneDef::new("torso", Some("hip"), 0.0, 0.0, torso_l, AnimTrack::constant(-90.0)))
+        .with_bone(BoneDef::new("head", Some("torso"), torso_l, 0.0, 26.0 * s, AnimTrack::constant(0.0)))
+        .with_bone(
+            BoneDef::new("scarf", Some("torso"), torso_l * 0.88, -6.0 * s, 54.0 * s, AnimTrack::constant(-160.0))
+                .with_spring(SpringBoneConfig::soft_sway(-18.0, 2.4, 77)),
+        )
+        // 右腿（前景）
+        .with_bone(BoneDef::new("r_thigh", Some("hip"), 0.0, 0.0, thigh_l, AnimTrack::constant(90.0)))
+        .with_bone(BoneDef::new("r_shin", Some("r_thigh"), thigh_l, 0.0, shin_l, AnimTrack::constant(0.0)))
+        .with_bone(BoneDef::new("r_foot", Some("r_shin"), shin_l, 0.0, foot_l, AnimTrack::constant(-90.0)))
+        // 左腿（背景）
+        .with_bone(BoneDef::new("l_thigh", Some("hip"), 0.0, 0.0, thigh_l, AnimTrack::constant(90.0)))
+        .with_bone(BoneDef::new("l_shin", Some("l_thigh"), thigh_l, 0.0, shin_l, AnimTrack::constant(0.0)))
+        .with_bone(BoneDef::new("l_foot", Some("l_shin"), shin_l, 0.0, foot_l, AnimTrack::constant(-90.0)))
+        // 右臂（前景）与左臂（背景）
+        .with_bone(BoneDef::new("r_arm", Some("torso"), torso_l * 0.82, 0.0, arm_u, AnimTrack::constant(180.0)))
+        .with_bone(BoneDef::new("r_forearm", Some("r_arm"), arm_u, 0.0, arm_f, AnimTrack::constant(0.0)))
+        .with_bone(BoneDef::new("l_arm", Some("torso"), torso_l * 0.82, 0.0, arm_u, AnimTrack::constant(180.0)))
+        .with_bone(BoneDef::new("l_forearm", Some("l_arm"), arm_u, 0.0, arm_f, AnimTrack::constant(0.0)))
+        // 背景肢体（左臂、左腿）
+        .with_attachment("l_arm", 1, BoneAttachmentShape::Capsule { radius_start: 10.0 * s, radius_end: 8.5 * s, color: palette.coat })
+        .with_attachment("l_forearm", 1, BoneAttachmentShape::Capsule { radius_start: 8.5 * s, radius_end: 7.5 * s, color: palette.skin })
+        .with_attachment("l_thigh", 2, BoneAttachmentShape::Capsule { radius_start: 13.0 * s, radius_end: 10.0 * s, color: palette.pants })
+        .with_attachment("l_shin", 2, BoneAttachmentShape::Capsule { radius_start: 10.0 * s, radius_end: 8.5 * s, color: palette.pants })
+        .with_attachment("l_foot", 3, BoneAttachmentShape::Capsule { radius_start: 9.0 * s, radius_end: 7.5 * s, color: palette.shoe })
+        // 围巾与躯干
+        .with_attachment("scarf", 4, BoneAttachmentShape::Capsule { radius_start: 10.0 * s, radius_end: 6.0 * s, color: palette.scarf })
+        .with_attachment("torso", 5, BoneAttachmentShape::Capsule { radius_start: 22.0 * s, radius_end: 19.0 * s, color: palette.coat })
+        // 头部 + 发型 + 眼睛
+        .with_attachment("head", 7, BoneAttachmentShape::Circle { offset_x: 18.0 * s, offset_y: 0.0, radius: head_r, color: palette.skin })
+        .with_attachment("head", 8, BoneAttachmentShape::Circle { offset_x: 32.0 * s, offset_y: -8.0 * s, radius: head_r * 0.72, color: palette.hair })
+        .with_attachment("head", 9, BoneAttachmentShape::Circle { offset_x: 20.0 * s, offset_y: 12.0 * s, radius: 4.2 * s, color: [24, 24, 30, 255] })
+        // 前景肢体（右腿、右臂）
+        .with_attachment("r_thigh", 6, BoneAttachmentShape::Capsule { radius_start: 13.5 * s, radius_end: 10.5 * s, color: palette.pants })
+        .with_attachment("r_shin", 6, BoneAttachmentShape::Capsule { radius_start: 10.5 * s, radius_end: 8.5 * s, color: palette.pants })
+        .with_attachment("r_foot", 7, BoneAttachmentShape::Capsule { radius_start: 9.5 * s, radius_end: 8.0 * s, color: palette.shoe })
+        .with_attachment("r_arm", 10, BoneAttachmentShape::Capsule { radius_start: 10.5 * s, radius_end: 8.5 * s, color: palette.coat })
+        .with_attachment("r_forearm", 10, BoneAttachmentShape::Capsule { radius_start: 8.5 * s, radius_end: 7.5 * s, color: palette.skin });
+
+    rig.pose_library = pose_library;
+    rig.pose_layers = vec![pose_layer];
+    rig
+}

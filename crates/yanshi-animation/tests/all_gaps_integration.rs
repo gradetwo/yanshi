@@ -1466,3 +1466,55 @@ fn cross_genre_builders_speech_bubble_lipsync_ink_curve_and_diagnostics() {
     assert!(bad_diag.layout_warnings.iter().any(|w| w.contains("missing_parent")), "{:?}", bad_diag.layout_warnings);
     assert!(bad_diag.layout_warnings.iter().any(|w| w.contains("nonexistent_mouth")), "{:?}", bad_diag.layout_warnings);
 }
+
+
+#[test]
+fn vector_morph_biped_rig_cel_fx_and_motion_path_diagnostics() {
+    use yanshi_animation::{
+        audit_project_diagnostics, build_stylized_biped_rig, morph_circle, morph_star,
+        AnimationEngine, AnimationProject, BipedPalette, CelFxKind, GaitStyle, MotionPath,
+        RevealKind, RevealMask, Track, TrackKind, VectorMorphBuilder,
+    };
+
+    let mut morph = VectorMorphBuilder::new(320, 180)
+        .keyframe(0.0, morph_circle(160.0, 90.0, 40.0, 16), [80, 200, 255, 255], None, 0.0)
+        .keyframe(10.0, morph_star(160.0, 90.0, 50.0, 22.0, 6), [255, 200, 80, 255], None, 0.0)
+        .build("m1", "m1", 2);
+    morph.reveal_mask = Some(RevealMask::wipe(RevealKind::WipeRight, 0.0, 8.0, 8.0));
+
+    let rig = build_stylized_biped_rig(120.0, 165.0, 0.55, GaitStyle::CartoonRun, 14.0, BipedPalette::default());
+    let proj = AnimationProject::new("morph_biped_ok", 320, 180, 24, 14).with_tracks(vec![
+        morph,
+        Track {
+            id: "runner".into(),
+            name: "runner".into(),
+            z_index: 5,
+            content: TrackKind::Rigged { canvas_w: 320, canvas_h: 180, rig },
+            ..Default::default()
+        },
+        Track::cel_fx("dust", 6, 320, 180, CelFxKind::CelSmoke, 2, 10, [0.4, 0.8], 0.5),
+    ]);
+    let diag = audit_project_diagnostics(&proj);
+    assert!(diag.layout_warnings.is_empty(), "unexpected warnings: {:?}", diag.layout_warnings);
+
+    let mut eng = AnimationEngine::new(proj);
+    assert_ne!(eng.render_frame(0), eng.render_frame(7));
+
+    // Diagnostics catch invalid VectorMorph (< 2 keyframes) & invalid MotionPath (end <= start)
+    let mut bad_track = VectorMorphBuilder::new(320, 180)
+        .keyframe(0.0, vec![[10.0, 10.0], [20.0, 20.0]], [255, 255, 255, 255], None, 0.0)
+        .build("bad_morph", "bad_morph", 1);
+    bad_track.motion_path = Some(MotionPath {
+        points: vec![[0.0, 0.0]],
+        start_frame: 10.0,
+        end_frame: 5.0,
+        easing: yanshi_animation::Easing::Linear,
+        auto_orient: false,
+        orient_offset_deg: 0.0,
+        loop_path: false,
+    });
+    let bad_proj = AnimationProject::new("morph_bad", 320, 180, 24, 12).with_tracks(vec![bad_track]);
+    let bad_diag = audit_project_diagnostics(&bad_proj);
+    assert!(bad_diag.layout_warnings.iter().any(|w| w.contains("bad_morph") && w.contains("关键帧少于 2")), "{:?}", bad_diag.layout_warnings);
+    assert!(bad_diag.layout_warnings.iter().any(|w| w.contains("MotionPath")), "{:?}", bad_diag.layout_warnings);
+}
