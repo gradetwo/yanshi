@@ -488,6 +488,127 @@ impl NativePaintCanvas {
         self
     }
 
+
+    /// 齐白石生宣湿墨晕染团块（自带毛细扩散边缘与水痕色素环，专用于泼墨荷叶、没骨红莲与写意青蛙）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_wet_ink_blotch(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        rot_deg: f32,
+        center_color: [u8; 3],
+        edge_color: [u8; 3],
+        opacity: f32,
+        seed: u64,
+    ) -> &mut Self {
+        if rx <= 1.0 || ry <= 1.0 || opacity <= 0.005 {
+            return self;
+        }
+        let rad = rot_deg.to_radians();
+        let (sin_r, cos_r) = rad.sin_cos();
+        let pad = rx.max(ry) * 1.45;
+        let x0 = ((cx - pad).floor().max(0.0)) as u32;
+        let x1 = ((cx + pad).ceil().min(self.width as f32)) as u32;
+        let y0 = ((cy - pad).floor().max(0.0)) as u32;
+        let y1 = ((cy + pad).ceil().min(self.height as f32)) as u32;
+        let max_a = opacity.clamp(0.01, 1.0);
+
+        for y in y0..y1 {
+            let dy = y as f32 + 0.5 - cy;
+            for x in x0..x1 {
+                let dx = x as f32 + 0.5 - cx;
+                let lx = dx * cos_r + dy * sin_r;
+                let ly = -dx * sin_r + dy * cos_r;
+                let nx = lx / rx;
+                let ny = ly / ry;
+                // 有机毛细边缘扰动（生宣纸吸水不规则渗化）
+                let ang = ny.atan2(nx);
+                let edge_warp = (fbm(ang.cos() * 1.8 + 3.1, ang.sin() * 1.8 - 2.3, 3, seed) - 0.5) * 0.34;
+                let fine_bleed = (fbm(x as f32 * 0.06, y as f32 * 0.06, 3, seed ^ 0x41) - 0.5) * 0.16;
+                let dist = (nx * nx + ny * ny).sqrt() + edge_warp + fine_bleed;
+                if dist > 1.12 {
+                    continue;
+                }
+                let soft_edge = ((1.08 - dist) / 0.16).clamp(0.0, 1.0);
+                // 真实水彩/水墨“水痕效应”：中心微透亮，边缘 0.72..0.98 处色素略微聚积加深
+                let water_ring = (1.0 - ((dist - 0.84) / 0.18).abs().clamp(0.0, 1.0)).powf(1.6) * 0.38;
+                let internal_wash = fbm(x as f32 * 0.024, y as f32 * 0.024, 3, seed ^ 0x79);
+                let mix_edge = (dist.clamp(0.0, 1.0) * 0.65 + water_ring).clamp(0.0, 1.0);
+
+                let r = center_color[0] as f32 * (1.0 - mix_edge) + edge_color[0] as f32 * mix_edge;
+                let g = center_color[1] as f32 * (1.0 - mix_edge) + edge_color[1] as f32 * mix_edge;
+                let b = center_color[2] as f32 * (1.0 - mix_edge) + edge_color[2] as f32 * mix_edge;
+                let density = (0.72 + internal_wash * 0.34 + water_ring * 0.45).clamp(0.25, 1.25);
+                let a = (max_a * soft_edge * density).clamp(0.0, 0.96);
+                if a > 0.004 {
+                    let lr = srgb_to_linear((r / 255.0).clamp(0.0, 1.0));
+                    let lg = srgb_to_linear((g / 255.0).clamp(0.0, 1.0));
+                    let lb = srgb_to_linear((b / 255.0).clamp(0.0, 1.0));
+                    self.buffer.blend(x, y, [lr * a, lg * a, lb * a, a]);
+                }
+            }
+        }
+        self
+    }
+
+    /// 狂草/《雾山五行》飞溅墨点与干笔爆墨颗粒。
+    pub fn paint_ink_splatter(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        count: u32,
+        color: [u8; 3],
+        seed: u64,
+    ) -> &mut Self {
+        let lr = srgb_to_linear(color[0] as f32 / 255.0);
+        let lg = srgb_to_linear(color[1] as f32 / 255.0);
+        let lb = srgb_to_linear(color[2] as f32 / 255.0);
+        for i in 0..count {
+            let h1 = hash2(i as i32, 11, seed);
+            let h2 = hash2(i as i32, 23, seed);
+            let h3 = hash2(i as i32, 37, seed);
+            let ang = h1 * std::f32::consts::TAU;
+            let dist = radius * h2.powf(0.65);
+            let px = cx + ang.cos() * dist;
+            let py = cy + ang.sin() * dist;
+            let dot_r = 1.2 + h3 * h3 * 6.5;
+            let x0 = ((px - dot_r - 1.0).floor().max(0.0)) as u32;
+            let x1 = ((px + dot_r + 1.0).ceil().min(self.width as f32)) as u32;
+            let y0 = ((py - dot_r - 1.0).floor().max(0.0)) as u32;
+            let y1 = ((py + dot_r + 1.0).ceil().min(self.height as f32)) as u32;
+            for y in y0..y1 {
+                let dy = y as f32 + 0.5 - py;
+                for x in x0..x1 {
+                    let dx = x as f32 + 0.5 - px;
+                    let d = (dx * dx + dy * dy).sqrt();
+                    if d <= dot_r + 0.8 {
+                        let a = ((dot_r + 0.5 - d) / 1.0).clamp(0.0, 1.0) * (0.65 + 0.35 * h3);
+                        self.buffer.blend(x, y, [lr * a, lg * a, lb * a, a]);
+                    }
+                }
+            }
+        }
+        self
+    }
+
+    /// 重彩火焰/灵气笔触（外焰朱红 -> 中焰炽金 -> 内核白炽，适用于《雾山五行》火行特效与重彩刀气）。
+    pub fn paint_flame_ribbon(
+        &mut self,
+        points: &[[f32; 3]],
+        edge_color: [u8; 3],
+        mid_color: [u8; 3],
+        core_color: [u8; 3],
+        max_width: f32,
+        seed: u64,
+    ) -> &mut Self {
+        self.paint_tapered_calligraphy_stroke(points, edge_color, max_width, 0.78, 0.38, seed)
+            .paint_tapered_calligraphy_stroke(points, mid_color, max_width * 0.62, 0.88, 0.22, seed ^ 0x19)
+            .paint_tapered_calligraphy_stroke(points, core_color, max_width * 0.28, 0.96, 0.05, seed ^ 0x2A)
+    }
+
     /// 用原生毛笔（焦墨/浓墨/枯笔）沿 `[x, y, pressure]` 路径绘制笔触。
     pub fn paint_ink_stroke(
         &mut self,
