@@ -2279,9 +2279,9 @@ pub fn render_multiplane_scene(
                     let k = max_inb.min(hold - 1);
                     for s_idx in 1..=k {
                         let key = (e.cel_index, n.cel_index, s_idx, k + 1);
-                        if !inb_map.contains_key(&key) {
+                        if let std::collections::hash_map::Entry::Vacant(e) = inb_map.entry(key) {
                             let id = inb_specs.len();
-                            inb_map.insert(key, id);
+                            e.insert(id);
                             inb_specs.push(key);
                         }
                     }

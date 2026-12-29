@@ -1027,11 +1027,11 @@ pub fn rasterize_rain_glass(
         };
         // 重力顿挫滑落（模拟玻璃表面张力停顿与突滑）
         let raw_t = t * spd * 0.14 + phase * 10.0;
-        let jerk = raw_t + 0.18 * (raw_t * 3.2 + phase * 6.28).sin();
+        let jerk = raw_t + 0.18 * (raw_t * 3.2 + phase * std::f32::consts::TAU).sin();
         let cy = ((jerk * hf * 0.42) % (hf + 80.0)) - 40.0;
         let wobble_freq = 0.018 + hash_f(i, 6) * 0.022;
         let wobble_amp = if is_runner { 3.5 + hash_f(i, 7) * 7.5 } else { 0.8 };
-        let cx = base_x + (cy * wobble_freq + phase * 6.28).sin() * wobble_amp;
+        let cx = base_x + (cy * wobble_freq + phase * std::f32::consts::TAU).sin() * wobble_amp;
 
         // 1. 滑落水珠上方的蜿蜒湿润水痕
         if is_runner && p.streak_length > 2.0 {
@@ -1043,7 +1043,7 @@ pub fn rasterize_rain_glass(
                 if ty < -8.0 || ty >= hf + 8.0 {
                     continue;
                 }
-                let tx = base_x + (ty * wobble_freq + phase * 6.28).sin() * wobble_amp;
+                let tx = base_x + (ty * wobble_freq + phase * std::f32::consts::TAU).sin() * wobble_amp;
                 let tr_w = (radius * 0.42 * (1.0 - frac * 0.72)).max(0.8);
                 let fade = (1.0 - frac).powf(1.4) * 0.34 * inten;
                 let ix0 = (tx - tr_w).floor() as i32;

@@ -3810,7 +3810,6 @@ impl Track {
     /// 快捷创建丁达尔体积光束轨道（默认 Screen 混合）。
     #[allow(clippy::too_many_arguments)]
         /// 完整可调光影投影（GoboShadow）便捷构造器：显式开放阴影强度、柔边模糊与影色，避免默认过重。
-    #[allow(clippy::too_many_arguments)]
     pub fn gobo_shadow_styled(
         id: impl Into<String>,
         z_index: i32,
@@ -3885,7 +3884,6 @@ impl Track {
     /// 快捷创建赛璐璐手绘特效轨道（烟尘 / 闪电 / 火花 / 中村方块 / 月牙斩击）。
     #[allow(clippy::too_many_arguments)]
     /// 快捷创建国风传统朱文印章轨道组（朱砂圆角外框 + 宋体印文），适配青绿山水/水墨卷轴落款。
-    #[allow(clippy::too_many_arguments)]
     pub fn vermilion_seal_tracks(
         id_prefix: impl Into<String>,
         z_index: i32,

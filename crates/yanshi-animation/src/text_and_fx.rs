@@ -1643,8 +1643,8 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
         let (turb_dx, turb_dy) = if p.turbulence_amp.abs() > 0.01 {
             let tf = if p.turbulence_freq > 0.01 { p.turbulence_freq } else { 1.5 };
             let ang = t_sec * tf * std::f32::consts::TAU + r0 * 11.3 + r1 * 7.1;
-            let dx = libm::sinf(ang) * p.turbulence_amp + libm::cosf(ang * 0.53 + r2 * 6.28) * (p.turbulence_amp * 0.45);
-            let dy = libm::cosf(ang * 0.87 + r3 * 6.28) * (p.turbulence_amp * 0.7);
+            let dx = libm::sinf(ang) * p.turbulence_amp + libm::cosf(ang * 0.53 + r2 * std::f32::consts::TAU) * (p.turbulence_amp * 0.45);
+            let dy = libm::cosf(ang * 0.87 + r3 * std::f32::consts::TAU) * (p.turbulence_amp * 0.7);
             (dx, dy)
         } else {
             (0.0, 0.0)
@@ -1818,7 +1818,7 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
             }
             ParticleKind::Ember => {
                 let travel = (p.speed_px_per_sec * (0.65 + 0.7 * r3)).max(24.0);
-                let px = rx + (r0 * rw + p.drift_x * life_t + libm::sinf(t_sec * 3.1 + r2 * 6.28) * 14.0 + turb_dx).rem_euclid(rw.max(1.0));
+                let px = rx + (r0 * rw + p.drift_x * life_t + libm::sinf(t_sec * 3.1 + r2 * std::f32::consts::TAU) * 14.0 + turb_dx).rem_euclid(rw.max(1.0));
                 let py = ry + (r1 * rh - travel * life_t + p.drift_y * life_t + grav_dy + turb_dy).rem_euclid(rh.max(1.0));
                 let flicker = 0.65 + 0.35 * libm::sinf(t_sec * 16.0 + r0 * 25.0);
                 let halo_r = (size * 1.35).clamp(2.0, 18.0);
@@ -1830,7 +1830,7 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
             }
             ParticleKind::Confetti => {
                 let fall = (p.speed_px_per_sec * (0.55 + 0.75 * r3)).max(32.0);
-                let px = rx + (r0 * rw + p.drift_x * life_t + libm::sinf(t_sec * 2.4 + r1 * 6.28) * 18.0 + turb_dx).rem_euclid(rw.max(1.0));
+                let px = rx + (r0 * rw + p.drift_x * life_t + libm::sinf(t_sec * 2.4 + r1 * std::f32::consts::TAU) * 18.0 + turb_dx).rem_euclid(rw.max(1.0));
                 let py = ry + (r1 * rh + fall * life_t + p.drift_y * life_t + grav_dy + turb_dy).rem_euclid(rh.max(1.0));
                 let palette: [[u8; 4]; 5] = [
                     col,
@@ -1840,8 +1840,8 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
                     [92, 164, 255, 255],
                 ];
                 let c_col = palette[(i as usize) % palette.len()];
-                let rot = t_sec * (3.0 + 3.0 * r2) + r0 * 6.28;
-                let tumble = (libm::cosf(t_sec * 5.5 + r3 * 6.28)).abs().max(0.22);
+                let rot = t_sec * (3.0 + 3.0 * r2) + r0 * std::f32::consts::TAU;
+                let tumble = (libm::cosf(t_sec * 5.5 + r3 * std::f32::consts::TAU)).abs().max(0.22);
                 let half_l = (size * 0.85).clamp(2.5, 16.0);
                 let half_w = (size * 0.42 * tumble).clamp(1.2, 8.0);
                 let ca = libm::cosf(rot);
@@ -1867,8 +1867,6 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
         }
     }
 }
-
-/// 对图层缓冲原地应用 `LayerEffects`（模糊、投影、外发光）。
 
 /// 图层级马赛克/像素画量化（按 `block_px × block_px` 块求 RGBA 均值）。
 pub fn apply_pixelate_in_place(buf: &mut [u8], w: u32, h: u32, block_px: f32) {

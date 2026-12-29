@@ -574,7 +574,7 @@ pub fn rasterize_volumetric_rays(
             if mx + radius < 0.0 || mx - radius >= wf || my + radius < 0.0 || my - radius >= hf {
                 continue;
             }
-            let fade = (0.45 + 0.55 * (t_sec * 2.5 + r1 * 6.28).sin()) * p.dust_strength.min(1.0);
+            let fade = (0.45 + 0.55 * (t_sec * 2.5 + r1 * std::f32::consts::TAU).sin()) * p.dust_strength.min(1.0);
             let x0 = (mx - radius - 1.0).floor().max(0.0) as u32;
             let x1 = (mx + radius + 1.0).ceil().min(w.saturating_sub(1) as f32) as u32;
             let y0 = (my - radius - 1.0).floor().max(0.0) as u32;
@@ -639,11 +639,11 @@ pub fn render_custom_sprite_particles(
         let vx = drift_x + (u0 - 0.5) * speed_px_per_sec * 0.8;
         let vy = drift_y + (0.4 + 0.6 * u1) * speed_px_per_sec;
 
-        let cx = rx + ((u0 * rw + vx * t_sec + (t_sec * (1.8 + u3) + u1 * 6.28).sin() * 18.0).rem_euclid(rw + size * 2.0) - size);
+        let cx = rx + ((u0 * rw + vx * t_sec + (t_sec * (1.8 + u3) + u1 * std::f32::consts::TAU).sin() * 18.0).rem_euclid(rw + size * 2.0) - size);
         let cy = ry + ((u1 * rh + vy * t_sec).rem_euclid(rh + size * 2.0) - size);
         let rot_rad = (u3 * 360.0 + spin_deg_per_sec * t_sec * (0.5 + u2)).to_radians();
         // 模拟钞票/花瓣翻转的 2.5D 压扁感
-        let flip_scale = (0.35 + 0.65 * (t_sec * (2.5 + u0 * 3.0) + u2 * 6.28).cos().abs()).max(0.25);
+        let flip_scale = (0.35 + 0.65 * (t_sec * (2.5 + u0 * 3.0) + u2 * std::f32::consts::TAU).cos().abs()).max(0.25);
 
         let (sin_r, cos_r) = rot_rad.sin_cos();
         let half_w = sprite.width as f32 * 0.5 * scale;
