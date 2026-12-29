@@ -167,16 +167,28 @@ impl NativePaintCanvas {
         let max_a = color[3] as f32 / 255.0;
         let inv_r = 1.0 / radius;
 
+        const FALLOFF_N: usize = 256;
+        let mut falloff_lut = [0.0f32; FALLOFF_N];
+        for (i, slot) in falloff_lut.iter_mut().enumerate() {
+            let d2 = i as f32 / (FALLOFF_N - 1) as f32;
+            *slot = max_a * (1.0 - d2).powf(2.6);
+        }
+        let lut_scale = (FALLOFF_N - 1) as f32;
+
         for y in y0..y1 {
             let dy = (y as f32 + 0.5 - cy) * inv_r;
+            let dy2 = dy * dy;
             for x in x0..x1 {
                 let dx = (x as f32 + 0.5 - cx) * inv_r;
-                let d2 = dx * dx + dy * dy;
+                let d2 = dx * dx + dy2;
                 if d2 >= 1.0 {
                     continue;
                 }
-                let falloff = (1.0 - d2).powf(2.6);
-                let a = max_a * falloff;
+                let idx_f = d2 * lut_scale;
+                let i0 = idx_f as usize;
+                let i1 = (i0 + 1).min(FALLOFF_N - 1);
+                let frac = idx_f - i0 as f32;
+                let a = falloff_lut[i0] + (falloff_lut[i1] - falloff_lut[i0]) * frac;
                 let src = [lr * a, lg * a, lb * a, a];
                 self.buffer.blend(x, y, src);
             }
@@ -268,22 +280,37 @@ impl NativePaintCanvas {
         let fade_h = fade_height.max(24.0);
         let max_a = opacity.clamp(0.05, 1.0);
 
-        for x in 0..self.width {
-            let ry = ridge_y[x as usize];
-            let slope = ridge_slope[x as usize];
-            let y_start = (ry.floor() as i32 - 2).max(0) as u32;
-            let y_end = ((ry + fade_h * 1.45).ceil() as u32).min(self.height);
+        let global_y0 = ridge_y
+            .iter()
+            .copied()
+            .fold(f32::INFINITY, f32::min)
+            .floor()
+            .max(2.0) as u32
+            - 2;
+        let global_y1 = (ridge_y
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max)
+            + fade_h * 1.45)
+            .ceil()
+            .clamp(0.0, self.height as f32) as u32;
+        let max_depth = fade_h * 1.45;
+        let inv_fade_h = 1.0 / fade_h;
 
-            for y in y_start..y_end {
-                let fy = y as f32 + 0.5;
+        // 按行主序扫描写入画布缓冲，消除原先列主序跨行 stride 造成的缓存抖动
+        for y in global_y0..global_y1 {
+            let fy = y as f32 + 0.5;
+            for x in 0..self.width {
+                let ry = ridge_y[x as usize];
                 let depth = fy - ry;
-                if depth < -1.2 {
+                if depth < -1.2 || depth > max_depth {
                     continue;
                 }
+                let slope = ridge_slope[x as usize];
                 let aa = ((depth + 1.0) * 0.7).clamp(0.0, 1.0);
                 // 山脊线处墨色最浓，向下经 fBm 雾气自然融入山岚
                 let mist_noise = fbm(x as f32 * 0.011, fy * 0.014, 3, seed ^ 0x99);
-                let t_depth = ((depth + (mist_noise - 0.5) * 42.0) / fade_h).clamp(0.0, 1.0);
+                let t_depth = ((depth + (mist_noise - 0.5) * 42.0) * inv_fade_h).clamp(0.0, 1.0);
                 let mist_fade = (1.0 - t_depth).powf(1.45);
                 let a = aa * max_a * (0.12 + 0.88 * mist_fade);
                 if a <= 0.004 {
@@ -293,22 +320,26 @@ impl NativePaintCanvas {
                 // 斧劈皴斜向肌理（沿山坡走向产生干湿浓淡）
                 let cunfa_u = x as f32 * 0.022 + fy * 0.012 * if slope >= 0.0 { 1.0 } else { -1.0 };
                 let cunfa = fbm(cunfa_u, fy * 0.036, 3, seed ^ 0xD4);
-                let ridge_rim = (1.0 - (depth / 18.0).clamp(0.0, 1.0)).powf(2.0);
+                let ridge_rim = (1.0 - (depth * (1.0 / 18.0)).clamp(0.0, 1.0)).powi(2);
                 // 阳面微受天光，阴面沉着墨韵
                 let sunlit = ((-slope * 0.35).clamp(0.0, 1.0) * (1.0 - t_depth * 0.7) * 0.35).clamp(0.0, 0.35);
                 let dark_accent = (cunfa - 0.46).clamp(-0.25, 0.32) * (1.0 - t_depth * 0.65);
 
-                let base_r = crest_color[0] as f32 * (1.0 - t_depth * 0.72) + mist_color[0] as f32 * (t_depth * 0.72);
-                let base_g = crest_color[1] as f32 * (1.0 - t_depth * 0.72) + mist_color[1] as f32 * (t_depth * 0.72);
-                let base_b = crest_color[2] as f32 * (1.0 - t_depth * 0.72) + mist_color[2] as f32 * (t_depth * 0.72);
+                let m_w = t_depth * 0.72;
+                let c_w = 1.0 - m_w;
+                let base_r = crest_color[0] as f32 * c_w + mist_color[0] as f32 * m_w;
+                let base_g = crest_color[1] as f32 * c_w + mist_color[1] as f32 * m_w;
+                let base_b = crest_color[2] as f32 * c_w + mist_color[2] as f32 * m_w;
+                let shade_mul = 1.0 - dark_accent - ridge_rim * 0.14;
+                let inv_sun = 1.0 - sunlit;
 
-                let r = (base_r * (1.0 - sunlit) + sunlit_tint[0] as f32 * sunlit) * (1.0 - dark_accent - ridge_rim * 0.14);
-                let g = (base_g * (1.0 - sunlit) + sunlit_tint[1] as f32 * sunlit) * (1.0 - dark_accent - ridge_rim * 0.14);
-                let b = (base_b * (1.0 - sunlit) + sunlit_tint[2] as f32 * sunlit) * (1.0 - dark_accent - ridge_rim * 0.14);
+                let r = (base_r * inv_sun + sunlit_tint[0] as f32 * sunlit) * shade_mul;
+                let g = (base_g * inv_sun + sunlit_tint[1] as f32 * sunlit) * shade_mul;
+                let b = (base_b * inv_sun + sunlit_tint[2] as f32 * sunlit) * shade_mul;
 
-                let lr = srgb_to_linear((r / 255.0).clamp(0.0, 1.0));
-                let lg = srgb_to_linear((g / 255.0).clamp(0.0, 1.0));
-                let lb = srgb_to_linear((b / 255.0).clamp(0.0, 1.0));
+                let lr = srgb_to_linear((r * (1.0 / 255.0)).clamp(0.0, 1.0));
+                let lg = srgb_to_linear((g * (1.0 / 255.0)).clamp(0.0, 1.0));
+                let lb = srgb_to_linear((b * (1.0 / 255.0)).clamp(0.0, 1.0));
                 self.buffer.blend(x, y, [lr * a, lg * a, lb * a, a]);
             }
         }

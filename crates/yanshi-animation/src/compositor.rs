@@ -4993,46 +4993,71 @@ fn rasterize_gradient_rgba(
     radius: f32,
     stops: &[GradientStop],
 ) {
-    if stops.is_empty() || w == 0 || h == 0 {
+    if stops.is_empty() || w == 0 || h == 0 || buf.len() < (w as usize) * (h as usize) * 4 {
         return;
     }
     let mut sorted: Vec<GradientStop> = stops.to_vec();
     sorted.sort_by(|a, b| a.pos.total_cmp(&b.pos));
     let use_oklch = matches!(kind, GradientKind::LinearOklch | GradientKind::RadialOklch);
-    let sample_stop = |t: f32, x: u32, y: u32| -> [u8; 4] {
-        let ign = (52.982_918 * ((x as f32 * 0.067_110_56 + y as f32 * 0.005_837_15).fract())).fract();
-        let dither = ign - 0.5;
-        let tc = t.clamp(0.0, 1.0);
-        if tc <= sorted[0].pos {
-            return sorted[0].color;
-        }
-        let last = sorted[sorted.len() - 1];
-        if tc >= last.pos {
-            return last.color;
-        }
-        for pair in sorted.windows(2) {
-            let a = pair[0];
-            let b = pair[1];
-            if tc >= a.pos && tc <= b.pos {
-                let f = ((tc - a.pos) / (b.pos - a.pos).max(1e-5)).clamp(0.0, 1.0);
-                if use_oklch {
-                    let c = oklch_lerp_rgba(a.color, b.color, f);
-                    return [
-                        (c[0] as f32 + dither).clamp(0.0, 255.0).round() as u8,
-                        (c[1] as f32 + dither).clamp(0.0, 255.0).round() as u8,
-                        (c[2] as f32 + dither).clamp(0.0, 255.0).round() as u8,
-                        c[3],
-                    ];
+
+    // 预计算 512 槽 1D 浮点色带查找表，避免全画布 200 万像素重复执行 OKLCH/多段色标搜索
+    const RAMP_N: usize = 512;
+    let mut ramp = [[0.0f32; 4]; RAMP_N];
+    let last = sorted[sorted.len() - 1];
+    for (i, slot) in ramp.iter_mut().enumerate() {
+        let tc = (i as f32) / ((RAMP_N - 1) as f32);
+        let c = if tc <= sorted[0].pos {
+            [
+                sorted[0].color[0] as f32,
+                sorted[0].color[1] as f32,
+                sorted[0].color[2] as f32,
+                sorted[0].color[3] as f32,
+            ]
+        } else if tc >= last.pos {
+            [last.color[0] as f32, last.color[1] as f32, last.color[2] as f32, last.color[3] as f32]
+        } else {
+            let mut res = [last.color[0] as f32, last.color[1] as f32, last.color[2] as f32, last.color[3] as f32];
+            for pair in sorted.windows(2) {
+                let a = pair[0];
+                let b = pair[1];
+                if tc >= a.pos && tc <= b.pos {
+                    let f = ((tc - a.pos) / (b.pos - a.pos).max(1e-5)).clamp(0.0, 1.0);
+                    if use_oklch {
+                        let oc = oklch_lerp_rgba(a.color, b.color, f);
+                        res = [oc[0] as f32, oc[1] as f32, oc[2] as f32, oc[3] as f32];
+                    } else {
+                        let inv_f = 1.0 - f;
+                        res = [
+                            a.color[0] as f32 * inv_f + b.color[0] as f32 * f,
+                            a.color[1] as f32 * inv_f + b.color[1] as f32 * f,
+                            a.color[2] as f32 * inv_f + b.color[2] as f32 * f,
+                            a.color[3] as f32 * inv_f + b.color[3] as f32 * f,
+                        ];
+                    }
+                    break;
                 }
-                return [
-                    (a.color[0] as f32 * (1.0 - f) + b.color[0] as f32 * f + dither).clamp(0.0, 255.0).round() as u8,
-                    (a.color[1] as f32 * (1.0 - f) + b.color[1] as f32 * f + dither).clamp(0.0, 255.0).round() as u8,
-                    (a.color[2] as f32 * (1.0 - f) + b.color[2] as f32 * f + dither).clamp(0.0, 255.0).round() as u8,
-                    (a.color[3] as f32 * (1.0 - f) + b.color[3] as f32 * f).clamp(0.0, 255.0).round() as u8,
-                ];
             }
-        }
-        last.color
+            res
+        };
+        *slot = c;
+    }
+
+    let ramp_scale = (RAMP_N - 1) as f32;
+    let sample_ramp = |t: f32, x: u32, y_term: f32| -> [u8; 4] {
+        let ign = (52.982_918 * ((x as f32 * 0.067_110_56 + y_term).fract())).fract();
+        let dither = ign - 0.5;
+        let idx_f = t.clamp(0.0, 1.0) * ramp_scale;
+        let i0 = idx_f as usize;
+        let i1 = (i0 + 1).min(RAMP_N - 1);
+        let frac = idx_f - i0 as f32;
+        let c0 = ramp[i0];
+        let c1 = ramp[i1];
+        [
+            (c0[0] + (c1[0] - c0[0]) * frac + dither).clamp(0.0, 255.0).round() as u8,
+            (c0[1] + (c1[1] - c0[1]) * frac + dither).clamp(0.0, 255.0).round() as u8,
+            (c0[2] + (c1[2] - c0[2]) * frac + dither).clamp(0.0, 255.0).round() as u8,
+            (c0[3] + (c1[3] - c0[3]) * frac).clamp(0.0, 255.0).round() as u8,
+        ]
     };
 
     let wf = w as f32;
@@ -5044,17 +5069,19 @@ fn rasterize_gradient_rgba(
             let dir_y = rad.sin();
             let cx = wf * 0.5;
             let cy = hf * 0.5;
-            let half_span = (cx * dir_x.abs() + cy * dir_y.abs()).max(1.0);
+            let inv_span = 1.0 / (2.0 * (cx * dir_x.abs() + cy * dir_y.abs()).max(1.0));
+            let dt_dx = dir_x * inv_span;
+            let dx0 = 0.5 - cx;
             for y in 0..h {
                 let dy = y as f32 + 0.5 - cy;
-                let row = (y * w) as usize * 4;
+                let y_term = y as f32 * 0.005_837_15;
+                let mut t = (dx0 * dir_x + dy * dir_y) * inv_span + 0.5;
+                let row = (y as usize) * (w as usize) * 4;
                 for x in 0..w {
-                    let dx = x as f32 + 0.5 - cx;
-                    let proj = dx * dir_x + dy * dir_y;
-                    let t = (proj / (2.0 * half_span) + 0.5).clamp(0.0, 1.0);
-                    let col = sample_stop(t, x, y);
+                    let col = sample_ramp(t, x, y_term);
                     let off = row + (x as usize) * 4;
                     buf[off..off + 4].copy_from_slice(&col);
+                    t += dt_dx;
                 }
             }
         }
@@ -5077,11 +5104,13 @@ fn rasterize_gradient_rgba(
             let inv_rad = 1.0 / rad.max(1.0);
             for y in 0..h {
                 let dy = y as f32 + 0.5 - cy;
-                let row = (y * w) as usize * 4;
+                let dy2 = dy * dy;
+                let y_term = y as f32 * 0.005_837_15;
+                let row = (y as usize) * (w as usize) * 4;
                 for x in 0..w {
                     let dx = x as f32 + 0.5 - cx;
-                    let t = ((dx * dx + dy * dy).sqrt() * inv_rad).clamp(0.0, 1.0);
-                    let col = sample_stop(t, x, y);
+                    let t = (dx * dx + dy2).sqrt() * inv_rad;
+                    let col = sample_ramp(t, x, y_term);
                     let off = row + (x as usize) * 4;
                     buf[off..off + 4].copy_from_slice(&col);
                 }
