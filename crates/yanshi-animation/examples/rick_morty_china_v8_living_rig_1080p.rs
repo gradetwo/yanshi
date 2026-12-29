@@ -206,7 +206,6 @@ struct Assets {
     morty_dumpling: Img,
     morty_crane: Img,
     morty_panda: Img,
-    morty_seated: Img,
     morty_highfive: Img,
     master_acts: Vec<Img>,
     npcs: Vec<Img>,
@@ -236,10 +235,10 @@ fn draw_npc(
         foot_y: y,
         scale: sc,
         flip_x: flip,
-        breathe: (t * 2.5 + seed).sin() * 0.016,
-        squash_y: (t * 5.2 + seed).sin().abs() * 0.016,
-        torso_lean: (t * 1.8 + seed).sin() * 0.025,
-        head_tilt: (t * 3.2 + seed).cos() * 0.036,
+        breathe: (t * 2.0 + seed).sin() * 0.008,
+        squash_y: 0.0,
+        torso_lean: (t * 1.2 + seed).sin() * 0.006,
+        head_tilt: (t * 2.2 + seed).cos() * 0.014,
         walk_phase: 0.0,
         walk_blend: 0.0,
         ambient_rgb: amb,
@@ -379,25 +378,27 @@ fn render_shot_scene(
         _ => ([72, 235, 255], 1.0, 0.56),
     };
 
-    // Live Chinese NPCs & Pandas!
-    match bg_idx {
-        1 => {
-            draw_npc(&mut buf, &a.npcs[0], 250.0, 960.0, 0.88, false, t, 0.4, amb, rim_rgb, 1.0, rim_str);
-            draw_npc(&mut buf, &a.npcs[1], 1640.0, 955.0, 0.86, true, t, 1.7, amb, rim_rgb, -1.0, rim_str);
-            draw_npc(&mut buf, &a.npcs[3], 1455.0, 945.0, 0.84, true, t, 3.1, amb, rim_rgb, -1.0, rim_str);
+    // Live Chinese NPCs & Pandas (only drawn in sharp establishing/cutaway shots, NEVER pasted sharply on blurred MCU BG!)
+    if !is_mcu {
+        match bg_idx {
+            1 => {
+                draw_npc(&mut buf, &a.npcs[0], 250.0, 960.0, 0.84, false, t, 0.4, amb, rim_rgb, 1.0, rim_str);
+                draw_npc(&mut buf, &a.npcs[1], 1640.0, 955.0, 0.82, true, t, 1.7, amb, rim_rgb, -1.0, rim_str);
+                draw_npc(&mut buf, &a.npcs[3], 1455.0, 945.0, 0.80, true, t, 3.1, amb, rim_rgb, -1.0, rim_str);
+            }
+            2 => draw_npc(&mut buf, &a.npcs[1], 240.0, 965.0, 0.82, false, t, 2.2, amb, rim_rgb, 1.0, rim_str),
+            6 => draw_npc(&mut buf, &a.npcs[2], 1620.0, 975.0, 0.92, true, t, 1.1, amb, rim_rgb, -1.0, rim_str),
+            3 => draw_npc(&mut buf, &a.npcs[5], 1630.0, 960.0, 0.86, true, t, 0.8, amb, rim_rgb, -1.0, rim_str),
+            7 => {
+                draw_npc(&mut buf, &a.npcs[6], 360.0, 985.0, 1.02, false, t, 0.5, amb, rim_rgb, 1.0, rim_str);
+                draw_npc(&mut buf, &a.npcs[7], 1570.0, 985.0, 0.96, true, t, 2.4, amb, rim_rgb, -1.0, rim_str);
+            }
+            4 => {
+                draw_npc(&mut buf, &a.npcs[4], 255.0, 960.0, 0.84, false, t, 1.3, amb, rim_rgb, 1.0, rim_str);
+                draw_npc(&mut buf, &a.npcs[1], 1665.0, 958.0, 0.82, true, t, 3.6, amb, rim_rgb, -1.0, rim_str);
+            }
+            _ => {}
         }
-        2 => draw_npc(&mut buf, &a.npcs[1], 240.0, 965.0, 0.86, false, t, 2.2, amb, rim_rgb, 1.0, rim_str),
-        6 => draw_npc(&mut buf, &a.npcs[2], 1610.0, 975.0, 0.96, true, t, 1.1, amb, rim_rgb, -1.0, rim_str),
-        3 => draw_npc(&mut buf, &a.npcs[5], 1630.0, 960.0, 0.88, true, t, 0.8, amb, rim_rgb, -1.0, rim_str),
-        7 => {
-            draw_npc(&mut buf, &a.npcs[6], 335.0, 985.0, 1.15, false, t, 0.5, amb, rim_rgb, 1.0, rim_str);
-            draw_npc(&mut buf, &a.npcs[7], 1590.0, 985.0, 1.08, true, t, 2.4, amb, rim_rgb, -1.0, rim_str);
-        }
-        4 => {
-            draw_npc(&mut buf, &a.npcs[4], 255.0, 960.0, 0.88, false, t, 1.3, amb, rim_rgb, 1.0, rim_str);
-            draw_npc(&mut buf, &a.npcs[1], 1665.0, 958.0, 0.85, true, t, 3.6, amb, rim_rgb, -1.0, rim_str);
-        }
-        _ => {}
     }
 
     // Shaolin Master in Courtyard (bg_idx == 3)
@@ -422,18 +423,16 @@ fn render_shot_scene(
     let mut focus_x = W as f32 * 0.5;
     let mut focus_y = H as f32 * 0.48;
 
-    let use_specialty_cutaway = matches!(bg_idx, 5 | 6 | 7 | 8)
+    let use_specialty_cutaway = matches!(bg_idx, 6 | 7)
         || (bg_idx == 3 && st_t >= 5.5 && st_t < 11.5)
         || (bg_idx == 4 && st_t >= 17.5);
 
     if use_specialty_cutaway {
         let (r_img, m_img, rx, ry, mx, my, sc) = match bg_idx {
-            5 => (&a.rick_seated, &a.morty_seated, 1280.0, 995.0, 680.0, 985.0, 1.12),
-            6 => (&a.rick_hotpot, &a.morty_dumpling, 1180.0, 985.0, 520.0, 980.0, 1.06),
+            6 => (&a.rick_hotpot, &a.morty_dumpling, 1200.0, 985.0, 520.0, 980.0, 1.05),
             3 => (&a.rick_kungfu, &a.morty_crane, 1260.0, 975.0, 880.0, 972.0, 1.05),
-            7 => (&a.rick_highfive, &a.morty_panda, 1230.0, 985.0, 770.0, 980.0, 1.05),
-            8 => (&a.rick_seated, &a.morty_seated, 1360.0, 1020.0, 560.0, 1015.0, 1.15),
-            _ => (&a.rick_highfive, &a.morty_highfive, 1180.0, 980.0, 760.0, 975.0, 1.06),
+            7 => (&a.rick_seated, &a.morty_panda, 1240.0, 985.0, 790.0, 980.0, 1.04),
+            _ => (&a.rick_highfive, &a.morty_highfive, 1180.0, 980.0, 760.0, 975.0, 1.05),
         };
         let r_talk = if active_spk == "rick" { talk_energy } else { 0.0 };
         let m_talk = if active_spk == "morty" { talk_energy } else { 0.0 };
@@ -463,13 +462,20 @@ fn render_shot_scene(
         // TRUE LIVING TOON BOOM MODULAR CUTOUT RIGS!!
         let walk_in = (st_t / 3.2).clamp(0.0, 1.0);
         let wb = if st_t < 3.2 && shot_id <= 5 { 1.0 } else { 0.0 };
-        let (rx, mx) = match shot_id {
-            1 => (620.0 + walk_in * 440.0, 320.0 + walk_in * 300.0),
-            2 => (480.0 + walk_in * 580.0, 320.0 + walk_in * 360.0),
-            3 => (820.0 + walk_in * 360.0, 420.0 + walk_in * 240.0),
-            4 => (1080.0 + walk_in * 200.0, 740.0 + walk_in * 140.0),
-            5 => (980.0 + ((st_t - 10.5).max(0.0) / 3.5).clamp(0.0, 1.0) * 260.0, 620.0 + ((st_t - 10.5).max(0.0) / 3.5).clamp(0.0, 1.0) * 200.0),
-            _ => (1240.0, 700.0),
+        let (rx, mx, foot_y_base, rig_sc_mul) = if bg_idx == 5 {
+            (1180.0, 690.0, 1060.0, 1.05) // Standing naturally in 350 km/h HSR cabin aisle!
+        } else if bg_idx == 8 {
+            (1390.0, 530.0, 1340.0, 1.25) // Upper-body seated in Robotaxi back-seat foreground (ZERO double chairs!)
+        } else {
+            let (rx0, mx0) = match shot_id {
+                1 => (620.0 + walk_in * 440.0, 320.0 + walk_in * 300.0),
+                2 => (480.0 + walk_in * 580.0, 320.0 + walk_in * 360.0),
+                3 => (820.0 + walk_in * 360.0, 420.0 + walk_in * 240.0),
+                4 => (1080.0 + walk_in * 200.0, 740.0 + walk_in * 140.0),
+                5 => (980.0 + ((st_t - 10.5).max(0.0) / 3.5).clamp(0.0, 1.0) * 260.0, 620.0 + ((st_t - 10.5).max(0.0) / 3.5).clamp(0.0, 1.0) * 200.0),
+                _ => (1240.0, 700.0),
+            };
+            (rx0, mx0, 976.0, 1.0)
         };
         let r_talk = if active_spk == "rick" { talk_energy } else { 0.0 };
         let m_talk = if active_spk == "morty" { talk_energy } else { 0.0 };
@@ -495,8 +501,8 @@ fn render_shot_scene(
 
         let m_state = ModularRigState {
             foot_x: mx,
-            foot_y: 975.0,
-            scale: 0.92,
+            foot_y: foot_y_base,
+            scale: 0.92 * rig_sc_mul,
             facing: 1.0,
             time_sec: t,
             walk_phase: t * 8.2,
@@ -515,8 +521,8 @@ fn render_shot_scene(
         };
         let r_state = ModularRigState {
             foot_x: rx,
-            foot_y: 978.0,
-            scale: 0.94,
+            foot_y: foot_y_base + 3.0,
+            scale: 0.94 * rig_sc_mul,
             facing: if shot_id == 1 && st_t > 6.0 { 1.0 } else { -1.0 },
             time_sec: t,
             walk_phase: t * 7.6 + 0.9,
@@ -710,14 +716,13 @@ fn main() {
         ambients,
         rick_rig: load_rig("rick_rig", true),
         morty_rig: load_rig("morty_rig", false),
-        rick_hotpot: load_img("rick_b_4.png"),
+        rick_hotpot: load_img("rick_a_4.png"),
         rick_kungfu: load_img("rick_a_6.png"),
-        rick_seated: load_img("rick_b_0.png"),
+        rick_seated: load_img("rick_b_7.png"),
         rick_highfive: load_img("rick_b_1.png"),
-        morty_dumpling: load_img("morty_b_3.png"),
+        morty_dumpling: load_img("morty_a_4.png"),
         morty_crane: load_img("morty_a_5.png"),
         morty_panda: load_img("morty_a_6.png"),
-        morty_seated: load_img("morty_b_0.png"),
         morty_highfive: load_img("morty_b_1.png"),
         master_acts: (0..6).map(|k| load_img(&format!("master_a_{k}.png"))).collect(),
         npcs: (0..8).map(|k| load_img(&format!("npc_{k}.png"))).collect(),
