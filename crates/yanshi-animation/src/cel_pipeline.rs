@@ -113,6 +113,9 @@ pub struct CelCompositeOptions {
     /// 静止锁脚拍微呼吸幅（0.0..0.025，默认 0.0，推荐 0.008 让静止表演自然呼吸不僵硬）。
     #[serde(default)]
     pub living_hold_breathe: f32,
+    /// 透明赛璐珞双向光流中割插帧数（0=纯原画，1=将1拍2奔跑升级为真24fps 1拍1，2..3=表演转场自动生成平滑中割，绝不污染背景）。
+    #[serde(default)]
+    pub inbetween_frames: u32,
 }
 
 fn default_max_glide_hold() -> u32 {
@@ -156,6 +159,7 @@ impl Default for CelCompositeOptions {
             film_grain_strength: 0.0,
             halation_strength: 0.0,
             living_hold_breathe: 0.0,
+            inbetween_frames: 0,
         }
     }
 }
@@ -1662,6 +1666,279 @@ fn apply_cel_film_photography(
     }
 }
 
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 透明赛璐珞双向金字塔光流中割引擎（纯 Rust，仅在透明角色层运行，绝不污染背景！）
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn downsample_rgba_2x(src: &[u8], w: usize, h: usize) -> (usize, usize, Vec<u8>) {
+    let nw = (w / 2).max(1);
+    let nh = (h / 2).max(1);
+    let mut out = vec![0u8; nw * nh * 4];
+    for y in 0..nh {
+        let sy0 = (y * 2).min(h - 1);
+        let sy1 = (y * 2 + 1).min(h - 1);
+        for x in 0..nw {
+            let sx0 = (x * 2).min(w - 1);
+            let sx1 = (x * 2 + 1).min(w - 1);
+            let i00 = (sy0 * w + sx0) * 4;
+            let i10 = (sy0 * w + sx1) * 4;
+            let i01 = (sy1 * w + sx0) * 4;
+            let i11 = (sy1 * w + sx1) * 4;
+            let di = (y * nw + x) * 4;
+            for c in 0..4 {
+                out[di + c] = ((src[i00 + c] as u32 + src[i10 + c] as u32 + src[i01 + c] as u32 + src[i11 + c] as u32 + 2) >> 2) as u8;
+            }
+        }
+    }
+    (nw, nh, out)
+}
+
+fn box_blur_flow(flow: &mut [(f32, f32)], w: usize, h: usize, radius: usize) {
+    if radius == 0 || w < 2 || h < 2 {
+        return;
+    }
+    let mut tmp = vec![(0.0f32, 0.0f32); w * h];
+    let r = radius as isize;
+    // Horizontal pass
+    for y in 0..h {
+        let row = y * w;
+        let mut sx = 0.0f32;
+        let mut sy = 0.0f32;
+        let mut cnt = 0.0f32;
+        for dx in 0..=radius.min(w - 1) {
+            sx += flow[row + dx].0;
+            sy += flow[row + dx].1;
+            cnt += 1.0;
+        }
+        for x in 0..w {
+            tmp[row + x] = (sx / cnt, sy / cnt);
+            let add_x = x as isize + r + 1;
+            if add_x < w as isize {
+                sx += flow[row + add_x as usize].0;
+                sy += flow[row + add_x as usize].1;
+                cnt += 1.0;
+            }
+            let rem_x = x as isize - r;
+            if rem_x >= 0 {
+                sx -= flow[row + rem_x as usize].0;
+                sy -= flow[row + rem_x as usize].1;
+                cnt -= 1.0;
+            }
+        }
+    }
+    // Vertical pass
+    for x in 0..w {
+        let mut sx = 0.0f32;
+        let mut sy = 0.0f32;
+        let mut cnt = 0.0f32;
+        for dy in 0..=radius.min(h - 1) {
+            sx += tmp[dy * w + x].0;
+            sy += tmp[dy * w + x].1;
+            cnt += 1.0;
+        }
+        for y in 0..h {
+            flow[y * w + x] = (sx / cnt, sy / cnt);
+            let add_y = y as isize + r + 1;
+            if add_y < h as isize {
+                sx += tmp[add_y as usize * w + x].0;
+                sy += tmp[add_y as usize * w + x].1;
+                cnt += 1.0;
+            }
+            let rem_y = y as isize - r;
+            if rem_y >= 0 {
+                sx -= tmp[rem_y as usize * w + x].0;
+                sy -= tmp[rem_y as usize * w + x].1;
+                cnt -= 1.0;
+            }
+        }
+    }
+}
+
+fn estimate_flow_level(
+    a: &[u8],
+    b: &[u8],
+    w: usize,
+    h: usize,
+    init_flow: Option<(&[(f32, f32)], usize, usize)>,
+    search_r: isize,
+    patch_r: isize,
+) -> Vec<(f32, f32)> {
+    let mut flow = vec![(0.0f32, 0.0f32); w * h];
+    let step = if w > 120 { 2usize } else { 1usize };
+    let wi = w as isize;
+    let hi = h as isize;
+
+    for y in (0..h).step_by(step) {
+        for x in (0..w).step_by(step) {
+            let idx = y * w + x;
+            let (bx0, by0) = if let Some((pf, pw, ph)) = init_flow {
+                let px = ((x / 2).min(pw - 1)) as usize;
+                let py = ((y / 2).min(ph - 1)) as usize;
+                let (vx, vy) = pf[py * pw + px];
+                (vx * 2.0, vy * 2.0)
+            } else {
+                (0.0, 0.0)
+            };
+            // 纯透明空白区域直接沿用粗层平滑流场，省 60%+ 计算量
+            if a[idx * 4 + 3] < 8 && b[idx * 4 + 3] < 8 {
+                flow[idx] = (bx0, by0);
+                continue;
+            }
+            let cx = bx0.round() as isize;
+            let cy = by0.round() as isize;
+            let mut best_cost = u32::MAX;
+            let mut best_dx = cx;
+            let mut best_dy = cy;
+
+            for dy in (cy - search_r)..=(cy + search_r) {
+                for dx in (cx - search_r)..=(cx + search_r) {
+                    // 微小正则惩罚偏好短位移，避免平坦色块误匹配
+                    let mut cost = ((dx - cx).abs() + (dy - cy).abs()) as u32 * 6;
+                    for py in -patch_r..=patch_r {
+                        let ay = (y as isize + py).clamp(0, hi - 1) as usize;
+                        let by = (y as isize + py + dy).clamp(0, hi - 1) as usize;
+                        for px in -patch_r..=patch_r {
+                            let ax = (x as isize + px).clamp(0, wi - 1) as usize;
+                            let bx = (x as isize + px + dx).clamp(0, wi - 1) as usize;
+                            let ai = (ay * w + ax) * 4;
+                            let bi = (by * w + bx) * 4;
+                            let dr = (a[ai] as i32 - b[bi] as i32).unsigned_abs();
+                            let dg = (a[ai + 1] as i32 - b[bi + 1] as i32).unsigned_abs();
+                            let db = (a[ai + 2] as i32 - b[bi + 2] as i32).unsigned_abs();
+                            let da = (a[ai + 3] as i32 - b[bi + 3] as i32).unsigned_abs();
+                            cost += (dr + dg + db) / 3 + da * 2;
+                        }
+                    }
+                    if cost < best_cost {
+                        best_cost = cost;
+                        best_dx = dx;
+                        best_dy = dy;
+                    }
+                }
+            }
+            let v = (best_dx as f32, best_dy as f32);
+            for oy in 0..step {
+                let fy = (y + oy).min(h - 1);
+                for ox in 0..step {
+                    let fx = (x + ox).min(w - 1);
+                    flow[fy * w + fx] = v;
+                }
+            }
+        }
+    }
+    box_blur_flow(&mut flow, w, h, 3);
+    box_blur_flow(&mut flow, w, h, 2);
+    flow
+}
+
+fn estimate_pyramidal_flow(a: &[u8], b: &[u8], w: usize, h: usize) -> Vec<(f32, f32)> {
+    let (w2, h2, a2) = downsample_rgba_2x(a, w, h);
+    let (_, _, b2) = downsample_rgba_2x(b, w, h);
+    let (w4, h4, a4) = downsample_rgba_2x(&a2, w2, h2);
+    let (_, _, b4) = downsample_rgba_2x(&b2, w2, h2);
+    // 3 层金字塔：1/4 尺度覆盖 ±28px 大肢体摆动 -> 1/2 细化 -> 全尺度精修
+    let f4 = estimate_flow_level(&a4, &b4, w4, h4, None, 7, 2);
+    let f2 = estimate_flow_level(&a2, &b2, w2, h2, Some((&f4, w4, h4)), 3, 2);
+    let mut f1 = estimate_flow_level(a, b, w, h, Some((&f2, w2, h2)), 2, 1);
+    box_blur_flow(&mut f1, w, h, 3);
+    f1
+}
+
+/// 将两张按定位销对齐的透明赛璐珞原画通过双向金字塔光流合成自然中间张（中割），
+/// 仅作用于角色透明层，绝不扭曲或污染背景画面。
+pub fn synthesize_cel_inbetween(a: &AlignedCel, b: &AlignedCel, t: f32) -> AlignedCel {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.01 {
+        return a.clone();
+    }
+    if t >= 0.99 {
+        return b.clone();
+    }
+    // 1. 以定位销 (pivot_x, pivot_y) 对齐到公共并集画布
+    let left = a.pivot_x.max(b.pivot_x).ceil() as i32;
+    let right = ((a.width as f32 - a.pivot_x).max(b.width as f32 - b.pivot_x)).ceil() as i32;
+    let top = a.pivot_y.max(b.pivot_y).ceil() as i32;
+    let bot = ((a.height as f32 - a.pivot_y).max(b.height as f32 - b.pivot_y)).ceil() as i32;
+    let uw = (left + right + 4).max(4) as usize;
+    let uh = (top + bot + 4).max(4) as usize;
+    let upx = (left + 2) as f32;
+    let upy = (top + 2) as f32;
+
+    let blit_into = |cel: &AlignedCel| -> Vec<u8> {
+        let mut buf = vec![0u8; uw * uh * 4];
+        let ox = (upx - cel.pivot_x).round() as i32;
+        let oy = (upy - cel.pivot_y).round() as i32;
+        for y in 0..cel.height as i32 {
+            let dy = y + oy;
+            if dy < 0 || dy >= uh as i32 {
+                continue;
+            }
+            for x in 0..cel.width as i32 {
+                let dx = x + ox;
+                if dx < 0 || dx >= uw as i32 {
+                    continue;
+                }
+                let si = (y as usize * cel.width as usize + x as usize) * 4;
+                let di = (dy as usize * uw + dx as usize) * 4;
+                buf[di..di + 4].copy_from_slice(&cel.rgba[si..si + 4]);
+            }
+        }
+        buf
+    };
+    let ua = blit_into(a);
+    let ub = blit_into(b);
+
+    // 2. 双向金字塔光流估计（A->B 与 B->A）
+    let flow_ab = estimate_pyramidal_flow(&ua, &ub, uw, uh);
+    let flow_ba = estimate_pyramidal_flow(&ub, &ua, uw, uh);
+
+    // 3. 双向光流扭曲 + 预乘 Alpha 融合 + 赛璐珞线条清晰度保持
+    let mut out = vec![0u8; uw * uh * 4];
+    let wi = uw as i32;
+    let hi = uh as i32;
+    let omt = 1.0 - t;
+    for y in 0..uh {
+        for x in 0..uw {
+            let idx = y * uw + x;
+            // 结合正向与反向流场的对称中点速度，大幅降低遮挡重影
+            let (fab_x, fab_y) = flow_ab[idx];
+            let (fba_x, fba_y) = flow_ba[idx];
+            let vx = (fab_x - fba_x) * 0.5;
+            let vy = (fab_y - fba_y) * 0.5;
+
+            let pa = sample_rgba_bilinear(&ua, wi, hi, x as f32 - t * vx, y as f32 - t * vy, false);
+            let pb = sample_rgba_bilinear(&ub, wi, hi, x as f32 + omt * vx, y as f32 + omt * vy, false);
+
+            let aa = pa[3] * (1.0 / 255.0);
+            let ab = pb[3] * (1.0 / 255.0);
+            let w_a = aa * omt;
+            let w_b = ab * t;
+            let w_sum = w_a + w_b;
+            let di = idx * 4;
+            if w_sum <= 0.015 {
+                out[di + 3] = 0;
+                continue;
+            }
+            let inv_w = 1.0 / w_sum;
+            out[di] = ((pa[0] * w_a + pb[0] * w_b) * inv_w).round().clamp(0.0, 255.0) as u8;
+            out[di + 1] = ((pa[1] * w_a + pb[1] * w_b) * inv_w).round().clamp(0.0, 255.0) as u8;
+            out[di + 2] = ((pa[2] * w_a + pb[2] * w_b) * inv_w).round().clamp(0.0, 255.0) as u8;
+            // 轻度 Alpha 清晰度收敛，保持传统手绘赛璐珞锐利轮廓
+            let a_sharp = ((w_sum - 0.08) / 0.84).clamp(0.0, 1.0);
+            out[di + 3] = (a_sharp * 255.0).round() as u8;
+        }
+    }
+
+    AlignedCel {
+        rgba: out,
+        width: uw as u32,
+        height: uh as u32,
+        pivot_x: upx,
+        pivot_y: upy,
+    }
+}
+
 /// 完整多平面赛璐珞摄影台并行渲染器（支持 BG 摇镜推拉 + A-Cel 角色防打滑/腾空影/缘光 + B-Cel 独立物理道具 + BOOK 风吹草丛/建筑遮挡 + 35mm 胶片实拍质感）。
 #[allow(clippy::too_many_arguments)]
 pub fn render_multiplane_scene(
@@ -1686,6 +1963,7 @@ pub fn render_multiplane_scene(
     if camera.is_static()
         && fg_book.is_none()
         && prop_tracks.is_empty()
+        && opts.inbetween_frames == 0
         && bg_w == out_w
         && bg_h == out_h
         && opts.film_grain_strength <= 0.0005
@@ -1696,9 +1974,58 @@ pub fn render_multiplane_scene(
 
     let ambient = sample_bg_ambient_rgb(bg_rgba, bg_w, bg_h);
 
+    // 预合成所有需要的透明赛璐珞中割张（按唯一 (cel_a, cel_b, num, den) 去重并行合成，极速！）
+    let mut inb_specs: Vec<(usize, usize, u32, u32)> = Vec::new();
+    let mut inb_map: std::collections::HashMap<(usize, usize, u32, u32), usize> = std::collections::HashMap::new();
+    let max_inb = opts.inbetween_frames.min(4);
+    if max_inb > 0 {
+        for (i, e) in entries.iter().enumerate() {
+            let hold = e.hold_frames.max(1);
+            if hold < 2 {
+                continue;
+            }
+            if let Some(n) = entries.get(i + 1) {
+                if n.cel_index != e.cel_index
+                    && cels.get(e.cel_index).is_some()
+                    && cels.get(n.cel_index).is_some()
+                    && e.flip_x == n.flip_x
+                {
+                    let k = max_inb.min(hold - 1);
+                    for s_idx in 1..=k {
+                        let key = (e.cel_index, n.cel_index, s_idx, k + 1);
+                        if !inb_map.contains_key(&key) {
+                            let id = inb_specs.len();
+                            inb_map.insert(key, id);
+                            inb_specs.push(key);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut synth_cels: Vec<Option<AlignedCel>> = vec![None; inb_specs.len()];
+    if !inb_specs.is_empty() {
+        let nth = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(inb_specs.len()).max(1);
+        let ch = (inb_specs.len() + nth - 1) / nth;
+        std::thread::scope(|s| {
+            for (ci, slice) in synth_cels.chunks_mut(ch).enumerate() {
+                let start = ci * ch;
+                let specs_ref = &inb_specs;
+                s.spawn(move || {
+                    for (off, slot) in slice.iter_mut().enumerate() {
+                        let (ca, cb, num, den) = specs_ref[start + off];
+                        *slot = Some(synthesize_cel_inbetween(&cels[ca], &cels[cb], num as f32 / den as f32));
+                    }
+                });
+            }
+        });
+    }
+    let synth_cels: Vec<AlignedCel> = synth_cels.into_iter().map(Option::unwrap).collect();
+
     struct FrameJob {
         frame_idx: u32,
         cel_index: usize,
+        synth_index: Option<usize>,
         foot_x: f32,
         foot_y: f32,
         scale: f32,
@@ -1735,9 +2062,35 @@ pub fn render_multiplane_scene(
             && next_opt
                 .map(|n| !n.locked && (n.foot_x - e.foot_x).hypot(n.foot_y - e.foot_y) > 4.0)
                 .unwrap_or(false);
+        let k_inb = if max_inb > 0 && hold >= 2 {
+            next_opt
+                .filter(|n| n.cel_index != e.cel_index && cels.get(n.cel_index).is_some() && e.flip_x == n.flip_x)
+                .map(|_| max_inb.min(hold - 1))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let inb_start_sub = hold - k_inb;
         for sub in 0..hold {
-            let frac = if do_glide { sub as f32 / hold as f32 } else { 0.0 };
-            let (fx, fy, sc) = if let Some(n) = next_opt.filter(|_| do_glide) {
+            let synth_index = if k_inb > 0 && sub >= inb_start_sub {
+                let s_idx = sub - inb_start_sub + 1;
+                let n = next_opt.unwrap();
+                inb_map.get(&(e.cel_index, n.cel_index, s_idx, k_inb + 1)).copied()
+            } else {
+                None
+            };
+            // 若在静止表演末段触发中割过渡，同时轻微过渡位置到下一拍，消除位置突跳！
+            let (fx, fy, sc) = if do_glide {
+                let n = next_opt.unwrap();
+                let frac = sub as f32 / hold as f32;
+                (
+                    e.foot_x + (n.foot_x - e.foot_x) * frac,
+                    e.foot_y + (n.foot_y - e.foot_y) * frac,
+                    e.scale + (n.scale - e.scale) * frac,
+                )
+            } else if synth_index.is_some() {
+                let n = next_opt.unwrap();
+                let frac = (sub - inb_start_sub + 1) as f32 / (k_inb + 1) as f32;
                 (
                     e.foot_x + (n.foot_x - e.foot_x) * frac,
                     e.foot_y + (n.foot_y - e.foot_y) * frac,
@@ -1749,12 +2102,13 @@ pub fn render_multiplane_scene(
             jobs.push(FrameJob {
                 frame_idx: f_cursor,
                 cel_index: e.cel_index,
+                synth_index,
                 foot_x: fx,
                 foot_y: fy,
                 scale: sc,
                 flip_x: e.flip_x,
                 airborne: e.airborne,
-                locked: e.locked,
+                locked: e.locked && synth_index.is_none(),
                 t: f_cursor as f32 / denom,
             });
             f_cursor += 1;
@@ -1773,6 +2127,7 @@ pub fn render_multiplane_scene(
         for (ci, slot_slice) in rendered.chunks_mut(chunk).enumerate() {
             let start = ci * chunk;
             let jobs_ref = &jobs;
+            let synth_ref = &synth_cels;
             s.spawn(move || {
                 for (off, slot) in slot_slice.iter_mut().enumerate() {
                     let j = &jobs_ref[start + off];
@@ -1817,11 +2172,15 @@ pub fn render_multiplane_scene(
                     } else {
                         csc
                     };
+                    let active_cel = match j.synth_index {
+                        Some(si) => &synth_ref[si],
+                        None => &cels[j.cel_index],
+                    };
                     let mut frame = composite_cel_with_shadow_ex(
                         &bg_frame,
                         out_w,
                         out_h,
-                        &cels[j.cel_index],
+                        active_cel,
                         cfx,
                         cfy,
                         final_sc,
@@ -2199,5 +2558,40 @@ mod tests {
         // Frame 3 should have golden hat pixels around (60, 30)
         let p = ((30 * w + 60) * 4) as usize;
         assert!(out.unique_frames[3][p] > 180 && out.unique_frames[3][p + 2] < 130);
+    }
+
+    #[test]
+    fn transparent_cel_inbetween_warps_cleanly_at_midpoint() {
+        let mut a_rgba = vec![0u8; 32 * 32 * 4];
+        let mut b_rgba = vec![0u8; 32 * 32 * 4];
+        // A has a blue block at x=6..14, B shifts it to x=14..22
+        for y in 10..22 {
+            for x in 6..14 {
+                let i = (y * 32 + x) * 4;
+                a_rgba[i] = 40; a_rgba[i + 1] = 120; a_rgba[i + 2] = 220; a_rgba[i + 3] = 255;
+            }
+            for x in 14..22 {
+                let i = (y * 32 + x) * 4;
+                b_rgba[i] = 40; b_rgba[i + 1] = 120; b_rgba[i + 2] = 220; b_rgba[i + 3] = 255;
+            }
+        }
+        let ca = AlignedCel { rgba: a_rgba, width: 32, height: 32, pivot_x: 16.0, pivot_y: 32.0 };
+        let cb = AlignedCel { rgba: b_rgba, width: 32, height: 32, pivot_x: 16.0, pivot_y: 32.0 };
+        let mid = synthesize_cel_inbetween(&ca, &cb, 0.5);
+        // At t=0.5, the block should sit cleanly near x=10..18 (center ~14 + 2 padding = 16)
+        let mut sum_x = 0.0f64;
+        let mut cnt = 0.0f64;
+        for y in 0..mid.height as usize {
+            for x in 0..mid.width as usize {
+                let a = mid.rgba[(y * mid.width as usize + x) * 4 + 3] as f64;
+                if a > 128.0 {
+                    sum_x += x as f64;
+                    cnt += 1.0;
+                }
+            }
+        }
+        assert!(cnt > 60.0, "midpoint cel should preserve solid area");
+        let cx = sum_x / cnt;
+        assert!((cx - 15.5).abs() < 2.5, "midpoint centroid should be centered near 15.5, got {cx}");
     }
 }

@@ -3086,6 +3086,9 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 if let Some(v) = args.get("living_hold_breathe").and_then(Value::as_f64) {
                     copts.living_hold_breathe = (v as f32).clamp(0.0, 0.025);
                 }
+                if let Some(v) = args.get("inbetween_frames").and_then(Value::as_u64) {
+                    copts.inbetween_frames = (v as u32).min(4);
+                }
 
                 // 解析多平面摄影台与前景 BOOK 遮挡层参数
                 let fg_book_owned: Option<(u32, u32, Vec<u8>)> = if let Some(fp) = args

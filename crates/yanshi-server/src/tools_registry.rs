@@ -1860,6 +1860,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("film_grain_strength", Number, false, "kind=cel_sheet 35mm 胶片统一细颗粒强度（0..0.08，推荐 0.016）"),
             param!("halation_strength", Number, false, "kind=cel_sheet 赛璐珞高光暖晕染强度（0..0.35，推荐 0.08）"),
             param!("living_hold_breathe", Number, false, "kind=cel_sheet 静止锁脚拍微呼吸幅（0..0.025，推荐 0.008）"),
+            param!("inbetween_frames", Integer, false, "kind=cel_sheet 透明赛璐珞双向光流中割插帧数（0=关闭，1=将1拍2奔跑升级为真24fps，2..3=表演平滑中割）"),
             param!("camera_ease", Boolean, false, "kind=cel_sheet 镜头推拉摇镜是否启用 Hermite 缓入缓出（默认 true）"),
             param!("fg_book_wind_sway_amp", Number, false, "kind=cel_sheet 前景草丛 BOOK 根部锁定微风摇曳幅度（像素，默认 0）"),
             param!("fg_book_wind_sway_freq", Number, false, "kind=cel_sheet 前景草丛 BOOK 微风摇曳频率（默认 2.2）"),
