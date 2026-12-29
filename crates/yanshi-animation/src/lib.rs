@@ -12,6 +12,7 @@
 
 pub mod asset_prep;
 pub mod camera;
+pub mod cel_pipeline;
 pub mod compositor;
 pub mod export;
 pub mod foley;
