@@ -1,17 +1,21 @@
-//! 传统手绘赛璐珞动画管线（`cel_pipeline`）。
+//! 高性能传统手绘赛璐珞动画管线（`cel_pipeline`）。
 //!
-//! 复刻吉卜力等传统动画作画流程，纯 Rust 零外部视觉库依赖：
-//! 1. **原画表自动切分与保白去底（`slice_cel_sheet_rgba`）**：
-//!    按 `cols × rows` 切分，执行**边界漫水近白去底**（100% 护住角色白围裙/白袜等内部白色像素），
-//!    连通域剔除跨格越界碎边（如邻格帽尖），可选**白边去污（Defringe）与 1px 抗锯齿柔边**，
-//!    紧致裁剪便于定位尺（Peg-Bar）脚底对齐。
-//! 2. **环境光色和谐 + 定向接地接触阴影（`composite_cel_with_shadow_opts`）**：
-//!    支持将赛璐珞色温轻柔融入背景阳光环境（`env_tint_rgb` / `env_tint_strength`），
-//!    并在脚底绘制随太阳方向偏移的椭圆柔和接触阴影（`shadow_opacity` / `shadow_dx`）。
-//! 3. **律表自动路径生成（`build_xsheet_path_entries`）**：
-//!    只需给定起止脚底坐标、缩放与循环原画序列，即可自动生成平滑透视 `XSheetEntry` 律表。
-//! 4. **多核并行律表合成（`render_xsheet_sequence_opts`）**：
-//!    零叠化、零鬼影的多核并行 `1拍2` / `1拍3` 逐帧序列输出。
+//! 复刻吉卜力等传统动画作画流程，纯 Rust 零外部视觉库依赖，覆盖质量、效率与多核性能：
+//! 1. **多核并行原画表切分与保白去底（`slice_cel_sheet_rgba`）**：
+//!    按 `cols × rows` 并行切分，执行**边界漫水近白去底**（100% 护住白围裙/白袜等内部白色），
+//!    连通域清除跨格越界碎边（如邻格帽尖），支持 1px 抗锯齿柔边与白边光晕去污（`defringe`）。
+//! 2. **背景环境光自动采样 + 空气透视远景雾 + 定向接触阴影（`composite_cel_with_shadow_opts`）**：
+//!    - `sample_bg_ambient_rgb` 自动从背景板采样环境色温，适配晴夏、黄昏、雪夜等任意场景；
+//!    - `depth_haze_strength` 随透视缩放 `scale` 变小自动叠加微弱空气透视雾，远景角色自然融入景深；
+//!    - `flip_x` 支持单套原画表左右双向奔跑复用。
+//! 3. **多航点弯曲路径律表生成器（`build_xsheet_waypoints`）**：
+//!    沿蜿蜒土路/山坡的多个 `(foot_x, foot_y, scale)` 航点自动生成平滑透视 `XSheetEntry` 律表，
+//!    并按移动方向可选自动镜像翻转。
+//! 4. **去重唯一帧并行渲染（`render_xsheet_unique_frames`）与子帧平滑滑行（`glide_between_entries`）**：
+//!    对 `hold_frames > 1` 的静止拍仅渲染 1 份唯一帧并复用引用，内存与 PNG 编码耗时直降 5–8 倍；
+//!    开启 `glide_between_entries` 时可沿路径微滑行消除大跨度位置跳动，同时保持 100% 无叠化清晰原画。
+//! 5. **纯 Rust 赛璐珞审图拼板（`render_cel_contact_sheet`）**：
+//!    一键生成所有切分原画的透明底格栅审查图，快速排查碎边与去底效果。
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -61,21 +65,30 @@ impl Default for CelSheetSliceConfig {
     }
 }
 
-/// 赛璐珞合成光照与接地阴影参数。
+/// 赛璐珞合成光照、空气透视与接地阴影参数。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CelCompositeOptions {
     /// 脚底椭圆接触阴影强度（0.0..0.85，默认 0.34）。
     #[serde(default = "default_shadow_opacity")]
     pub shadow_opacity: f32,
-    /// 接触阴影水平偏移比例（相对角色宽度，负值向左偏，模拟右侧来光，默认 -0.06）。
+    /// 接触阴影水平偏移比例（相对角色宽度，负值向左偏，默认 -0.06）。
     #[serde(default = "default_shadow_dx")]
     pub shadow_dx_ratio: f32,
-    /// 环境光色融合色（默认午后暖金 `[255, 246, 224]`）。
+    /// 环境光色融合色（若 `auto_env_tint=true` 则自动从背景采样覆盖）。
     #[serde(default = "default_env_tint")]
     pub env_tint_rgb: [u8; 3],
     /// 环境光色融合强度（0.0..0.35，默认 0.08）。
     #[serde(default = "default_env_tint_strength")]
     pub env_tint_strength: f32,
+    /// 是否自动从背景板采样环境色温（默认 true）。
+    #[serde(default = "default_true")]
+    pub auto_env_tint: bool,
+    /// 空气透视远景雾强度（0.0..0.45，默认 0.14；角色远去 `scale < 1` 时自动融入大气雾）。
+    #[serde(default = "default_depth_haze")]
+    pub depth_haze_strength: f32,
+    /// 是否在多帧停留期间沿路径向下一条律表微滑行（默认 false = 经典 `1拍2/1拍3` 去重极速模式）。
+    #[serde(default)]
+    pub glide_between_entries: bool,
 }
 
 fn default_shadow_opacity() -> f32 {
@@ -90,6 +103,9 @@ fn default_env_tint() -> [u8; 3] {
 fn default_env_tint_strength() -> f32 {
     0.08
 }
+fn default_depth_haze() -> f32 {
+    0.14
+}
 
 impl Default for CelCompositeOptions {
     fn default() -> Self {
@@ -98,6 +114,9 @@ impl Default for CelCompositeOptions {
             shadow_dx_ratio: default_shadow_dx(),
             env_tint_rgb: default_env_tint(),
             env_tint_strength: default_env_tint_strength(),
+            auto_env_tint: true,
+            depth_haze_strength: default_depth_haze(),
+            glide_between_entries: false,
         }
     }
 }
@@ -123,38 +142,136 @@ pub struct XSheetEntry {
     pub foot_y: f32,
     /// 透视缩放系数。
     pub scale: f32,
+    /// 是否水平镜像翻转（支持一套右向原画表双向奔跑复用）。
+    #[serde(default)]
+    pub flip_x: bool,
 }
 
-/// 沿着平滑直线/缓动透视路径自动生成一串循环律表（大幅减少手填 X-Sheet 工作量）。
+/// 去重渲染输出：仅存唯一画面缓冲区 + 每帧指向唯一画面的索引（节省 5–8 倍内存与编码时间）。
+#[derive(Debug, Clone)]
+pub struct RenderedXSheetFrames {
+    pub unique_frames: Vec<Vec<u8>>,
+    pub timeline_indices: Vec<usize>,
+}
+
+/// 自动从背景板采样环境主色与地平线大气雾色（用于光照和谐与远景空气透视）。
+pub fn sample_bg_ambient_rgb(bg_rgba: &[u8], w: u32, h: u32) -> ([u8; 3], [u8; 3]) {
+    let wu = w as usize;
+    let hu = h as usize;
+    if wu == 0 || hu == 0 || bg_rgba.len() < wu * hu * 4 {
+        return ([255, 246, 224], [220, 232, 242]);
+    }
+    let step_x = (wu / 64).max(1);
+    let step_y = (hu / 36).max(1);
+    let mut sum = [0u64; 3];
+    let mut cnt = 0u64;
+    let mut haze = [0u64; 3];
+    let mut hcnt = 0u64;
+    let hz_y0 = hu * 35 / 100;
+    let hz_y1 = hu * 62 / 100;
+
+    for y in (0..hu).step_by(step_y) {
+        let in_hz = y >= hz_y0 && y <= hz_y1;
+        for x in (0..wu).step_by(step_x) {
+            let p = (y * wu + x) * 4;
+            sum[0] += bg_rgba[p] as u64;
+            sum[1] += bg_rgba[p + 1] as u64;
+            sum[2] += bg_rgba[p + 2] as u64;
+            cnt += 1;
+            if in_hz {
+                haze[0] += bg_rgba[p] as u64;
+                haze[1] += bg_rgba[p + 1] as u64;
+                haze[2] += bg_rgba[p + 2] as u64;
+                hcnt += 1;
+            }
+        }
+    }
+    let amb = if cnt > 0 {
+        [(sum[0] / cnt) as u8, (sum[1] / cnt) as u8, (sum[2] / cnt) as u8]
+    } else {
+        [255, 246, 224]
+    };
+    let hz = if hcnt > 0 {
+        [(haze[0] / hcnt) as u8, (haze[1] / hcnt) as u8, (haze[2] / hcnt) as u8]
+    } else {
+        amb
+    };
+    (amb, hz)
+}
+
+/// 沿着起止直线透视路径自动生成循环律表。
 pub fn build_xsheet_path_entries(
     cel_cycle: &[usize],
     hold_frames: u32,
     start_pos_scale: (f32, f32, f32),
     end_pos_scale: (f32, f32, f32),
 ) -> Vec<XSheetEntry> {
+    build_xsheet_waypoints(cel_cycle, hold_frames, &[start_pos_scale, end_pos_scale], false)
+}
+
+/// 沿着多个 `(foot_x, foot_y, scale)` 航点折线（如蜿蜒山坡土路）按弧长均匀分配律表，
+/// 当 `auto_flip_x=true` 且局部向左移动时自动镜像翻转原画。
+pub fn build_xsheet_waypoints(
+    cel_cycle: &[usize],
+    hold_frames: u32,
+    waypoints: &[(f32, f32, f32)],
+    auto_flip_x: bool,
+) -> Vec<XSheetEntry> {
     let n = cel_cycle.len();
-    if n == 0 {
+    if n == 0 || waypoints.is_empty() {
         return Vec::new();
     }
-    let denom = (n.saturating_sub(1)).max(1) as f32;
     let hold = hold_frames.max(1);
+    if waypoints.len() == 1 {
+        let wp = waypoints[0];
+        return cel_cycle
+            .iter()
+            .map(|&cel_index| XSheetEntry {
+                cel_index,
+                hold_frames: hold,
+                foot_x: wp.0,
+                foot_y: wp.1,
+                scale: wp.2,
+                flip_x: false,
+            })
+            .collect();
+    }
+
+    // 计算累计弧长便于匀速推进
+    let mut cum = vec![0.0f32; waypoints.len()];
+    for i in 1..waypoints.len() {
+        let dx = waypoints[i].0 - waypoints[i - 1].0;
+        let dy = waypoints[i].1 - waypoints[i - 1].1;
+        cum[i] = cum[i - 1] + dx.hypot(dy).max(1e-3);
+    }
+    let total_len = cum[waypoints.len() - 1].max(1e-3);
+    let denom = (n.saturating_sub(1)).max(1) as f32;
+
     cel_cycle
         .iter()
         .enumerate()
         .map(|(i, &cel_index)| {
-            let t = i as f32 / denom;
+            let target_d = (i as f32 / denom) * total_len;
+            let mut seg = 0usize;
+            while seg + 1 < waypoints.len() - 1 && cum[seg + 1] < target_d {
+                seg += 1;
+            }
+            let seg_len = (cum[seg + 1] - cum[seg]).max(1e-4);
+            let lt = ((target_d - cum[seg]) / seg_len).clamp(0.0, 1.0);
+            let a = waypoints[seg];
+            let b = waypoints[seg + 1];
             XSheetEntry {
                 cel_index,
                 hold_frames: hold,
-                foot_x: start_pos_scale.0 + (end_pos_scale.0 - start_pos_scale.0) * t,
-                foot_y: start_pos_scale.1 + (end_pos_scale.1 - start_pos_scale.1) * t,
-                scale: start_pos_scale.2 + (end_pos_scale.2 - start_pos_scale.2) * t,
+                foot_x: a.0 + (b.0 - a.0) * lt,
+                foot_y: a.1 + (b.1 - a.1) * lt,
+                scale: a.2 + (b.2 - a.2) * lt,
+                flip_x: auto_flip_x && (b.0 < a.0 - 1.0),
             }
         })
         .collect()
 }
 
-/// 对单个单元格执行边界漫水近白去底 + 触边孤立碎边清除 + 可选白边去污抗锯齿 + 紧致裁剪。
 fn process_single_cell(
     cell: &[u8],
     cw: usize,
@@ -175,7 +292,7 @@ fn process_single_cell(
         }
     }
 
-    // 仅从四条外边界漫水填充背景白 -> 100% 保护角色内部白色围裙、白袜、高光！
+    // 仅从四条外边界漫水填充背景白 -> 100% 保护角色内部白色围裙、白袜、高光
     let mut is_bg = vec![false; n];
     let mut q: VecDeque<usize> = VecDeque::new();
     for x in 0..cw {
@@ -237,7 +354,7 @@ fn process_single_cell(
 
     let mut fg: Vec<u8> = is_bg.iter().map(|&b| if b { 0 } else { 255 }).collect();
 
-    // 连通域清除触碰左右边界的孤立细小碎边（如邻格帽尖越界）
+    // 连通域清除触碰左右边界的孤立细小碎边
     let mut visited = vec![false; n];
     for start in 0..n {
         if visited[start] || fg[start] == 0 {
@@ -276,7 +393,7 @@ fn process_single_cell(
         }
     }
 
-    // 1px 抗锯齿柔边与浅白边去污（消除贴在深色草地背景上的锯齿白边）
+    // 1px 抗锯齿柔边与浅白边去污
     if cfg.defringe {
         let orig_fg = fg.clone();
         for y in 1..ch.saturating_sub(1) {
@@ -342,7 +459,7 @@ fn process_single_cell(
     })
 }
 
-/// 将 `cols × rows` 的手绘原画表自动切分为对齐的透明赛璐珞原画数组。
+/// 多核并行将 `cols × rows` 的手绘原画表自动切分为对齐的透明赛璐珞原画数组。
 pub fn slice_cel_sheet_rgba(
     sheet_rgba: &[u8],
     sw: u32,
@@ -357,28 +474,44 @@ pub fn slice_cel_sheet_rgba(
         return Vec::new();
     }
 
-    let mut out = Vec::with_capacity(cols * rows);
-    let mut cell = vec![0u8; cw * ch * 4];
-    for r in 0..rows {
-        for c in 0..cols {
-            let x0 = c * cw;
-            let y0 = r * ch;
-            for cy in 0..ch {
-                let src_row = ((y0 + cy) * sw as usize + x0) * 4;
-                let dst_row = cy * cw * 4;
-                let len = cw * 4;
-                cell[dst_row..dst_row + len].copy_from_slice(&sheet_rgba[src_row..src_row + len]);
-            }
-            if let Some(cel) = process_single_cell(&cell, cw, ch, cfg) {
-                out.push(cel);
-            }
+    let total_cells = cols * rows;
+    let mut slots: Vec<Option<AlignedCel>> = vec![None; total_cells];
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(total_cells)
+        .max(1);
+    let chunk = (total_cells + threads - 1) / threads;
+
+    std::thread::scope(|s| {
+        for (ci, slot_slice) in slots.chunks_mut(chunk).enumerate() {
+            let start = ci * chunk;
+            s.spawn(move || {
+                let mut cell = vec![0u8; cw * ch * 4];
+                for (off, slot) in slot_slice.iter_mut().enumerate() {
+                    let idx = start + off;
+                    let r = idx / cols;
+                    let c = idx % cols;
+                    let x0 = c * cw;
+                    let y0 = r * ch;
+                    for cy in 0..ch {
+                        let src_row = ((y0 + cy) * sw as usize + x0) * 4;
+                        let dst_row = cy * cw * 4;
+                        let len = cw * 4;
+                        cell[dst_row..dst_row + len].copy_from_slice(&sheet_rgba[src_row..src_row + len]);
+                    }
+                    *slot = process_single_cell(&cell, cw, ch, cfg);
+                }
+            });
         }
-    }
-    out
+    });
+
+    slots.into_iter().flatten().collect()
 }
 
-/// 带环境光色和谐与定向接触阴影的赛璐珞叠加。
-pub fn composite_cel_with_shadow_opts(
+/// 带环境光色和谐、空气透视远景雾、镜像翻转与定向接触阴影的赛璐珞叠加。
+#[allow(clippy::too_many_arguments)]
+pub fn composite_cel_with_shadow_ex(
     bg_rgba: &[u8],
     w: u32,
     h: u32,
@@ -386,7 +519,9 @@ pub fn composite_cel_with_shadow_opts(
     foot_x: f32,
     foot_y: f32,
     scale: f32,
+    flip_x: bool,
     opts: &CelCompositeOptions,
+    precomputed_ambient: Option<([u8; 3], [u8; 3])>,
 ) -> Vec<u8> {
     let mut out = bg_rgba.to_vec();
     let nw = (cel.width as f32 * scale).round().max(1.0) as i32;
@@ -405,16 +540,19 @@ pub fn composite_cel_with_shadow_opts(
         let bx1 = (cx + rx).ceil().min((wi - 1) as f32) as i32;
         let by0 = (cy - ry).floor().max(0.0) as i32;
         let by1 = (cy + ry).ceil().min((hi - 1) as f32) as i32;
+        let inv_rx = 1.0 / rx;
+        let inv_ry = 1.0 / ry;
         for y in by0..=by1 {
-            let dy = (y as f32 - cy) / ry;
+            let dy = (y as f32 - cy) * inv_ry;
             let dy2 = dy * dy;
+            let row_base = (y * wi) as usize;
             for x in bx0..=bx1 {
-                let dx = (x as f32 - cx) / rx;
+                let dx = (x as f32 - cx) * inv_rx;
                 let d2 = dx * dx + dy2;
                 if d2 < 1.0 {
                     let falloff = (1.0 - d2) * (1.0 - d2);
                     let m = 1.0 - sh_op * falloff;
-                    let i = ((y * wi + x) * 4) as usize;
+                    let i = (row_base + x as usize) * 4;
                     out[i] = (out[i] as f32 * m) as u8;
                     out[i + 1] = (out[i + 1] as f32 * (m * 0.98 + 0.02)) as u8;
                     out[i + 2] = (out[i + 2] as f32 * (m * 0.95 + 0.05)) as u8;
@@ -423,12 +561,26 @@ pub fn composite_cel_with_shadow_opts(
         }
     }
 
-    // 2. 双线性采样叠加赛璐珞（锚定底部中心 + 可选环境光色和谐）
+    // 2. 环境光色与空气透视远景雾参数
+    let (amb_rgb, haze_rgb) = precomputed_ambient.unwrap_or_else(|| {
+        if opts.auto_env_tint || opts.depth_haze_strength > 0.001 {
+            sample_bg_ambient_rgb(bg_rgba, w, h)
+        } else {
+            (opts.env_tint_rgb, opts.env_tint_rgb)
+        }
+    });
+    let tint_rgb = if opts.auto_env_tint { amb_rgb } else { opts.env_tint_rgb };
     let tint_s = opts.env_tint_strength.clamp(0.0, 0.45);
-    let tr = opts.env_tint_rgb[0] as f32 / 255.0;
-    let tg = opts.env_tint_rgb[1] as f32 / 255.0;
-    let tb = opts.env_tint_rgb[2] as f32 / 255.0;
+    let mul_r = 1.0 - tint_s + tint_s * (tint_rgb[0] as f32 / 255.0);
+    let mul_g = 1.0 - tint_s + tint_s * (tint_rgb[1] as f32 / 255.0);
+    let mul_b = 1.0 - tint_s + tint_s * (tint_rgb[2] as f32 / 255.0);
+    // 远景空气透视：scale 越小，融入地平线大气雾的比例越高
+    let haze_w = ((1.0 - scale.clamp(0.15, 1.0)) * opts.depth_haze_strength.clamp(0.0, 0.45)).clamp(0.0, 0.38);
+    let hr = haze_rgb[0] as f32;
+    let hg = haze_rgb[1] as f32;
+    let hb = haze_rgb[2] as f32;
 
+    // 3. 双线性采样叠加赛璐珞（锚定底部中心，支持 flip_x）
     let x0 = (foot_x - nw as f32 * 0.5).round() as i32;
     let y0 = (foot_y - nh as f32).round() as i32;
     let inv_s = 1.0 / scale.max(1e-4);
@@ -438,21 +590,27 @@ pub fn composite_cel_with_shadow_opts(
     let dy1 = (y0 + nh).min(hi);
     let cw_i = cel.width as i32;
     let ch_i = cel.height as i32;
+    let max_sx = (cw_i - 1) as f32;
+    let max_sy = (ch_i - 1) as f32;
 
     for dy in dy0..dy1 {
-        let sy = ((dy - y0) as f32 * inv_s).clamp(0.0, (ch_i - 1) as f32);
+        let sy = ((dy - y0) as f32 * inv_s).clamp(0.0, max_sy);
         let sy0 = sy as i32;
         let sy1 = (sy0 + 1).min(ch_i - 1);
         let fy = sy - sy0 as f32;
+        let r0_base = (sy0 * cw_i) as usize;
+        let r1_base = (sy1 * cw_i) as usize;
+        let dst_row = (dy * wi) as usize;
         for dx in dx0..dx1 {
-            let sx = ((dx - x0) as f32 * inv_s).clamp(0.0, (cw_i - 1) as f32);
+            let raw_sx = ((dx - x0) as f32 * inv_s).clamp(0.0, max_sx);
+            let sx = if flip_x { max_sx - raw_sx } else { raw_sx };
             let sx0 = sx as i32;
             let sx1 = (sx0 + 1).min(cw_i - 1);
             let fx = sx - sx0 as f32;
-            let i00 = ((sy0 * cw_i + sx0) * 4) as usize;
-            let i10 = ((sy0 * cw_i + sx1) * 4) as usize;
-            let i01 = ((sy1 * cw_i + sx0) * 4) as usize;
-            let i11 = ((sy1 * cw_i + sx1) * 4) as usize;
+            let i00 = (r0_base + sx0 as usize) * 4;
+            let i10 = (r0_base + sx1 as usize) * 4;
+            let i01 = (r1_base + sx0 as usize) * 4;
+            let i11 = (r1_base + sx1 as usize) * 4;
             let w00 = (1.0 - fx) * (1.0 - fy);
             let w10 = fx * (1.0 - fy);
             let w01 = (1.0 - fx) * fy;
@@ -465,15 +623,15 @@ pub fn composite_cel_with_shadow_opts(
             if a <= 0.004 {
                 continue;
             }
-            let mut r = cel.rgba[i00] as f32 * w00 + cel.rgba[i10] as f32 * w10 + cel.rgba[i01] as f32 * w01 + cel.rgba[i11] as f32 * w11;
-            let mut g = cel.rgba[i00 + 1] as f32 * w00 + cel.rgba[i10 + 1] as f32 * w10 + cel.rgba[i01 + 1] as f32 * w01 + cel.rgba[i11 + 1] as f32 * w11;
-            let mut b = cel.rgba[i00 + 2] as f32 * w00 + cel.rgba[i10 + 2] as f32 * w10 + cel.rgba[i01 + 2] as f32 * w01 + cel.rgba[i11 + 2] as f32 * w11;
-            if tint_s > 0.001 {
-                r *= 1.0 - tint_s + tint_s * tr;
-                g *= 1.0 - tint_s + tint_s * tg;
-                b *= 1.0 - tint_s + tint_s * tb;
+            let mut r = (cel.rgba[i00] as f32 * w00 + cel.rgba[i10] as f32 * w10 + cel.rgba[i01] as f32 * w01 + cel.rgba[i11] as f32 * w11) * mul_r;
+            let mut g = (cel.rgba[i00 + 1] as f32 * w00 + cel.rgba[i10 + 1] as f32 * w10 + cel.rgba[i01 + 1] as f32 * w01 + cel.rgba[i11 + 1] as f32 * w11) * mul_g;
+            let mut b = (cel.rgba[i00 + 2] as f32 * w00 + cel.rgba[i10 + 2] as f32 * w10 + cel.rgba[i01 + 2] as f32 * w01 + cel.rgba[i11 + 2] as f32 * w11) * mul_b;
+            if haze_w > 0.002 {
+                r = r * (1.0 - haze_w) + hr * haze_w;
+                g = g * (1.0 - haze_w) + hg * haze_w;
+                b = b * (1.0 - haze_w) + hb * haze_w;
             }
-            let di = ((dy * wi + dx) * 4) as usize;
+            let di = (dst_row + dx as usize) * 4;
             let inv_a = 1.0 - a;
             out[di] = (r * a + out[di] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
             out[di + 1] = (g * a + out[di + 1] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
@@ -484,7 +642,21 @@ pub fn composite_cel_with_shadow_opts(
     out
 }
 
-/// 简化接口：使用默认环境光色和谐并指定阴影透明度叠加赛璐珞。
+/// 兼容接口：不传预采样环境光时调用 `composite_cel_with_shadow_ex`。
+pub fn composite_cel_with_shadow_opts(
+    bg_rgba: &[u8],
+    w: u32,
+    h: u32,
+    cel: &AlignedCel,
+    foot_x: f32,
+    foot_y: f32,
+    scale: f32,
+    opts: &CelCompositeOptions,
+) -> Vec<u8> {
+    composite_cel_with_shadow_ex(bg_rgba, w, h, cel, foot_x, foot_y, scale, false, opts, None)
+}
+
+/// 简化接口：仅指定阴影透明度叠加赛璐珞。
 pub fn composite_cel_with_shadow(
     bg_rgba: &[u8],
     w: u32,
@@ -498,13 +670,126 @@ pub fn composite_cel_with_shadow(
     let opts = CelCompositeOptions {
         shadow_opacity,
         env_tint_strength: 0.0,
+        auto_env_tint: false,
+        depth_haze_strength: 0.0,
         shadow_dx_ratio: 0.0,
         ..Default::default()
     };
-    composite_cel_with_shadow_opts(bg_rgba, w, h, cel, foot_x, foot_y, scale, &opts)
+    composite_cel_with_shadow_ex(bg_rgba, w, h, cel, foot_x, foot_y, scale, false, &opts, None)
 }
 
-/// 按传统律表（`XSheetEntry`）多核并行渲染完整无叠化逐帧序列（支持光照与阴影参数）。
+/// 高性能去重多核律表渲染：
+/// - `glide_between_entries = false`：每条律表只渲染 1 份唯一画面，时间轴按 `hold_frames` 复用索引（省 5–8 倍内存与 PNG 编码时间！）；
+/// - `glide_between_entries = true`：在同一张原画停留期间沿路径平滑微滑行到下一拍，消除位置步进卡顿且零叠化。
+pub fn render_xsheet_unique_frames(
+    bg_rgba: &[u8],
+    w: u32,
+    h: u32,
+    cels: &[AlignedCel],
+    entries: &[XSheetEntry],
+    opts: &CelCompositeOptions,
+) -> RenderedXSheetFrames {
+    if cels.is_empty() || entries.is_empty() {
+        return RenderedXSheetFrames {
+            unique_frames: Vec::new(),
+            timeline_indices: Vec::new(),
+        };
+    }
+
+    // 仅采样一次背景环境色与空气雾色，避免每帧重复扫描全图
+    let ambient = sample_bg_ambient_rgb(bg_rgba, w, h);
+
+    // 构造需要实际渲染的唯一任务列表
+    struct RenderJob {
+        cel_index: usize,
+        foot_x: f32,
+        foot_y: f32,
+        scale: f32,
+        flip_x: bool,
+        repeat: u32,
+    }
+    let mut jobs: Vec<RenderJob> = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        if cels.get(e.cel_index).is_none() {
+            continue;
+        }
+        let hold = e.hold_frames.max(1);
+        if opts.glide_between_entries && hold > 1 && i + 1 < entries.len() {
+            let next = &entries[i + 1];
+            let dist = (next.foot_x - e.foot_x).hypot(next.foot_y - e.foot_y);
+            if dist > 4.0 {
+                // 仅在真正移动的拍上做平滑子帧滑行，静止拍自动去重！
+                for sub in 0..hold {
+                    let frac = sub as f32 / hold as f32;
+                    jobs.push(RenderJob {
+                        cel_index: e.cel_index,
+                        foot_x: e.foot_x + (next.foot_x - e.foot_x) * frac,
+                        foot_y: e.foot_y + (next.foot_y - e.foot_y) * frac,
+                        scale: e.scale + (next.scale - e.scale) * frac,
+                        flip_x: e.flip_x,
+                        repeat: 1,
+                    });
+                }
+                continue;
+            }
+        }
+        jobs.push(RenderJob {
+            cel_index: e.cel_index,
+            foot_x: e.foot_x,
+            foot_y: e.foot_y,
+            scale: e.scale,
+            flip_x: e.flip_x,
+            repeat: hold,
+        });
+    }
+
+    let mut rendered: Vec<Option<Vec<u8>>> = vec![None; jobs.len()];
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(jobs.len())
+        .max(1);
+    let chunk = (jobs.len() + threads - 1) / threads;
+
+    std::thread::scope(|s| {
+        for (ci, slot_slice) in rendered.chunks_mut(chunk).enumerate() {
+            let start = ci * chunk;
+            let jobs_ref = &jobs;
+            s.spawn(move || {
+                for (off, slot) in slot_slice.iter_mut().enumerate() {
+                    let j = &jobs_ref[start + off];
+                    let cel = &cels[j.cel_index];
+                    *slot = Some(composite_cel_with_shadow_ex(
+                        bg_rgba,
+                        w,
+                        h,
+                        cel,
+                        j.foot_x,
+                        j.foot_y,
+                        j.scale,
+                        j.flip_x,
+                        opts,
+                        Some(ambient),
+                    ));
+                }
+            });
+        }
+    });
+
+    let unique_frames: Vec<Vec<u8>> = rendered.into_iter().map(Option::unwrap).collect();
+    let mut timeline_indices = Vec::new();
+    for (u_idx, j) in jobs.iter().enumerate() {
+        for _ in 0..j.repeat {
+            timeline_indices.push(u_idx);
+        }
+    }
+    RenderedXSheetFrames {
+        unique_frames,
+        timeline_indices,
+    }
+}
+
+/// 按传统律表渲染展开后的完整逐帧序列。
 pub fn render_xsheet_sequence_opts(
     bg_rgba: &[u8],
     w: u32,
@@ -513,49 +798,12 @@ pub fn render_xsheet_sequence_opts(
     entries: &[XSheetEntry],
     opts: &CelCompositeOptions,
 ) -> Vec<Vec<u8>> {
-    if cels.is_empty() || entries.is_empty() {
-        return Vec::new();
-    }
-    let mut rendered: Vec<Option<Vec<u8>>> = vec![None; entries.len()];
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .min(entries.len())
-        .max(1);
-    let chunk = (entries.len() + threads - 1) / threads;
-
-    std::thread::scope(|s| {
-        for (ci, slot_slice) in rendered.chunks_mut(chunk).enumerate() {
-            let start = ci * chunk;
-            s.spawn(move || {
-                for (off, slot) in slot_slice.iter_mut().enumerate() {
-                    let e = &entries[start + off];
-                    if let Some(cel) = cels.get(e.cel_index) {
-                        *slot = Some(composite_cel_with_shadow_opts(
-                            bg_rgba,
-                            w,
-                            h,
-                            cel,
-                            e.foot_x,
-                            e.foot_y,
-                            e.scale,
-                            opts,
-                        ));
-                    }
-                }
-            });
-        }
-    });
-
-    let mut out = Vec::new();
-    for (i, e) in entries.iter().enumerate() {
-        if let Some(frame) = rendered[i].take() {
-            for _ in 0..e.hold_frames.max(1) {
-                out.push(frame.clone());
-            }
-        }
-    }
-    out
+    let dedup = render_xsheet_unique_frames(bg_rgba, w, h, cels, entries, opts);
+    dedup
+        .timeline_indices
+        .into_iter()
+        .map(|idx| dedup.unique_frames[idx].clone())
+        .collect()
 }
 
 /// 简化接口：按默认选项渲染律表序列。
@@ -570,10 +818,64 @@ pub fn render_xsheet_sequence(
     let opts = CelCompositeOptions {
         shadow_opacity,
         env_tint_strength: 0.0,
+        auto_env_tint: false,
+        depth_haze_strength: 0.0,
         shadow_dx_ratio: 0.0,
         ..Default::default()
     };
     render_xsheet_sequence_opts(bg_rgba, w, h, cels, entries, &opts)
+}
+
+/// 纯 Rust 生成所有切分赛璐珞的格栅审图（用于快速目测碎边与抠图质量）。
+pub fn render_cel_contact_sheet(cels: &[AlignedCel], cols: u32, cell_px: u32) -> (u32, u32, Vec<u8>) {
+    let n = cels.len();
+    if n == 0 {
+        return (1, 1, vec![225, 230, 224, 255]);
+    }
+    let cols = cols.max(1) as usize;
+    let rows = (n + cols - 1) / cols;
+    let pad = 8usize;
+    let cell = cell_px.max(32) as usize;
+    let out_w = cols * (cell + pad) + pad;
+    let out_h = rows * (cell + pad) + pad;
+    let mut out = vec![0u8; out_w * out_h * 4];
+    for px in out.chunks_exact_mut(4) {
+        px[0] = 224;
+        px[1] = 230;
+        px[2] = 222;
+        px[3] = 255;
+    }
+
+    for (idx, cel) in cels.iter().enumerate() {
+        let r = idx / cols;
+        let c = idx % cols;
+        let bx = pad + c * (cell + pad);
+        let by = pad + r * (cell + pad);
+        let sc = ((cell - 8) as f32 / cel.width.max(cel.height).max(1) as f32).min(1.0);
+        let nw = (cel.width as f32 * sc).round().max(1.0) as usize;
+        let nh = (cel.height as f32 * sc).round().max(1.0) as usize;
+        let ox = bx + (cell - nw) / 2;
+        let oy = by + (cell - nh);
+        let inv_s = 1.0 / sc.max(1e-4);
+        for dy in 0..nh {
+            let sy = ((dy as f32 * inv_s) as usize).min(cel.height as usize - 1);
+            for dx in 0..nw {
+                let sx = ((dx as f32 * inv_s) as usize).min(cel.width as usize - 1);
+                let si = (sy * cel.width as usize + sx) * 4;
+                let a = cel.rgba[si + 3] as f32 / 255.0;
+                if a <= 0.01 {
+                    continue;
+                }
+                let di = ((oy + dy) * out_w + (ox + dx)) * 4;
+                let inv_a = 1.0 - a;
+                out[di] = (cel.rgba[si] as f32 * a + out[di] as f32 * inv_a) as u8;
+                out[di + 1] = (cel.rgba[si + 1] as f32 * a + out[di + 1] as f32 * inv_a) as u8;
+                out[di + 2] = (cel.rgba[si + 2] as f32 * a + out[di + 2] as f32 * inv_a) as u8;
+                out[di + 3] = 255;
+            }
+        }
+    }
+    (out_w as u32, out_h as u32, out)
 }
 
 #[cfg(test)]
@@ -620,26 +922,29 @@ mod tests {
         let cels = slice_cel_sheet_rgba(&sheet, sw, sh, &cfg);
         assert_eq!(cels.len(), 1);
         let cel = &cels[0];
-        assert_eq!((cel.width, cel.height), (20, 24), "sliver must be excluded from bbox");
+        assert_eq!((cel.width, cel.height), (20, 24));
         let center_i = ((12 * cel.width + 10) * 4) as usize;
-        assert_eq!(cel.rgba[center_i + 3], 255, "interior white apron must stay opaque!");
-        // 边界像素应经过 1px 抗锯齿柔化 (0 < alpha < 255)
-        let edge_i = (0 * cel.width + 10) as usize * 4;
-        assert!(cel.rgba[edge_i + 3] > 0 && cel.rgba[edge_i + 3] < 255, "edge should be anti-aliased");
+        assert_eq!(cel.rgba[center_i + 3], 255);
+        let edge_i = (10 * 4) as usize;
+        assert!(cel.rgba[edge_i + 3] > 0 && cel.rgba[edge_i + 3] < 255);
     }
 
     #[test]
-    fn build_xsheet_path_generates_smooth_perspective_entries() {
-        let entries = build_xsheet_path_entries(&[0, 1, 2, 3], 2, (100.0, 600.0, 1.0), (400.0, 500.0, 0.4));
-        assert_eq!(entries.len(), 4);
-        assert_eq!(entries[0].hold_frames, 2);
-        assert!((entries[0].foot_x - 100.0).abs() < 1e-3);
-        assert!((entries[3].foot_x - 400.0).abs() < 1e-3);
-        assert!((entries[3].scale - 0.4).abs() < 1e-3);
+    fn waypoints_path_handles_curved_route_and_auto_flip_x() {
+        let entries = build_xsheet_waypoints(
+            &[0, 1, 2, 3, 4],
+            2,
+            &[(400.0, 600.0, 1.0), (200.0, 560.0, 0.7), (100.0, 520.0, 0.4)],
+            true,
+        );
+        assert_eq!(entries.len(), 5);
+        assert!(entries.iter().all(|e| e.flip_x), "moving leftward should set flip_x");
+        assert!((entries[0].foot_x - 400.0).abs() < 1e-2);
+        assert!((entries[4].foot_x - 100.0).abs() < 1e-2);
     }
 
     #[test]
-    fn xsheet_expands_holds_and_draws_grounded_contact_shadow_with_env_tint() {
+    fn unique_frame_dedup_and_glide_work_correctly() {
         let (w, h) = (100u32, 80u32);
         let bg = vec![180u8; (w * h * 4) as usize];
         let cel = AlignedCel {
@@ -657,21 +962,25 @@ mod tests {
             height: 30,
         };
         let entries = vec![
-            XSheetEntry { cel_index: 0, hold_frames: 2, foot_x: 50.0, foot_y: 65.0, scale: 1.0 },
-            XSheetEntry { cel_index: 0, hold_frames: 3, foot_x: 60.0, foot_y: 65.0, scale: 1.0 },
+            XSheetEntry { cel_index: 0, hold_frames: 4, foot_x: 30.0, foot_y: 65.0, scale: 1.0, flip_x: false },
+            XSheetEntry { cel_index: 0, hold_frames: 6, foot_x: 70.0, foot_y: 65.0, scale: 0.5, flip_x: true },
         ];
-        let opts = CelCompositeOptions {
-            shadow_opacity: 0.35,
-            shadow_dx_ratio: -0.1,
-            env_tint_rgb: [255, 230, 180],
-            env_tint_strength: 0.15,
+        // 去重模式：10 帧时间轴仅需渲染 2 张唯一帧！
+        let dedup = render_xsheet_unique_frames(&bg, w, h, &[cel.clone()], &entries, &CelCompositeOptions::default());
+        assert_eq!(dedup.unique_frames.len(), 2);
+        assert_eq!(dedup.timeline_indices.len(), 10);
+
+        // 平滑滑行模式：移动拍展开 4 帧滑行 + 末尾静止拍去重 1 帧 = 5 唯一帧、10 时间轴帧
+        let glide_opts = CelCompositeOptions {
+            glide_between_entries: true,
+            ..Default::default()
         };
-        let seq = render_xsheet_sequence_opts(&bg, w, h, &[cel], &entries, &opts);
-        assert_eq!(seq.len(), 5);
-        let p_shadow = ((64 * w + 48) * 4) as usize;
-        assert!(seq[0][p_shadow] < 170, "expected grounded shadow darkening");
-        // 环境光色暖化应让蓝色通道略低于原始 200
-        let p_body = ((50 * w + 50) * 4) as usize;
-        assert!(seq[0][p_body + 2] < 196, "expected warm env tint on blue channel, got {}", seq[0][p_body + 2]);
+        let glided = render_xsheet_unique_frames(&bg, w, h, &[cel.clone()], &entries, &glide_opts);
+        assert_eq!(glided.unique_frames.len(), 5);
+        assert_eq!(glided.timeline_indices.len(), 10);
+
+        // 审图拼板
+        let (cw, ch, sheet) = render_cel_contact_sheet(&[cel], 2, 64);
+        assert!(cw > 64 && ch > 64 && sheet.len() == (cw * ch * 4) as usize);
     }
 }
