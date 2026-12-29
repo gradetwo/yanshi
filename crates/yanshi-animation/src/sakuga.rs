@@ -304,6 +304,11 @@ fn default_seed() -> u64 {
 pub fn rasterize_impact_frame(buf: &mut [u8], params: &ImpactFrameParams, frame: u32) -> bool {
     let w = params.canvas_w;
     let h = params.canvas_h;
+    let wi = w as usize;
+    let hi = h as usize;
+    if wi == 0 || hi == 0 || buf.len() < wi * hi * 4 {
+        return false;
+    }
     let dur = params.duration_frames.max(1);
     let active_offset = params
         .trigger_frames
@@ -316,8 +321,10 @@ pub fn rasterize_impact_frame(buf: &mut [u8], params: &ImpactFrameParams, frame:
 
     let cx = params.center_uv[0] * w as f32;
     let cy = params.center_uv[1] * h as f32;
-    let max_r = ((w * w + h * h) as f32).sqrt() * 0.65;
-    let rays = params.ray_count.max(12) as f32;
+    let max_r = ((w as f32 * w as f32 + h as f32 * h as f32).sqrt() * 0.65).max(1.0);
+    let inv_max_r = 1.0 / max_r;
+    let ray_cnt = params.ray_count.max(12) as usize;
+    let rays = ray_cnt as f32;
     let invert = (local_idx % 2) == 1;
     let alpha_u8 = (params.opacity.clamp(0.0, 1.0) * 255.0) as u8;
 
@@ -330,38 +337,53 @@ pub fn rasterize_impact_frame(buf: &mut [u8], params: &ImpactFrameParams, frame:
         (ImpactFrameStyle::CrimsonBurst, true) => ([232u8, 36, 48], [14u8, 6, 10], [255u8, 246, 232]),
     };
 
+    // 预计算每个扇区的线宽与内切半径，避免全画布逐像素重复哈希
+    let phase_off = local_idx as f32 * 0.37;
+    let max_s_id = ray_cnt + (phase_off.ceil() as usize) + 2;
+    let mut sector_table = Vec::with_capacity(max_s_id);
+    for s_id in 0..max_s_id {
+        let h1 = hash_u32((s_id as u32).wrapping_add(params.seed as u32).wrapping_mul(2654435761));
+        let h2 = hash_u32((s_id as u32).wrapping_mul(1597334677).wrapping_add(local_idx * 97));
+        sector_table.push((0.14 + h1 * 0.34, 0.08 + h2 * 0.24));
+    }
+
+    let angle_to_sector = rays / std::f32::consts::TAU;
+    let ring_r = 0.28 + local_idx as f32 * 0.11;
+    let local_f = local_idx as f32;
+
     for y in 0..h {
         let dy = y as f32 - cy;
+        let dy2 = dy * dy;
+        let dst_row = (y as usize) * wi * 4;
         for x in 0..w {
             let dx = x as f32 - cx;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let norm_r = dist / max_r.max(1.0);
-            let angle = dy.atan2(dx);
+            let norm_r = (dx * dx + dy2).sqrt() * inv_max_r;
+            let in_ring = (norm_r - ring_r).abs() < 0.022;
 
-            // 伪随机锯齿状放射速度线（不同帧自动旋转相位形成强烈闪烁感）
-            let sector = ((angle + std::f32::consts::PI) / std::f32::consts::TAU * rays)
-                + (local_idx as f32 * 0.37);
-            let s_id = sector.floor() as i32;
-            let s_frac = sector.fract();
-            let h1 = hash_u32((s_id as u32).wrapping_add(params.seed as u32).wrapping_mul(2654435761));
-            let h2 = hash_u32((s_id as u32).wrapping_mul(1597334677).wrapping_add(local_idx * 97));
-            let line_width = 0.14 + h1 * 0.34;
-            let inner_cut = 0.08 + h2 * 0.24;
-
-            // 中心星芒爆裂核 + 外圈尖锐放射刺 + 冲击波环
-            let in_core = norm_r < (0.11 + 0.06 * (angle * 9.0 + local_idx as f32).sin().abs());
-            let in_ring = (norm_r - (0.28 + local_idx as f32 * 0.11)).abs() < 0.022;
-            let in_ray = norm_r > inner_cut && (s_frac - 0.5).abs() < line_width * (0.35 + norm_r * 0.85);
-
-            let col = if in_core || in_ring {
+            let col = if in_ring {
                 accent_col
-            } else if in_ray {
-                fg_col
             } else {
-                bg_col
+                let angle = dy.atan2(dx);
+                // 仅在中心星芒外接圆内计算 sin()，跳过 95%+ 外围像素
+                let in_core = norm_r < 0.17
+                    && norm_r < (0.11 + 0.06 * (angle * 9.0 + local_f).sin().abs());
+                if in_core {
+                    accent_col
+                } else {
+                    let sector = (angle + std::f32::consts::PI) * angle_to_sector + phase_off;
+                    let s_floor = sector.floor();
+                    let s_id = (s_floor as usize).min(max_s_id - 1);
+                    let s_frac = sector - s_floor;
+                    let (line_width, inner_cut) = sector_table[s_id];
+                    if norm_r > inner_cut && (s_frac - 0.5).abs() < line_width * (0.35 + norm_r * 0.85) {
+                        fg_col
+                    } else {
+                        bg_col
+                    }
+                }
             };
 
-            let idx = ((y * w + x) * 4) as usize;
+            let idx = dst_row + (x as usize) * 4;
             buf[idx] = col[0];
             buf[idx + 1] = col[1];
             buf[idx + 2] = col[2];
@@ -717,19 +739,50 @@ pub fn apply_smear_frame(
     vy: f32,
     cfg: &SmearConfig,
 ) -> Vec<u8> {
+    let wi = w as usize;
+    let hi = h as usize;
     let speed = (vx * vx + vy * vy).sqrt();
-    if speed < cfg.velocity_threshold_px.max(0.5) || cfg.echo_count == 0 || w == 0 || h == 0 {
+    if speed < cfg.velocity_threshold_px.max(0.5)
+        || cfg.echo_count == 0
+        || wi == 0
+        || hi == 0
+        || src.len() < wi * hi * 4
+    {
         return src.to_vec();
     }
+
+    // 先求源图非透明像素紧包围盒，避免 10 层残影全屏扫描空白区域
+    let mut min_x = wi;
+    let mut min_y = hi;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut found = false;
+    for y in 0..hi {
+        let row = y * wi * 4;
+        for x in 0..wi {
+            if src[row + x * 4 + 3] > 0 {
+                found = true;
+                if x < min_x { min_x = x; }
+                if x + 1 > max_x { max_x = x + 1; }
+                if y < min_y { min_y = y; }
+                if y + 1 > max_y { max_y = y + 1; }
+            }
+        }
+    }
+    if !found {
+        return src.to_vec();
+    }
+
     let echoes = cfg.echo_count.clamp(1, 10) as usize;
     let max_trail_x = (-vx * cfg.stretch_factor).clamp(-160.0, 160.0);
     let max_trail_y = (-vy * cfg.stretch_factor).clamp(-160.0, 160.0);
+    const INV_255: f32 = 1.0 / 255.0;
 
     let mut out = vec![0u8; src.len()];
     let w_i = w as i32;
     let h_i = h as i32;
 
-    // 1. 先绘制从远到近的多重拉扯残影（带手绘干笔刷条纹镂空，比纯高斯动态模糊更有作画张力！）
+    // 1. 先绘制从远到近的多重拉扯残影（按包围盒平移交集裁剪）
     for e in (1..=echoes).rev() {
         let t = e as f32 / echoes as f32;
         let ox = (max_trail_x * t).round() as i32;
@@ -738,52 +791,68 @@ pub fn apply_smear_frame(
         if echo_alpha <= 0.02 {
             continue;
         }
-        for y in 0..h_i {
-            let sy = y - oy;
-            if sy < 0 || sy >= h_i {
-                continue;
-            }
+        let dy0 = (min_y as i32 + oy).clamp(0, h_i);
+        let dy1 = (max_y as i32 + oy).clamp(0, h_i);
+        let dx0 = (min_x as i32 + ox).clamp(0, w_i);
+        let dx1 = (max_x as i32 + ox).clamp(0, w_i);
+        if dx0 >= dx1 || dy0 >= dy1 {
+            continue;
+        }
+        let tint_params = cfg.tint_rgba.map(|tint| {
+            let mix = (t * 0.65).clamp(0.0, 0.85);
+            (1.0 - mix, tint[0] as f32 * mix, tint[1] as f32 * mix, tint[2] as f32 * mix)
+        });
+        for y in dy0..dy1 {
+            let sy = (y - oy) as usize;
+            let src_row = sy * wi * 4;
+            let dst_row = (y as usize) * wi * 4;
             // 轻微沿法线方向的作画笔触条纹调制（让残影呈现手绘扫笔感）
             let streak = if ((y + e as i32 * 3) % 5) == 0 { 0.55 } else { 1.0 };
-            for x in 0..w_i {
-                let sx = x - ox;
-                if sx < 0 || sx >= w_i {
-                    continue;
-                }
-                let si = ((sy as u32 * w + sx as u32) * 4) as usize;
+            let alpha_scale = INV_255 * echo_alpha * streak;
+            for x in dx0..dx1 {
+                let sx = (x - ox) as usize;
+                let si = src_row + sx * 4;
                 let sa_raw = src[si + 3];
                 if sa_raw < 8 {
                     continue;
                 }
-                let sa = (sa_raw as f32 / 255.0) * echo_alpha * streak;
-                let (sr, sg, sb) = if let Some(tint) = cfg.tint_rgba {
-                    let mix = (t * 0.65).clamp(0.0, 0.85);
+                let sa = sa_raw as f32 * alpha_scale;
+                let (sr, sg, sb) = if let Some((inv_m, tr, tg, tb)) = tint_params {
                     (
-                        src[si] as f32 * (1.0 - mix) + tint[0] as f32 * mix,
-                        src[si + 1] as f32 * (1.0 - mix) + tint[1] as f32 * mix,
-                        src[si + 2] as f32 * (1.0 - mix) + tint[2] as f32 * mix,
+                        src[si] as f32 * inv_m + tr,
+                        src[si + 1] as f32 * inv_m + tg,
+                        src[si + 2] as f32 * inv_m + tb,
                     )
                 } else {
                     (src[si] as f32, src[si + 1] as f32, src[si + 2] as f32)
                 };
-                let di = ((y as u32 * w + x as u32) * 4) as usize;
+                let di = dst_row + (x as usize) * 4;
                 blend_over_pixel(&mut out[di..di + 4], sr, sg, sb, sa);
             }
         }
     }
 
-    // 2. 最后将清晰主体原画叠在最前方
-    for i in (0..src.len()).step_by(4) {
-        if src[i + 3] == 0 {
-            continue;
+    // 2. 最后将清晰主体原画叠在最前方（仅遍历源紧包围盒）
+    for y in min_y..max_y {
+        let row = y * wi * 4;
+        for x in min_x..max_x {
+            let i = row + x * 4;
+            let a = src[i + 3];
+            if a == 0 {
+                continue;
+            }
+            if a == 255 {
+                out[i..i + 4].copy_from_slice(&src[i..i + 4]);
+            } else {
+                blend_over_pixel(
+                    &mut out[i..i + 4],
+                    src[i] as f32,
+                    src[i + 1] as f32,
+                    src[i + 2] as f32,
+                    a as f32 * INV_255,
+                );
+            }
         }
-        blend_over_pixel(
-            &mut out[i..i + 4],
-            src[i] as f32,
-            src[i + 1] as f32,
-            src[i + 2] as f32,
-            src[i + 3] as f32 / 255.0,
-        );
     }
     out
 }

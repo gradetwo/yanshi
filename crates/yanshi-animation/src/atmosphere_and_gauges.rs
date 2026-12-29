@@ -255,7 +255,7 @@ pub fn apply_turbulence_displace(
     frame: f32,
     fps: u32,
 ) -> Vec<u8> {
-    if amp.abs() <= 1e-3 || w == 0 || h == 0 {
+    if amp.abs() <= 1e-3 || w == 0 || h == 0 || src.len() < (w as usize) * (h as usize) * 4 {
         return src.to_vec();
     }
     // 1. 先求非透明像素紧致包围盒
@@ -338,14 +338,25 @@ pub fn apply_turbulence_displace(
             let w10 = fx * ify;
             let w01 = ifx * fy;
             let w11 = fx * fy;
-            let di = dst_row + (x as usize) * 4;
-            for k in 0..4 {
-                let v = src[i00 + k] as f32 * w00
-                    + src[i10 + k] as f32 * w10
-                    + src[i01 + k] as f32 * w01
-                    + src[i11 + k] as f32 * w11;
-                out[di + k] = v.clamp(0.0, 255.0) as u8;
+            // 预乘 Alpha 双线性插值，消除透明边缘湍流扭曲时的黑边杂色
+            let a00 = src[i00 + 3] as f32 * w00;
+            let a10 = src[i10 + 3] as f32 * w10;
+            let a01 = src[i01 + 3] as f32 * w01;
+            let a11 = src[i11 + 3] as f32 * w11;
+            let a_sum = a00 + a10 + a01 + a11;
+            if a_sum <= 0.25 {
+                continue;
             }
+            let inv_a = 1.0 / a_sum;
+            let di = dst_row + (x as usize) * 4;
+            for k in 0..3 {
+                let pm = src[i00 + k] as f32 * a00
+                    + src[i10 + k] as f32 * a10
+                    + src[i01 + k] as f32 * a01
+                    + src[i11 + k] as f32 * a11;
+                out[di + k] = (pm * inv_a).round().clamp(0.0, 255.0) as u8;
+            }
+            out[di + 3] = a_sum.round().clamp(0.0, 255.0) as u8;
         }
     }
     out
@@ -370,7 +381,7 @@ pub fn rasterize_point_light(
                 + 0.38 * (t * p.flicker_hz * 2.31 * std::f32::consts::TAU + phase * 1.7).cos());
     let radius = (p.radius * (0.94 + 0.06 * flicker)).max(4.0);
     let intensity = (p.intensity * flicker).clamp(0.0, 3.0);
-    if intensity <= 1e-4 || p.color[3] == 0 {
+    if intensity <= 1e-4 || p.color[3] == 0 || w == 0 || h == 0 || dst.len() < (w as usize) * (h as usize) * 4 {
         return;
     }
     let falloff = p.falloff_power.clamp(0.5, 5.0);
@@ -465,7 +476,7 @@ pub fn rasterize_smoke_flow(
     let y0 = ry.floor().max(0.0) as u32;
     let x1 = (rx + rw).ceil().min(w as f32) as u32;
     let y1 = (ry + rh).ceil().min(h as f32) as u32;
-    if x0 >= x1 || y0 >= y1 {
+    if x0 >= x1 || y0 >= y1 || w == 0 || h == 0 || dst.len() < (w as usize) * (h as usize) * 4 {
         return;
     }
     let inv_scale = 1.0 / p.scale.max(12.0);
