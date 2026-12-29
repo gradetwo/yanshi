@@ -24,7 +24,7 @@ const N_FRAMES: u32 = 240;
 const ASSET_DIR: &str =
     "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/intermediate/rm_64_v2";
 const OUT_MP4: &str =
-    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_garage_portal_64cels_10s_v2.mp4";
+    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_garage_portal_tv_v3.mp4";
 
 struct Img {
     w: u32,
@@ -475,10 +475,44 @@ fn main() {
             }
         }
 
-        // 7. Cinematic camera push-in + impact recoil shake at t=3.45s
-        let zoom = 1.01 + (t / DUR_SEC) * 0.06;
+        // 6b. Living portal sparks & floating acid-green goo droplets bursting from the vortex rim!
+        if t >= 3.55 {
+            let pt = t - 3.55;
+            let mut cb = CelDrawBuf { w: W, h: H, px: &mut buf };
+            for i in 0..18usize {
+                let seed = i as f32 * 1.618034;
+                let cycle = ((pt * (0.9 + (seed.sin().abs()) * 0.7) + seed) % 1.0).max(0.0);
+                let ang = seed * 6.28318 + pt * 1.8;
+                let rx = 185.0 + cycle * 155.0;
+                let ry = 250.0 + cycle * 145.0;
+                let px = 1545.0 + ang.cos() * rx;
+                let py = 686.0 + ang.sin() * ry - cycle * 35.0;
+                let fade = (1.0 - cycle).clamp(0.0, 1.0);
+                let rad = (3.5 + (i % 4) as f32 * 1.8) * (0.4 + 0.6 * fade);
+                cb.fill_ellipse(px, py, rad, rad * 1.25, [132, 255, 118, (215.0 * fade) as u8], None);
+            }
+        }
+
+        // 7. Broadcast TV multi-shot camera edit (4 crisp cuts like a real Rick & Morty episode!):
+        //    Shot A (0.00-2.55s): Wide garage establishing two-shot
+        //    Shot B (2.55-4.50s): Tight action push-in on Rick firing + beam + portal tear!
+        //    Shot C (4.50-7.35s): Reaction cut favoring Morty's panicked scream!
+        //    Shot D (7.35-10.0s): Wide hero payoff revealing giant swirling portal + Rick smug!
+        let (base_cx, base_cy, zoom) = if t < 2.55 {
+            let u = t / 2.55;
+            (960.0 + u * 25.0, 560.0, 1.02 + u * 0.04)
+        } else if t < 4.50 {
+            let u = (t - 2.55) / 1.95;
+            (1165.0 + u * 55.0, 625.0, 1.24 + u * 0.05)
+        } else if t < 7.35 {
+            let u = (t - 4.50) / 2.85;
+            (840.0 - u * 18.0, 635.0, 1.18 + u * 0.03)
+        } else {
+            let u = (t - 7.35) / 2.65;
+            (980.0, 558.0, 1.02 + u * 0.07)
+        };
         let shake = if (3.45..=4.05).contains(&t) {
-            (1.0 - (t - 3.45) / 0.60) * 12.5
+            (1.0 - (t - 3.45) / 0.60) * 14.5
         } else {
             0.35
         };
@@ -486,12 +520,22 @@ fn main() {
         apply_camera(
             &buf,
             &mut final_buf,
-            W as f32 * 0.5 + (t * 0.45).sin() * 10.0,
-            H as f32 * 0.5 + (t * 0.35).cos() * 5.0,
+            base_cx + (t * 0.45).sin() * 6.0,
+            base_cy + (t * 0.35).cos() * 3.5,
             zoom,
             (f as f32 * 4.7).sin() * shake,
             (f as f32 * 5.9).cos() * shake,
         );
+
+        // 7b. Sakuga 3-frame dimensional-tear impact flash right at beam impact (t=3.55s..3.67s)!
+        if (3.55..=3.67).contains(&t) {
+            let flash = (1.0 - (t - 3.55) / 0.12).clamp(0.0, 1.0) * 0.52;
+            for px in final_buf.chunks_exact_mut(4) {
+                px[0] = (px[0] as f32 + (225.0 - px[0] as f32) * flash) as u8;
+                px[1] = (px[1] as f32 + (255.0 - px[1] as f32) * flash) as u8;
+                px[2] = (px[2] as f32 + (200.0 - px[2] as f32) * flash) as u8;
+            }
+        }
 
         // 8. Real Yanshi 35mm cinema finish (optical halation lights up the neon green beam & vortex!)
         apply_cinema_grade(&mut final_buf, W, H, 0.16, 0.15, 1.5, f);
