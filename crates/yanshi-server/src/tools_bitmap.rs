@@ -221,6 +221,12 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             payload["source"] = source.clone();
         }
     }
+    if let Some(gid) = args.get("group_id").and_then(Value::as_str) {
+        payload["group_id"] = json!(gid);
+    }
+    if let Some(lbl) = args.get("label").and_then(Value::as_str) {
+        payload["label"] = json!(lbl);
+    }
     if let Some(blend) = args.get("blend") {
         if !blend.is_null() {
             payload["blend"] = blend.clone();

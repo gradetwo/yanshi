@@ -620,7 +620,7 @@ pub fn sharpen(buffer: &mut Buffer, amount: f32, radius: u32) {
     if amount <= 0.0 || w == 0 || h == 0 {
         return;
     }
-    #[cfg(feature = "gpu")]
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     if let Some(gpu) = spatial_blur_gpu_cache()
         .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
     {
@@ -716,7 +716,7 @@ pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
     if intensity <= 0.0 {
         return;
     }
-    #[cfg(feature = "gpu")]
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     if let Some(gpu) = spatial_blur_gpu_cache()
         .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
     {
@@ -876,7 +876,7 @@ pub fn high_pass(buffer: &mut Buffer, radius: u32) {
     if w == 0 || h == 0 {
         return;
     }
-    #[cfg(feature = "gpu")]
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     if let Some(gpu) = spatial_blur_gpu_cache()
         .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
     {
@@ -1394,7 +1394,7 @@ pub fn estimate_atmospheric_light(
     Some((damp_air_chromaticity(air), dark_mean))
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 #[allow(clippy::too_many_arguments)]
 fn try_vignette_gpu(
     buffer: &mut Buffer,
@@ -1778,7 +1778,7 @@ pub use filter_dispatch::{
     apply_adjustment, apply_filter, calibrate_primaries_matrix, relief, relief_with_height_source,
     HeightSource,
 };
-#[cfg(feature = "gpu")]
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub(crate) use filter_dispatch::{
     extract_gpu_adjustment_chain_op, extract_gpu_chain_op, try_apply_filter_chain_gpu,
 };

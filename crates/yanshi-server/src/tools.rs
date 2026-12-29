@@ -2352,7 +2352,7 @@ mod audit_security_regression_tests {
         let opened = registry.call(&mut ctx, "new_document", &json!({"doc_id": "doc2"}));
         assert_eq!(opened["ok"], json!(false), "open doc2: {opened}");
         assert_eq!(opened["error_code"], json!("permission_denied"));
-        // A scope-rejected export must not leave the stale target behind.
+        // A scope-rejected export must NOT delete a pre-existing file (prevents cross-doc/unauthorized file deletion).
         let stale = root.join("exports").join("stale.yanshi");
         std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
         std::fs::write(&stale, "old export").unwrap();
@@ -2362,7 +2362,8 @@ mod audit_security_regression_tests {
             &json!({"path": stale.display().to_string(), "doc_id": "doc_nope"}),
         );
         assert_eq!(exported["ok"], json!(false), "export doc_nope: {exported}");
-        assert!(!stale.exists(), "failed export left stale target behind");
+        assert!(stale.exists(), "scope-rejected export must preserve pre-existing target");
+        assert_eq!(std::fs::read_to_string(&stale).unwrap(), "old export");
         let _ = std::fs::remove_dir_all(&root);
     }
 

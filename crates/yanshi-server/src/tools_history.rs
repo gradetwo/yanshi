@@ -425,18 +425,36 @@ pub(super) fn collect_gestures(
 ) -> (Vec<Gesture>, usize) {
     let mut gestures: Vec<Gesture> = Vec::new();
     let mut ignored: usize = 0;
-    let alive: std::collections::HashSet<String> = document
-        .state()
-        .alive_objects()
-        .iter()
-        .map(|object| object.id.clone())
-        .collect();
     let all_atoms = document.log().atoms();
     let suppressed = yanshi_core::compute_suppressed(all_atoms);
+    // Track the latest Revert seq that suppressed each atom so redo restores in exact reverse-undo order (LIFO).
+    let mut revert_seq_by_target: std::collections::HashMap<String, u64> =
+        std::collections::HashMap::new();
+    for atom in all_atoms {
+        if atom.kind == yanshi_core::AtomKind::Revert {
+            if let Some(target) = atom
+                .payload
+                .get("target_atom")
+                .or_else(|| atom.payload.get("atom_id"))
+                .and_then(Value::as_str)
+            {
+                let entry = revert_seq_by_target.entry(target.to_owned()).or_insert(0);
+                if atom.seq > *entry {
+                    *entry = atom.seq;
+                }
+            }
+        }
+    }
     let mut atoms: Vec<&yanshi_core::Atom> = all_atoms.iter().collect();
     atoms.sort_by_key(|atom| atom.seq);
     for atom in atoms.iter().rev() {
-        if atom.kind == yanshi_core::AtomKind::CreateDocument {
+        if matches!(
+            atom.kind,
+            yanshi_core::AtomKind::CreateDocument
+                | yanshi_core::AtomKind::Revert
+                | yanshi_core::AtomKind::Reapply
+                | yanshi_core::AtomKind::DeclareHead
+        ) {
             continue;
         }
         let entry = (atom.seq, atom.id.to_string(), format!("{:?}", atom.kind));
@@ -453,12 +471,8 @@ pub(super) fn collect_gestures(
             ignored += 1;
             continue;
         };
-        let current = if object.starts_with("mask:") {
-            !suppressed.contains(&atom.id)
-        } else {
-            alive.contains(&object)
-        };
-        let matches = if want_alive { current } else { !current };
+        let is_active = !suppressed.contains(&atom.id);
+        let matches = if want_alive { is_active } else { !is_active };
         if !matches {
             ignored += 1;
             continue;
@@ -470,16 +484,34 @@ pub(super) fn collect_gestures(
             _ => gestures.push((Some(object), vec![entry])),
         }
     }
+    if !want_alive {
+        // Order redoable gestures by most recently reverted first (descending revert seq).
+        gestures.sort_by(|(_, a), (_, b)| {
+            let ra = a
+                .iter()
+                .filter_map(|(_, id, _)| revert_seq_by_target.get(id).copied())
+                .max()
+                .unwrap_or(0);
+            let rb = b
+                .iter()
+                .filter_map(|(_, id, _)| revert_seq_by_target.get(id).copied())
+                .max()
+                .unwrap_or(0);
+            rb.cmp(&ra)
+        });
+    }
     (gestures, ignored)
 }
 
 pub(super) fn read_get_undo_status(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let document = open_doc(ctx)?;
     let (gestures, ignored) = collect_gestures(document, true);
+    let (redo_gestures, _) = collect_gestures(document, false);
     Ok(json!({
         "remaining_gestures": gestures.len(),
+        "redoable_gestures": redo_gestures.len(),
         "ignored_atoms": ignored,
-        "note": "只读查询：没有改动任何内容（与 undo_last 的 remaining_gestures 同源）",
+        "note": "只读查询：没有改动任何内容（与 undo_last / redo_last 同源）",
     }))
 }
 

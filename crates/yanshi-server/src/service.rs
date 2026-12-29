@@ -942,9 +942,6 @@ impl Workspace {
     /// **#11 路线 A 采样**：成功提交后调用。量度每笔都算（成本与
     fn attach_session_memory_sample(&mut self, result: &mut CommitResult) {
         self.session_commits += 1;
-        if self.session_commits % 16 != 0 && self.session_memory_last_level == "ok" {
-            return;
-        }
         let status = self.session_memory_status();
         if self.session_commits % 100 == 0 || status.level != self.session_memory_last_level {
             self.session_memory_last_level = status.level;
@@ -954,9 +951,6 @@ impl Workspace {
 
     /// **#11 路线 C 硬闸（单条）**：提交**之前**算量度，总量超过
     fn check_session_memory_hard_gate(&self) -> Result<()> {
-        if self.session_commits % 16 != 0 && self.session_memory_last_level == "ok" {
-            return Ok(());
-        }
         let status = self.session_memory_status();
         if status.total_bytes > status.hard_bytes {
             let journal: u64 = status.documents.iter().map(|doc| doc.journal_bytes).sum();

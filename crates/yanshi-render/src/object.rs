@@ -1213,14 +1213,15 @@ pub fn object_bbox_in(state: &yanshi_core::DocumentState, object: &Object) -> Op
     if object.object_type != yanshi_core::ObjectType::Instance {
         return object_bbox(object);
     }
-    let (primitive, transform) = resolve_instance(state, object)?;
+    let (_primitive, transform) = resolve_instance(state, object)?;
     let mut synthetic = object.clone();
-    synthetic.object_type = yanshi_core::ObjectType::Shape;
     synthetic.transform = transform;
     if let Some(master) = resolved_master(state, object) {
+        synthetic.object_type = master.object_type;
         synthetic.data = master.data.clone();
+    } else {
+        synthetic.object_type = yanshi_core::ObjectType::Shape;
     }
-    let _ = primitive;
     object_bbox(&synthetic)
 }
 

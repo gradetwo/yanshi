@@ -535,8 +535,8 @@ impl Renderer {
                                         seed
                                     };
                                     let patch_dims = (
-                                        bbox.w.max(1.0).round() as usize,
-                                        bbox.h.max(1.0).round() as usize,
+                                        (bbox.w.max(1.0).round() as usize).min(2048),
+                                        (bbox.h.max(1.0).round() as usize).min(2048),
                                     );
                                     let reference: Option<Vec<f32>> = if let Some((
                                         axis,
@@ -1429,8 +1429,9 @@ impl Renderer {
                         } else {
                             offset
                         };
-                        let sx = cx + stamp_offset.0 - origin.0 as f64;
-                        let sy = cy + stamp_offset.1 - origin.1 as f64;
+                        let inv_step = 1.0 / (layer_buffer.step().max(1) as f64);
+                        let sx = (cx + stamp_offset.0 - origin.0 as f64) * inv_step;
+                        let sy = (cy + stamp_offset.1 - origin.1 as f64) * inv_step;
                         let sampled = if smudging {
                             match sample_smudge_neighbourhood(&source, sx, sy) {
                                 Some(pixel) => pixel,

@@ -787,10 +787,13 @@ pub(super) fn try_execute_v4_physics_stroke(
         .is_some();
     let bristle_physics =
         bristle_physics_explicit.unwrap_or(has_v12_xieyi_param && !has_v2_core_preserve);
+    let has_three_tone_dip = args
+        .get("three_tone_dip")
+        .is_some_and(|v| !v.is_null());
     let use_reservoir = args
         .get("use_reservoir")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(has_three_tone_dip);
     let spectral_engine = args
         .get("spectral_engine")
         .and_then(Value::as_bool)
@@ -2044,6 +2047,11 @@ fn execute_v4_physics_stroke_inner(
     // 导出的 `rgba` 是精确反向增量 Delta（满足 (1-a_old)*(1-a_delta)=(1-a_new)）。
     // 若再用 `ink_wet_merge` 二次叠合增量 Delta，会导致高含水淡墨被二次截断甚至隐形；
     // 因此透明水墨 Delta 统一走精确光学 `ink_multiply` 还原物理层的 `a_new`（非湿墨上限处仍保持墨色叠加）。
+    let is_spectral_opaque = |name: &str| {
+        let km = yanshi_ink_physics::spectral_engine::km8::TileSlotSpec::from_pigment_name(name);
+        let s_avg = km.s_spec.iter().sum::<f32>() / (km.s_spec.len().max(1) as f32);
+        s_avg >= 0.35
+    };
     let dip_has_opaque_mineral = three_tone_dip_val
         .and_then(Value::as_object)
         .is_some_and(|dip| {
@@ -2052,10 +2060,15 @@ fn execute_v4_physics_stroke_inner(
                     .and_then(Value::as_array)
                     .and_then(|a| a.first())
                     .and_then(Value::as_str)
-                    .is_some_and(|name| PigmentPhysicsSpec::resolve(name).is_opaque_mineral)
+                    .is_some_and(|name| {
+                        PigmentPhysicsSpec::resolve(name).is_opaque_mineral
+                            || is_spectral_opaque(name)
+                    })
             })
         });
-    let is_opaque_mineral_stroke = resolved_pigment.is_opaque_mineral || dip_has_opaque_mineral;
+    let is_opaque_mineral_stroke = resolved_pigment.is_opaque_mineral
+        || is_spectral_opaque(&resolved_pigment.id)
+        || dip_has_opaque_mineral;
     let effective_blend = match blend_mode_str {
         Some("ink_wet_merge") if !is_opaque_mineral_stroke => Some("ink_multiply"),
         Some("ink_wet_merge") if use_spectral_engine && is_opaque_mineral_stroke => None,
@@ -2089,6 +2102,15 @@ fn execute_v4_physics_stroke_inner(
     }
     if let Some(oid) = args.get("object_id").and_then(Value::as_str) {
         import_args["object_id"] = json!(oid);
+    }
+    if let Some(gid) = args.get("group_id").and_then(Value::as_str) {
+        import_args["group_id"] = json!(gid);
+    }
+    if let Some(lbl) = args.get("label").and_then(Value::as_str) {
+        import_args["label"] = json!(lbl);
+    }
+    if let Some(clip) = args.get("clip_to_selection").and_then(Value::as_bool) {
+        import_args["clip_to_selection"] = json!(clip);
     }
     if let Some(wait) = args.get("wait_for_render").and_then(Value::as_bool) {
         import_args["wait_for_render"] = json!(wait);
@@ -3025,12 +3047,17 @@ pub(super) fn write_ink_wash_patch(ctx: &mut ToolContext<'_>, args: &Value) -> R
     let p_end = [mx + (pmax - mproj) * ax, my + (pmax - mproj) * ay];
 
     let blob = ctx.workspace.store().put(&rgba)?;
+    let km_wash = yanshi_ink_physics::spectral_engine::km8::TileSlotSpec::from_pigment_name(
+        &resolved_pigment.id,
+    );
+    let wash_s_avg = km_wash.s_spec.iter().sum::<f32>() / (km_wash.s_spec.len().max(1) as f32);
+    let is_opaque_mineral_wash = resolved_pigment.is_opaque_mineral || wash_s_avg >= 0.35;
     let effective_blend = match blend_mode_str {
-        Some("ink_wet_merge") if !resolved_pigment.is_opaque_mineral => Some("ink_multiply"),
+        Some("ink_wet_merge") if !is_opaque_mineral_wash => Some("ink_multiply"),
         Some("ink_wet_merge") => Some("ink_wet_merge"),
         Some("ink_multiply") => Some("ink_multiply"),
         Some(_) => None,
-        None if !resolved_pigment.is_opaque_mineral => Some("ink_multiply"),
+        None if !is_opaque_mineral_wash => Some("ink_multiply"),
         None => None,
     };
 
@@ -3057,6 +3084,15 @@ pub(super) fn write_ink_wash_patch(ctx: &mut ToolContext<'_>, args: &Value) -> R
     }
     if let Some(oid) = args.get("object_id").and_then(Value::as_str) {
         import_args["object_id"] = json!(oid);
+    }
+    if let Some(gid) = args.get("group_id").and_then(Value::as_str) {
+        import_args["group_id"] = json!(gid);
+    }
+    if let Some(lbl) = args.get("label").and_then(Value::as_str) {
+        import_args["label"] = json!(lbl);
+    }
+    if let Some(clip) = args.get("clip_to_selection").and_then(Value::as_bool) {
+        import_args["clip_to_selection"] = json!(clip);
     }
     if let Some(wait) = args.get("wait_for_render").and_then(Value::as_bool) {
         import_args["wait_for_render"] = json!(wait);
@@ -4589,7 +4625,8 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     "brush_slot": brush_slot,
                     "tip_ink": dip_tip_ink,
                     "belly_ink": dip_belly_ink,
-                    "water": water_load,
+                    "water_load": water_load,
+                    "tip_color": color,
                     "pigment_type": pigment_type,
                     "reshape_tip": reshape_tip
                 });
