@@ -65,6 +65,18 @@ pub enum BlendMode {
     Overlay,
     /// 柔光混合（柔和影棚补光与氛围色晕，不爆高光）。
     SoftLight,
+    /// 变暗（逐通道取最小，适合线稿叠加与暗部锁边）。
+    Darken,
+    /// 变亮（逐通道取最大，适合高光/星光通道合成）。
+    Lighten,
+    /// 颜色减淡（日漫强光晕、魔法火焰与逆光透射核心模式）。
+    ColorDodge,
+    /// 颜色加深（厚重暗部压色与焦墨烧灼感）。
+    ColorBurn,
+    /// 强光（高反差戏剧主光/轮廓光合成）。
+    HardLight,
+    /// 差值（反色标题动效、故障艺术与视觉差异对比）。
+    Difference,
 }
 
 /// 轨道蒙版（Track Matte）采样通道模式。
@@ -1133,6 +1145,12 @@ pub enum RevealKind {
     IrisCircle,
     /// 从画幅中线向左右对称展开（水墨手卷 / 广告卡片居中揭幕）。
     ScrollUnroll,
+    /// 12 点钟方向顺时针扇形扫描揭幕（表盘/雷达/转场）。
+    ClockWipe,
+    /// 45° 对角线斜切扫屏揭幕。
+    DiagonalWipe,
+    /// 水平百叶窗多条同步展开（8 条百叶）。
+    BlindsHorizontal,
 }
 
 /// 轨道动画揭示遮罩配置。
@@ -4275,6 +4293,107 @@ impl MotionPath {
         }
     }
 
+    /// 快捷生成三次贝塞尔平滑运动路径（标准 AE/SVG 曲线控制点）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn cubic_bezier(
+        p0: [f32; 2],
+        p1: [f32; 2],
+        p2: [f32; 2],
+        p3: [f32; 2],
+        samples: usize,
+        start_frame: f32,
+        end_frame: f32,
+        auto_orient: bool,
+    ) -> Self {
+        let n = samples.max(8);
+        let points = (0..=n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                let u = 1.0 - t;
+                let b0 = u * u * u;
+                let b1 = 3.0 * u * u * t;
+                let b2 = 3.0 * u * t * t;
+                let b3 = t * t * t;
+                [
+                    b0 * p0[0] + b1 * p1[0] + b2 * p2[0] + b3 * p3[0],
+                    b0 * p0[1] + b1 * p1[1] + b2 * p2[1] + b3 * p3[1],
+                ]
+            })
+            .collect();
+        Self {
+            points,
+            start_frame,
+            end_frame,
+            easing: Easing::EaseInOutCubic,
+            auto_orient,
+            orient_offset_deg: 0.0,
+            loop_path: false,
+        }
+    }
+
+    /// 快捷生成 8 字形（Lissajous / ∞）循环飘浮路径（适合萤火虫、蝴蝶、花灯与灵动悬浮）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn figure_eight(
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        samples: usize,
+        start_frame: f32,
+        end_frame: f32,
+        auto_orient: bool,
+    ) -> Self {
+        let n = samples.max(16);
+        let points = (0..=n)
+            .map(|i| {
+                let a = std::f32::consts::TAU * (i as f32) / (n as f32);
+                [cx + rx * a.sin(), cy + ry * (2.0 * a).sin() * 0.5]
+            })
+            .collect();
+        Self {
+            points,
+            start_frame,
+            end_frame,
+            easing: Easing::Linear,
+            auto_orient,
+            orient_offset_deg: 0.0,
+            loop_path: true,
+        }
+    }
+
+    /// 快捷生成任意起止角度圆弧/椭圆弧路径（适合飞鸟俯冲、抛物弧线与扇形绕飞）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc(
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        start_deg: f32,
+        sweep_deg: f32,
+        samples: usize,
+        start_frame: f32,
+        end_frame: f32,
+        auto_orient: bool,
+    ) -> Self {
+        let n = samples.max(8);
+        let points = (0..=n)
+            .map(|i| {
+                let deg = start_deg + sweep_deg * (i as f32 / n as f32);
+                let rad = deg.to_radians();
+                [cx + rx * rad.cos(), cy + ry * rad.sin()]
+            })
+            .collect();
+        Self {
+            points,
+            start_frame,
+            end_frame,
+            easing: Easing::EaseInOutSine,
+            auto_orient,
+            orient_offset_deg: 0.0,
+            loop_path: false,
+        }
+    }
+
     /// 快捷生成二次贝塞尔平滑飞行/跃动路径。
     #[allow(clippy::too_many_arguments)]
     pub fn quadratic_curve(
@@ -4497,5 +4616,26 @@ mod wiggle_tests {
         assert!((tr.effective_frame(0.0) - 20.0).abs() < 1e-3);
         assert!((tr.effective_frame(5.0) - 10.0).abs() < 1e-3);
         assert!((tr.effective_frame(10.0) - 0.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn analytical_motion_paths_sample_expected_endpoints() {
+        let bez = MotionPath::cubic_bezier([0.0, 0.0], [30.0, 90.0], [70.0, 90.0], [100.0, 0.0], 24, 0.0, 24.0, true);
+        let (x0, y0, _) = bez.sample(0.0).unwrap();
+        let (x1, y1, _) = bez.sample(24.0).unwrap();
+        assert!((x0 - 0.0).abs() < 1e-2 && (y0 - 0.0).abs() < 1e-2);
+        assert!((x1 - 100.0).abs() < 1e-2 && (y1 - 0.0).abs() < 1e-2);
+
+        let f8 = MotionPath::figure_eight(50.0, 50.0, 40.0, 30.0, 32, 0.0, 32.0, false);
+        let (fx0, fy0, _) = f8.sample(0.0).unwrap();
+        let (fxm, fym, _) = f8.sample(16.0).unwrap();
+        assert!((fx0 - 50.0).abs() < 1e-2 && (fy0 - 50.0).abs() < 1e-2);
+        assert!((fxm - 50.0).abs() < 1.5 && (fym - 50.0).abs() < 1.5);
+
+        let arc = MotionPath::arc(0.0, 0.0, 100.0, 100.0, 0.0, 90.0, 16, 0.0, 10.0, false);
+        let (ax0, ay0, _) = arc.sample(0.0).unwrap();
+        let (ax1, ay1, _) = arc.sample(10.0).unwrap();
+        assert!((ax0 - 100.0).abs() < 1e-2 && ay0.abs() < 1e-2);
+        assert!(ax1.abs() < 1e-2 && (ay1 - 100.0).abs() < 1e-2);
     }
 }

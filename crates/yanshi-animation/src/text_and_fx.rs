@@ -336,6 +336,15 @@ pub struct LayerEffects {
     /// 场景感知逆光包边渗透半径（像素，默认 6.0）。
     #[serde(default = "default_light_wrap_radius")]
     pub light_wrap_radius_px: f32,
+    /// 图层级故障色散/RGB 通道分离偏移距离（像素，0=关闭，推荐 2..12）。
+    #[serde(default)]
+    pub rgb_split_px: f32,
+    /// 图层级 RGB 通道分离方向角（度，默认 0° 水平分离）。
+    #[serde(default)]
+    pub rgb_split_angle_deg: f32,
+    /// 图层级马赛克/像素画量化块尺寸（像素，<=1.0 关闭，推荐 4..24）。
+    #[serde(default)]
+    pub pixelate_px: f32,
 }
 
 fn default_light_wrap_radius() -> f32 { 6.0 }
@@ -408,6 +417,8 @@ impl LayerEffects {
             && self.defringe_strength < 0.01
             && self.smear.is_none()
             && self.light_wrap < 0.01
+            && self.rgb_split_px < 0.25
+            && self.pixelate_px <= 1.0
     }
 
     #[must_use]
@@ -439,6 +450,8 @@ impl LayerEffects {
             || self.chroma_key.is_some()
             || self.defringe_strength >= 0.01
             || self.rim_light.is_some_and(|r| !r.follow_point_light)
+            || self.rgb_split_px >= 0.25
+            || self.pixelate_px > 1.0
     }
 }
 
@@ -1665,6 +1678,98 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
 }
 
 /// 对图层缓冲原地应用 `LayerEffects`（模糊、投影、外发光）。
+
+/// 图层级马赛克/像素画量化（按 `block_px × block_px` 块求 RGBA 均值）。
+pub fn apply_pixelate_in_place(buf: &mut [u8], w: u32, h: u32, block_px: f32) {
+    let blk = (block_px.round() as usize).clamp(2, 128);
+    let wi = w as usize;
+    let hi = h as usize;
+    if wi == 0 || hi == 0 || buf.len() < wi * hi * 4 {
+        return;
+    }
+    let mut by = 0usize;
+    while by < hi {
+        let y1 = (by + blk).min(hi);
+        let mut bx = 0usize;
+        while bx < wi {
+            let x1 = (bx + blk).min(wi);
+            let mut sr = 0u64;
+            let mut sg = 0u64;
+            let mut sb = 0u64;
+            let mut sa = 0u64;
+            let mut cnt = 0u64;
+            for y in by..y1 {
+                for x in bx..x1 {
+                    let o = (y * wi + x) * 4;
+                    let a = u64::from(buf[o + 3]);
+                    sr += u64::from(buf[o]) * a;
+                    sg += u64::from(buf[o + 1]) * a;
+                    sb += u64::from(buf[o + 2]) * a;
+                    sa += a;
+                    cnt += 1;
+                }
+            }
+            let avg_a = if cnt > 0 { (sa / cnt) as u8 } else { 0 };
+            let (avg_r, avg_g, avg_b) = if sa > 0 {
+                ((sr / sa) as u8, (sg / sa) as u8, (sb / sa) as u8)
+            } else {
+                (0, 0, 0)
+            };
+            for y in by..y1 {
+                for x in bx..x1 {
+                    let o = (y * wi + x) * 4;
+                    buf[o] = avg_r;
+                    buf[o + 1] = avg_g;
+                    buf[o + 2] = avg_b;
+                    buf[o + 3] = avg_a;
+                }
+            }
+            bx = x1;
+        }
+        by = y1;
+    }
+}
+
+/// 图层级 RGB 通道故障色散分离（R 沿 `+dir` 偏移，B 沿 `-dir` 偏移，保留三通道最大 Alpha 覆盖）。
+pub fn apply_rgb_split_in_place(buf: &mut [u8], w: u32, h: u32, offset_px: f32, angle_deg: f32) {
+    let wi = w as usize;
+    let hi = h as usize;
+    if wi < 2 || hi < 2 || buf.len() < wi * hi * 4 {
+        return;
+    }
+    let rad = angle_deg.to_radians();
+    let dx = (offset_px.clamp(0.0, 64.0) * rad.cos()).round() as i32;
+    let dy = (offset_px.clamp(0.0, 64.0) * rad.sin()).round() as i32;
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    let src = buf.to_vec();
+    let sample = |x: i32, y: i32| -> [u8; 4] {
+        if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+            return [0, 0, 0, 0];
+        }
+        let o = ((y as usize) * wi + (x as usize)) * 4;
+        [src[o], src[o + 1], src[o + 2], src[o + 3]]
+    };
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let pr = sample(x - dx, y - dy);
+            let pg = sample(x, y);
+            let pb = sample(x + dx, y + dy);
+            let a = pr[3].max(pg[3]).max(pb[3]);
+            let o = ((y as usize) * wi + (x as usize)) * 4;
+            if a == 0 {
+                buf[o..o + 4].copy_from_slice(&[0, 0, 0, 0]);
+            } else {
+                buf[o] = ((u32::from(pr[0]) * u32::from(pr[3])) / u32::from(a)).min(255) as u8;
+                buf[o + 1] = ((u32::from(pg[1]) * u32::from(pg[3])) / u32::from(a)).min(255) as u8;
+                buf[o + 2] = ((u32::from(pb[2]) * u32::from(pb[3])) / u32::from(a)).min(255) as u8;
+                buf[o + 3] = a;
+            }
+        }
+    }
+}
+
 pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEffects) {
     if !fx.has_static_effects() || w == 0 || h == 0 {
         return;
@@ -1713,6 +1818,16 @@ pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEf
         if !rim.follow_point_light {
             apply_rim_light_in_place(buf, w, h, rim, None);
         }
+    }
+
+    // 1.5 图层级马赛克/像素化块量化
+    if fx.pixelate_px > 1.0 {
+        apply_pixelate_in_place(buf, w, h, fx.pixelate_px);
+    }
+
+    // 1.6 图层级 RGB 通道故障色散分离
+    if fx.rgb_split_px >= 0.25 {
+        apply_rgb_split_in_place(buf, w, h, fx.rgb_split_px, fx.rgb_split_angle_deg);
     }
 
     // 1.8 若无镜面倒影，直接原地绘制角色脚底斜向地面投影 + Contact AO（零整画布拷贝）
@@ -2939,5 +3054,34 @@ mod tests {
         assert!(buf[foot_off + 3] > 60, "expected strong contact shadow/AO at feet, got alpha={}", buf[foot_off + 3]);
         let core_off = ((26 * w + 32) * 4) as usize;
         assert_eq!(buf[core_off + 3], 255);
+    }
+
+    #[test]
+    fn layer_effects_pixelate_and_rgb_split_modify_pixels() {
+        let mut buf = vec![0u8; 32 * 32 * 4];
+        for y in 8..24 {
+            for x in 8..24 {
+                let o = (y * 32 + x) * 4;
+                buf[o..o + 4].copy_from_slice(&[240, 200, 180, 255]);
+            }
+        }
+        let mut split_buf = buf.clone();
+        apply_rgb_split_in_place(&mut split_buf, 32, 32, 4.0, 0.0);
+        let o_right = (16 * 32 + 25) * 4;
+        assert!(split_buf[o_right] > 200 && split_buf[o_right + 2] == 0);
+        let o_left = (16 * 32 + 6) * 4;
+        assert!(split_buf[o_left + 2] > 150 && split_buf[o_left] == 0);
+
+        let mut pix_buf = vec![0u8; 16 * 16 * 4];
+        for y in 0..16 {
+            for x in 0..16 {
+                let o = (y * 16 + x) * 4;
+                let v = if (x + y) % 2 == 0 { 200 } else { 40 };
+                pix_buf[o..o + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        apply_pixelate_in_place(&mut pix_buf, 16, 16, 4.0);
+        assert_eq!(pix_buf[0..4], pix_buf[4..8]);
+        assert_eq!(pix_buf[0..4], pix_buf[(3 * 16 + 3) * 4..(3 * 16 + 3) * 4 + 4]);
     }
 }

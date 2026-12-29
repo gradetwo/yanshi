@@ -4595,6 +4595,30 @@ fn blend_channel_mode(mode: BlendMode, sc: f32, dc: f32) -> f32 {
             let res = (1.0 - 2.0 * s) * d * d + 2.0 * s * d;
             (res * 255.0).clamp(0.0, 255.0)
         }
+        BlendMode::Darken => sc.min(dc),
+        BlendMode::Lighten => sc.max(dc),
+        BlendMode::ColorDodge => {
+            if sc >= 254.5 {
+                255.0
+            } else {
+                ((dc * 255.0) / (255.0 - sc).max(1.0)).min(255.0)
+            }
+        }
+        BlendMode::ColorBurn => {
+            if sc <= 0.5 {
+                0.0
+            } else {
+                (255.0 - ((255.0 - dc) * 255.0) / sc.max(1.0)).max(0.0)
+            }
+        }
+        BlendMode::HardLight => {
+            if sc < 127.5 {
+                (2.0 * sc * dc / 255.0).min(255.0)
+            } else {
+                255.0 - (2.0 * (255.0 - sc) * (255.0 - dc) / 255.0)
+            }
+        }
+        BlendMode::Difference => (dc - sc).abs(),
     }
 }
 
@@ -4728,6 +4752,27 @@ fn apply_reveal_mask_in_place(buf: &mut [u8], w: u32, h: u32, mask: &RevealMask,
                     let dist = (xf - cx).abs();
                     let half = p * (cx + feather) - feather * 0.5;
                     smoothstep(half + feather * 0.5, half - feather * 0.5, dist)
+                }
+                RevealKind::ClockWipe => {
+                    let ang = (xf - cx).atan2(-(yf - cy)).rem_euclid(std::f32::consts::TAU)
+                        / std::f32::consts::TAU;
+                    let f_ang = (feather / (max_r.max(1.0) * std::f32::consts::TAU)).clamp(0.002, 0.2);
+                    let edge = p * (1.0 + f_ang) - f_ang * 0.5;
+                    smoothstep(edge + f_ang * 0.5, edge - f_ang * 0.5, ang)
+                }
+                RevealKind::DiagonalWipe => {
+                    let diag = (xf + yf) * 0.70710677;
+                    let max_d = (wf + hf) * 0.70710677;
+                    let edge = p * (max_d + feather) - feather * 0.5;
+                    smoothstep(edge + feather * 0.5, edge - feather * 0.5, diag)
+                }
+                RevealKind::BlindsHorizontal => {
+                    let slats = 8.0f32;
+                    let slat_h = (hf / slats).max(1.0);
+                    let local_y = yf.rem_euclid(slat_h);
+                    let f_local = feather.min(slat_h * 0.45);
+                    let edge = p * (slat_h + f_local) - f_local * 0.5;
+                    smoothstep(edge + f_local * 0.5, edge - f_local * 0.5, local_y)
                 }
             };
             let cov = if mask.invert { 1.0 - raw_cov } else { raw_cov };
@@ -7015,5 +7060,25 @@ mod batch_feature_tests {
         let f0 = engine.render_frame(0);
         assert!(f0[(32 * 64 + 48) * 4] > 200, "dot should be at x=48 on reversed frame 0");
         assert!(f0[(32 * 64 + 8) * 4] < 20, "dot should not be at x=8 on reversed frame 0");
+    }
+
+    #[test]
+    fn extended_blend_modes_and_new_reveal_masks_work() {
+        assert!((blend_channel_mode(BlendMode::Darken, 80.0, 200.0) - 80.0).abs() < 1e-3);
+        assert!((blend_channel_mode(BlendMode::Lighten, 80.0, 200.0) - 200.0).abs() < 1e-3);
+        assert!((blend_channel_mode(BlendMode::Difference, 80.0, 200.0) - 120.0).abs() < 1e-3);
+        assert!(blend_channel_mode(BlendMode::ColorDodge, 128.0, 128.0) > 250.0);
+        assert!(blend_channel_mode(BlendMode::ColorBurn, 128.0, 100.0) < 10.0);
+        assert!((blend_channel_mode(BlendMode::HardLight, 200.0, 100.0) - 187.84).abs() < 1.0);
+
+        let mut buf = vec![255u8; 64 * 64 * 4];
+        let mask = crate::timeline::RevealMask::new(
+            crate::timeline::RevealKind::ClockWipe,
+            AnimTrack::constant(0.5),
+            2.0,
+        );
+        apply_reveal_mask_in_place(&mut buf, 64, 64, &mask, 0.0);
+        assert!(buf[(32 * 64 + 56) * 4 + 3] > 200);
+        assert!(buf[(32 * 64 + 8) * 4 + 3] < 20);
     }
 }

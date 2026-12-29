@@ -69,6 +69,14 @@ pub enum Easing {
     PerceptualSpring { bounce: f32 },
     /// 重力弹跳落地曲线（模拟物体落地的衰减反弹）。
     Bounce,
+    /// 对称弹跳缓入缓出曲线。
+    EaseInOutBounce,
+    /// 阶梯分段缓动（类似 CSS `steps(count, start|end)`，适合机械跳字/定格动画）。
+    Steps {
+        count: u32,
+        #[serde(default)]
+        jump_start: bool,
+    },
 }
 
 impl Easing {
@@ -198,6 +206,21 @@ impl Easing {
             }
             Self::PerceptualSpring { bounce } => eval_perceptual_spring(t, bounce),
             Self::Bounce => eval_gravity_bounce(t),
+            Self::EaseInOutBounce => {
+                if t < 0.5 {
+                    (1.0 - eval_gravity_bounce(1.0 - 2.0 * t)) * 0.5
+                } else {
+                    (1.0 + eval_gravity_bounce(2.0 * t - 1.0)) * 0.5
+                }
+            }
+            Self::Steps { count, jump_start } => {
+                let n = count.max(1) as f32;
+                if jump_start {
+                    ((t * n).ceil() / n).clamp(0.0, 1.0)
+                } else {
+                    ((t * n).floor() / n).clamp(0.0, 1.0)
+                }
+            }
         }
     }
 }
@@ -555,6 +578,15 @@ impl<T: Interpolate> AnimTrack<T> {
         for k in &mut self.keyframes {
             k.frame += delta_frames;
         }
+    }
+
+    /// 围绕锚点帧 `pivot_frame` 按倍率 `factor` 等比拉伸或压缩所有关键帧时间（`factor > 1` 变慢，`0 < factor < 1` 加速）。
+    pub fn time_stretch(&mut self, factor: f32, pivot_frame: f32) {
+        let f = factor.max(1e-4);
+        for k in &mut self.keyframes {
+            k.frame = (pivot_frame + (k.frame - pivot_frame) * f).max(0.0);
+        }
+        self.keyframes.sort_by(|a, b| a.frame.total_cmp(&b.frame));
     }
 
     /// 按固定步长烘焙采样曲线为离散帧值表（适合导出预览、诊断或转其他引擎）。
@@ -1117,5 +1149,39 @@ mod curve_utility_tests {
         assert!((tr.keyframes[0].value - 0.0).abs() < 1e-5);
         assert!((tr.keyframes[2].value - 10.0).abs() < 1e-5);
         assert!(tr.keyframes[1].value < 60.0);
+    }
+}
+
+#[cfg(test)]
+mod steps_and_stretch_tests {
+    use super::*;
+
+    #[test]
+    fn steps_and_ease_in_out_bounce_evaluate_cleanly() {
+        let s_end = Easing::Steps { count: 4, jump_start: false };
+        assert!((s_end.eval(0.1) - 0.0).abs() < 1e-5);
+        assert!((s_end.eval(0.26) - 0.25).abs() < 1e-5);
+        assert!((s_end.eval(0.99) - 0.75).abs() < 1e-5);
+        assert!((s_end.eval(1.0) - 1.0).abs() < 1e-5);
+
+        let s_start = Easing::Steps { count: 4, jump_start: true };
+        assert!((s_start.eval(0.05) - 0.25).abs() < 1e-5);
+        assert!((s_start.eval(0.51) - 0.75).abs() < 1e-5);
+
+        assert!((Easing::EaseInOutBounce.eval(0.0) - 0.0).abs() < 1e-4);
+        assert!((Easing::EaseInOutBounce.eval(0.5) - 0.5).abs() < 1e-3);
+        assert!((Easing::EaseInOutBounce.eval(1.0) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn anim_track_time_stretch_scales_around_pivot() {
+        let mut tr = AnimTrack::constant(0.0f32);
+        tr.keyframes.clear();
+        tr.set_keyframe(10.0, 0.0, Easing::Linear);
+        tr.set_keyframe(20.0, 100.0, Easing::Linear);
+        tr.time_stretch(2.0, 10.0);
+        assert!((tr.keyframes[0].frame - 10.0).abs() < 1e-4);
+        assert!((tr.keyframes[1].frame - 30.0).abs() < 1e-4);
+        assert!((tr.sample(20.0) - 50.0).abs() < 1e-3);
     }
 }

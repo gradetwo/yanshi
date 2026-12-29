@@ -1743,7 +1743,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("z_index", Integer, false, "图层排序（越大越靠前，默认 10）"),
             param!("depth", Number, false, "景深深度（负=远景，0=主平面，正=近景，配合摄影机自动散焦）"),
             param!("parallax_factor", Number, false, "多平面视差系数（0=锁屏，0.35=远景，1.0=主平面，1.35=前景）"),
-            param!("blend_mode", String, false, "混合模式：src_over / multiply / screen / add / overlay / soft_light"),
+            param!("blend_mode", String, false, "混合模式：src_over / multiply / screen / add / overlay / soft_light / darken / lighten / color_dodge / color_burn / hard_light / difference"),
             param!("exposure", Any, false, "曝光表拍数：on_ones / on_twos / on_threes 或自定义整数 hold"),
             param!("transform", Any, false, "初始 2D 变换对象 {tx, ty, sx, sy, rot_deg, pivot_x, pivot_y, opacity}"),
             param!("visible", Boolean, false, "是否可见（默认 true）"),

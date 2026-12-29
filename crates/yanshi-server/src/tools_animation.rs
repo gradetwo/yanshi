@@ -371,6 +371,14 @@ fn parse_easing(val: Option<&Value>) -> Result<Easing> {
             "ease_out_back" | "back_out" | "overshoot" => Ok(Easing::EaseOutBack),
             "ease_in_out_back" | "back_in_out" => Ok(Easing::EaseInOutBack),
             "ease_out_elastic" | "elastic_out" | "elastic" => Ok(Easing::EaseOutElastic),
+            "ease_in_out_bounce" | "bounce_in_out" => Ok(Easing::EaseInOutBounce),
+            s if s.starts_with("steps:") => {
+                let rest = &s["steps:".len()..];
+                let mut parts = rest.split(':');
+                let cnt = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(4).max(1);
+                let jump_start = parts.next().is_some_and(|v| v == "start" || v == "jump_start");
+                Ok(Easing::Steps { count: cnt, jump_start })
+            }
             "spring" => Ok(Easing::PerceptualSpring { bounce: 0.25 }),
             "spring_snappy" => Ok(Easing::PerceptualSpring { bounce: 0.15 }),
             "spring_bouncy" => Ok(Easing::PerceptualSpring { bounce: 0.45 }),
@@ -421,6 +429,12 @@ fn parse_blend_mode(s: Option<&str>) -> BlendMode {
         Some("add" | "linear_dodge" | "plus") => BlendMode::Add,
         Some("overlay") => BlendMode::Overlay,
         Some("soft_light" | "softlight") => BlendMode::SoftLight,
+        Some("darken") => BlendMode::Darken,
+        Some("lighten") => BlendMode::Lighten,
+        Some("color_dodge" | "colordodge" | "dodge") => BlendMode::ColorDodge,
+        Some("color_burn" | "colorburn" | "burn") => BlendMode::ColorBurn,
+        Some("hard_light" | "hardlight") => BlendMode::HardLight,
+        Some("difference" | "diff") => BlendMode::Difference,
         _ => BlendMode::SrcOver,
     }
 }
@@ -722,10 +736,65 @@ fn parse_motion_path(val: Option<&Value>, fps: u32, total_frames: u32) -> Result
     let Some(obj) = v.as_object() else {
         return Err(err_detail!(InvalidArgument, "motion_path 必须是 JSON 对象"));
     };
+    let start_frame_pre = parse_frame_flexible(obj.get("start_frame"), fps, total_frames)?.unwrap_or(0.0);
+    let end_frame_pre = parse_frame_flexible(obj.get("end_frame"), fps, total_frames)?
+        .unwrap_or(total_frames.saturating_sub(1).max(1) as f32);
+    let auto_orient_pre = obj.get("auto_orient").and_then(Value::as_bool).unwrap_or(false);
+    if let Some(preset) = obj.get("preset").and_then(Value::as_str) {
+        let samples = obj.get("samples").and_then(Value::as_u64).unwrap_or(24) as usize;
+        let cx = obj.get("cx").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let cy = obj.get("cy").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let rx = obj.get("rx").and_then(Value::as_f64).unwrap_or(120.0) as f32;
+        let ry = obj.get("ry").and_then(Value::as_f64).unwrap_or(rx as f64) as f32;
+        let mut mp = match preset.trim().to_ascii_lowercase().as_str() {
+            "orbit" | "ellipse" => MotionPath::orbit_ellipse(cx, cy, rx, ry, samples, start_frame_pre, end_frame_pre, auto_orient_pre),
+            "figure_eight" | "infinity" | "lissajous" => MotionPath::figure_eight(cx, cy, rx, ry, samples, start_frame_pre, end_frame_pre, auto_orient_pre),
+            "arc" => {
+                let start_deg = obj.get("start_deg").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let sweep_deg = obj.get("sweep_deg").and_then(Value::as_f64).unwrap_or(180.0) as f32;
+                MotionPath::arc(cx, cy, rx, ry, start_deg, sweep_deg, samples, start_frame_pre, end_frame_pre, auto_orient_pre)
+            }
+            "cubic_bezier" | "bezier" => {
+                let pt = |k: &str, def: [f32; 2]| -> [f32; 2] {
+                    obj.get(k)
+                        .and_then(Value::as_array)
+                        .filter(|a| a.len() >= 2)
+                        .map(|a| [a[0].as_f64().unwrap_or(def[0] as f64) as f32, a[1].as_f64().unwrap_or(def[1] as f64) as f32])
+                        .unwrap_or(def)
+                };
+                MotionPath::cubic_bezier(
+                    pt("p0", [0.0, 0.0]),
+                    pt("p1", [60.0, -80.0]),
+                    pt("p2", [140.0, -80.0]),
+                    pt("p3", [200.0, 0.0]),
+                    samples,
+                    start_frame_pre,
+                    end_frame_pre,
+                    auto_orient_pre,
+                )
+            }
+            other => {
+                return Err(err_detail!(
+                    InvalidArgument,
+                    format!("未知 motion_path.preset `{other}`（支持 orbit / figure_eight / arc / cubic_bezier）")
+                ));
+            }
+        };
+        if obj.contains_key("easing") {
+            mp.easing = parse_easing(obj.get("easing"))?;
+        }
+        if let Some(off) = obj.get("orient_offset_deg").and_then(Value::as_f64) {
+            mp.orient_offset_deg = off as f32;
+        }
+        if let Some(lp) = obj.get("loop_path").and_then(Value::as_bool) {
+            mp.loop_path = lp;
+        }
+        return Ok(Some(mp));
+    }
     let pts_arr = obj.get("points").and_then(Value::as_array).ok_or_else(|| {
         err_detail!(
             InvalidArgument,
-            "motion_path.points 必须是二维点数组 [[x,y], ...]"
+            "motion_path 需提供 points 二维点数组 [[x,y], ...] 或 preset（orbit/figure_eight/arc/cubic_bezier）"
         )
     })?;
     let mut points = Vec::with_capacity(pts_arr.len());
@@ -794,6 +863,9 @@ fn parse_reveal_mask(val: Option<&Value>, fps: u32, total_frames: u32) -> Result
         "wipe_up" => RevealKind::WipeUp,
         "iris_circle" | "iris" => RevealKind::IrisCircle,
         "scroll_unroll" | "scroll" => RevealKind::ScrollUnroll,
+        "clock_wipe" | "clock" | "radial_wipe" => RevealKind::ClockWipe,
+        "diagonal_wipe" | "diagonal" => RevealKind::DiagonalWipe,
+        "blinds_horizontal" | "blinds" | "venetian" => RevealKind::BlindsHorizontal,
         other => {
             return Err(err_detail!(
                 InvalidArgument,
@@ -1038,6 +1110,20 @@ fn parse_layer_effects(val: Option<&Value>, fps: u32, total_frames: u32) -> Resu
             .and_then(Value::as_f64)
             .unwrap_or(8.0)
             .clamp(1.0, 64.0) as f32,
+        rgb_split_px: obj
+            .get("rgb_split_px")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 64.0) as f32,
+        rgb_split_angle_deg: obj
+            .get("rgb_split_angle_deg")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as f32,
+        pixelate_px: obj
+            .get("pixelate_px")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 128.0) as f32,
     })
 }
 
@@ -1648,6 +1734,12 @@ fn map_doc_blend_mode(raw: &str) -> BlendMode {
         "add" | "linear_dodge" | "plus" => BlendMode::Add,
         "overlay" => BlendMode::Overlay,
         "soft_light" | "softlight" => BlendMode::SoftLight,
+        "darken" => BlendMode::Darken,
+        "lighten" => BlendMode::Lighten,
+        "color_dodge" | "colordodge" | "dodge" => BlendMode::ColorDodge,
+        "color_burn" | "colorburn" | "burn" => BlendMode::ColorBurn,
+        "hard_light" | "hardlight" => BlendMode::HardLight,
+        "difference" | "diff" => BlendMode::Difference,
         _ => BlendMode::SrcOver,
     }
 }
