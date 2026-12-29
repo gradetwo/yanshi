@@ -1893,19 +1893,75 @@ pub fn synthesize_cel_inbetween(a: &AlignedCel, b: &AlignedCel, t: f32) -> Align
     let flow_ab = estimate_pyramidal_flow(&ua, &ub, uw, uh);
     let flow_ba = estimate_pyramidal_flow(&ub, &ua, uw, uh);
 
-    // 3. 双向光流扭曲 + 预乘 Alpha 融合 + 赛璐珞线条清晰度保持
-    let mut out = vec![0u8; uw * uh * 4];
+    // 3. 前向光流平流投射（Forward Flow Advection）：将不透明肢体的运动矢量投射到中点时刻 t，
+    // 彻底解决高速摆臂/迈腿中点处流场为零导致的半透明双影问题！
     let wi = uw as i32;
     let hi = uh as i32;
     let omt = 1.0 - t;
+    let mut mid_vx = vec![0.0f32; uw * uh];
+    let mut mid_vy = vec![0.0f32; uw * uh];
+    let mut mid_w = vec![0.0f32; uw * uh];
+
     for y in 0..uh {
         for x in 0..uw {
             let idx = y * uw + x;
-            // 结合正向与反向流场的对称中点速度，大幅降低遮挡重影
-            let (fab_x, fab_y) = flow_ab[idx];
-            let (fba_x, fba_y) = flow_ba[idx];
-            let vx = (fab_x - fba_x) * 0.5;
-            let vy = (fab_y - fba_y) * 0.5;
+            if ua[idx * 4 + 3] > 32 {
+                let (fx, fy) = flow_ab[idx];
+                let tx = (x as f32 + t * fx).round() as i32;
+                let ty = (y as f32 + t * fy).round() as i32;
+                for oy in -1..=1 {
+                    let ny = ty + oy;
+                    if ny < 0 || ny >= hi { continue; }
+                    for ox in -1..=1 {
+                        let nx = tx + ox;
+                        if nx < 0 || nx >= wi { continue; }
+                        let di = ny as usize * uw + nx as usize;
+                        let w = if ox == 0 && oy == 0 { 2.0 * omt } else { 0.6 * omt };
+                        mid_vx[di] += fx * w;
+                        mid_vy[di] += fy * w;
+                        mid_w[di] += w;
+                    }
+                }
+            }
+            if ub[idx * 4 + 3] > 32 {
+                let (bx, by) = flow_ba[idx];
+                let tx = (x as f32 + omt * bx).round() as i32;
+                let ty = (y as f32 + omt * by).round() as i32;
+                for oy in -1..=1 {
+                    let ny = ty + oy;
+                    if ny < 0 || ny >= hi { continue; }
+                    for ox in -1..=1 {
+                        let nx = tx + ox;
+                        if nx < 0 || nx >= wi { continue; }
+                        let di = ny as usize * uw + nx as usize;
+                        let w = if ox == 0 && oy == 0 { 2.0 * t } else { 0.6 * t };
+                        mid_vx[di] += (-bx) * w;
+                        mid_vy[di] += (-by) * w;
+                        mid_w[di] += w;
+                    }
+                }
+            }
+        }
+    }
+    let mut mid_flow: Vec<(f32, f32)> = (0..uw * uh)
+        .map(|i| {
+            if mid_w[i] > 1e-4 {
+                (mid_vx[i] / mid_w[i], mid_vy[i] / mid_w[i])
+            } else {
+                let (fab_x, fab_y) = flow_ab[i];
+                let (fba_x, fba_y) = flow_ba[i];
+                ((fab_x - fba_x) * 0.5, (fab_y - fba_y) * 0.5)
+            }
+        })
+        .collect();
+    box_blur_flow(&mut mid_flow, uw, uh, 2);
+
+    // 4. 基于平流中点流场的双向扭曲 + 抗重影清晰赛璐珞融合
+    let mut out = vec![0u8; uw * uh * 4];
+    for y in 0..uh {
+        for x in 0..uw {
+            let idx = y * uw + x;
+            let (vx, vy) = mid_flow[idx];
 
             let pa = sample_rgba_bilinear(&ua, wi, hi, x as f32 - t * vx, y as f32 - t * vy, false);
             let pb = sample_rgba_bilinear(&ub, wi, hi, x as f32 + omt * vx, y as f32 + omt * vy, false);
@@ -1916,7 +1972,8 @@ pub fn synthesize_cel_inbetween(a: &AlignedCel, b: &AlignedCel, t: f32) -> Align
             let w_b = ab * t;
             let w_sum = w_a + w_b;
             let di = idx * 4;
-            if w_sum <= 0.015 {
+            // 抑制低置信度半透明残影（仅当 A/B 对齐重合或单侧高置信度实心时输出不透明像素）
+            if w_sum <= 0.34 {
                 out[di + 3] = 0;
                 continue;
             }
@@ -1924,8 +1981,8 @@ pub fn synthesize_cel_inbetween(a: &AlignedCel, b: &AlignedCel, t: f32) -> Align
             out[di] = ((pa[0] * w_a + pb[0] * w_b) * inv_w).round().clamp(0.0, 255.0) as u8;
             out[di + 1] = ((pa[1] * w_a + pb[1] * w_b) * inv_w).round().clamp(0.0, 255.0) as u8;
             out[di + 2] = ((pa[2] * w_a + pb[2] * w_b) * inv_w).round().clamp(0.0, 255.0) as u8;
-            // 轻度 Alpha 清晰度收敛，保持传统手绘赛璐珞锐利轮廓
-            let a_sharp = ((w_sum - 0.08) / 0.84).clamp(0.0, 1.0);
+            // 赛璐珞硬朗轮廓收敛（0.34..0.68 平滑过渡至全实心 255，消除雾化重影）
+            let a_sharp = ((w_sum - 0.34) / 0.34).clamp(0.0, 1.0);
             out[di + 3] = (a_sharp * 255.0).round() as u8;
         }
     }
