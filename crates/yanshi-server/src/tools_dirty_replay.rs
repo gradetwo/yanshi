@@ -1382,11 +1382,18 @@ pub(super) fn read_inspect_replay_package(
 
     let resolved_path = crate::tools::guarded_output_path(ctx, &raw_path)
         .or_else(|_| {
-            crate::file_source::resolve_local_path(&raw_path, ctx.workspace.root_path(), 256 * 1024 * 1024)
-                .map(|(_, p)| p)
+            crate::file_source::resolve_local_path(
+                &raw_path,
+                ctx.workspace.root_path(),
+                256 * 1024 * 1024,
+            )
+            .map(|(_, p)| p)
         })
         .map_err(|e| {
-            crate::tools::err_detail!(PermissionDenied, format!("拒绝打开工作区或导出目录之外的回放包 {raw_path}：{e}"))
+            crate::tools::err_detail!(
+                PermissionDenied,
+                format!("拒绝打开工作区或导出目录之外的回放包 {raw_path}：{e}")
+            )
         })?;
     let file = std::fs::File::open(&resolved_path).map_err(|e| {
         crate::tools::err_detail!(PreconditionFailed, format!("打开回放包失败：{e}"))
@@ -1402,9 +1409,14 @@ pub(super) fn read_inspect_replay_package(
             crate::tools::err_detail!(PreconditionFailed, format!("回放包缺少 manifest.json：{e}"))
         })?;
         let mut buf = Vec::new();
-        mf.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut buf).map_err(|e| {
-            crate::tools::err_detail!(PreconditionFailed, format!("读取 manifest.json 失败：{e}"))
-        })?;
+        mf.take(MAX_MANIFEST_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| {
+                crate::tools::err_detail!(
+                    PreconditionFailed,
+                    format!("读取 manifest.json 失败：{e}")
+                )
+            })?;
         if buf.len() as u64 > MAX_MANIFEST_BYTES {
             return Err(crate::tools::err_detail!(
                 InvalidArgument,
@@ -1462,7 +1474,10 @@ pub(super) fn read_inspect_replay_package(
         if step.raw_bytes > MAX_PATCH_BYTES {
             return Err(crate::tools::err_detail!(
                 InvalidArgument,
-                format!("补丁 {} 声明的解压大小 {} 超过上限", step.file, step.raw_bytes)
+                format!(
+                    "补丁 {} 声明的解压大小 {} 超过上限",
+                    step.file, step.raw_bytes
+                )
             ));
         }
         let zf = archive.by_name(&step.file).map_err(|e| {
@@ -1472,12 +1487,14 @@ pub(super) fn read_inspect_replay_package(
             )
         })?;
         let mut zbuf = Vec::new();
-        zf.take((MAX_PATCH_BYTES as u64) + 1).read_to_end(&mut zbuf).map_err(|e| {
-            crate::tools::err_detail!(
-                PreconditionFailed,
-                format!("读取补丁 {} 失败：{e}", step.file)
-            )
-        })?;
+        zf.take((MAX_PATCH_BYTES as u64) + 1)
+            .read_to_end(&mut zbuf)
+            .map_err(|e| {
+                crate::tools::err_detail!(
+                    PreconditionFailed,
+                    format!("读取补丁 {} 失败：{e}", step.file)
+                )
+            })?;
         if zbuf.len() > MAX_PATCH_BYTES {
             return Err(crate::tools::err_detail!(
                 InvalidArgument,

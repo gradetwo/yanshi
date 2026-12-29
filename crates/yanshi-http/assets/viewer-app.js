@@ -8249,12 +8249,8 @@ async function commitRetouch() {
 }
 
 board.addEventListener("wheel", (event) => {
-  if (!state.docSize) return;
+  if (!kernelReady()) return;
   event.preventDefault();
-  const factor = event.deltaY < 0 ? 1.1 : (1 / 1.1);
-  state.zoom = Math.max(0.1, Math.min(16, (state.zoom || 1) * factor));
-  clampViewport();
-  renderViewport();
 }, { passive: false });
 
 function wantsPanEvent(event) {
@@ -9312,36 +9308,37 @@ function setupCanvasOpsMenu() {
     if (!op) return;
     try {
       if (op === "flip_h") {
-        await callTool("flip_canvas", { axis: "horizontal" });
+        await callTool("flip_canvas", { direction: "horizontal" });
       } else if (op === "flip_v") {
-        await callTool("flip_canvas", { axis: "vertical" });
+        await callTool("flip_canvas", { direction: "vertical" });
       } else if (op === "rotate_90" || op === "rotate_180" || op === "rotate_270") {
-        const angle = Number(op.split("_")[1]);
-        await callTool("rotate_canvas", { angle });
+        const degrees = Number(op.split("_")[1]);
+        await callTool("rotate_canvas", { degrees });
       } else if (op === "crop") {
-        const raw = window.prompt("裁剪画布 x,y,width,height（像素）：", `0,0,${state.width},${state.height}`);
+        const cur = state.docSize || { w: 1024, h: 1024 };
+        const raw = window.prompt("裁剪画布 x,y,w,h（像素）：", `0,0,${cur.w},${cur.h}`);
         if (!raw) return;
         const nums = raw.split(",").map((s) => Number(s.trim()));
-        if (nums.length !== 4 || nums.some((n) => !Number.isFinite(n))) return;
-        await callTool("crop_canvas", { x: nums[0], y: nums[1], width: nums[2], height: nums[3] });
+        if (nums.length !== 4 || nums.some((n) => !Number.isFinite(n)) || nums[2] <= 0 || nums[3] <= 0) return;
+        await callTool("crop_canvas", { region: { x: nums[0], y: nums[1], w: nums[2], h: nums[3] } });
       } else if (op === "scale") {
-        const raw = window.prompt("缩放画布 width,height（像素）：", `${state.width},${state.height}`);
+        const raw = window.prompt("缩放比例（如 0.5 或 2）：", "1");
         if (!raw) return;
-        const nums = raw.split(",").map((s) => Number(s.trim()));
-        if (nums.length !== 2 || nums.some((n) => !Number.isFinite(n) || n <= 0)) return;
-        await callTool("scale_canvas", { width: Math.round(nums[0]), height: Math.round(nums[1]) });
+        const scale = Number(raw.trim());
+        if (!Number.isFinite(scale) || scale <= 0) return;
+        await callTool("scale_canvas", { scale });
       } else if (op === "extend") {
         const raw = window.prompt("扩展画布边距 top,right,bottom,left（像素）：", "64,64,64,64");
         if (!raw) return;
         const nums = raw.split(",").map((s) => Number(s.trim()));
         if (nums.length !== 4 || nums.some((n) => !Number.isFinite(n))) return;
-        await callTool("extend_canvas", { top: nums[0], right: nums[1], bottom: nums[2], left: nums[3] });
+        await callTool("extend_canvas", { margins: { top: nums[0], right: nums[1], bottom: nums[2], left: nums[3] } });
       } else if (op === "transform_sel") {
         const raw = window.prompt("平移当前选区 dx,dy（像素）：", "0,0");
         if (!raw) return;
         const nums = raw.split(",").map((s) => Number(s.trim()));
         if (nums.length !== 2 || nums.some((n) => !Number.isFinite(n))) return;
-        await callTool("transform_selection", { selection_id: "latest", dx: nums[0], dy: nums[1] });
+        await callTool("transform_selection", { selection_id: "latest", translate: [nums[0], nums[1]] });
         await refreshSelectionHint();
       }
     } catch (error) {

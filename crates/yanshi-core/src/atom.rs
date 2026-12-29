@@ -298,8 +298,7 @@ fn payload_references_blob(value: &Value, key: Option<&str>, target: &BlobHash) 
             matches!(
                 key,
                 Some("blob_hash") | Some("blob") | Some("subset_blob") | Some("blobs")
-            )
-                && text.starts_with("sha256:")
+            ) && text.starts_with("sha256:")
                 && BlobHash::from_str(text).ok().as_ref() == Some(target)
         }
         _ => false,

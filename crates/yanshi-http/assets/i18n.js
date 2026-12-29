@@ -1,4 +1,14 @@
 const I18N_EN_TEXT = {
+  "画布操作…": "Canvas ops…",
+  "水平翻转画布": "Flip canvas horizontally",
+  "垂直翻转画布": "Flip canvas vertically",
+  "顺时针旋转 90°": "Rotate 90° CW",
+  "旋转 180°": "Rotate 180°",
+  "逆时针旋转 90°": "Rotate 90° CCW",
+  "裁剪画布…": "Crop canvas…",
+  "缩放画布…": "Scale canvas…",
+  "扩展画布边距…": "Extend canvas margins…",
+  "平移当前选区…": "Translate selection…",
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。":
     "The local kernel could not load this document, so this page switched to server rendering. The picture is normal; reload to try the local kernel again.",
   "范围遮罩": "Range mask",
@@ -606,6 +616,9 @@ const I18N_EN_TEXT = {
 
 };
 const I18N_EN_ATTR = {
+  "智能选区": "Smart select",
+  "画布与选区操作": "Canvas & selection operations",
+  "画布裁剪、旋转、翻转、缩放、扩展与选区变换": "Crop, rotate, flip, scale, extend canvas and transform selection",
   "缺省参数常常本就无效果；参数名拼错也会被照单收下（内核只校验它认识的键）。":
     "Default parameters often have no effect at all, and a misspelled parameter name is simply stored as-is (the kernel only validates keys it recognises).",
   "参考图": "Reference image",
@@ -885,6 +898,16 @@ const I18N_EN_ATTR_PATTERNS = [
 ];
 
 const I18N_FR_TEXT = {
+  "画布操作…": "Opérations toile…",
+  "水平翻转画布": "Retourner horizontalement",
+  "垂直翻转画布": "Retourner verticalement",
+  "顺时针旋转 90°": "Pivoter 90° horaire",
+  "旋转 180°": "Pivoter 180°",
+  "逆时针旋转 90°": "Pivoter 90° antihoraire",
+  "裁剪画布…": "Recadrer la toile…",
+  "缩放画布…": "Redimensionner la toile…",
+  "扩展画布边距…": "Étendre les marges…",
+  "平移当前选区…": "Déplacer la sélection…",
   "墨量": "Encre",
   "舔笔刮墨": "Essuyer",
   "蘸墨": "Tremper",
@@ -1436,6 +1459,9 @@ const I18N_FR_TEXT = {
 
 };
 const I18N_FR_ATTR = {
+  "智能选区": "Sélection intelligente",
+  "画布与选区操作": "Opérations toile et sélection",
+  "画布裁剪、旋转、翻转、缩放、扩展与选区变换": "Recadrer, pivoter, retourner, redimensionner, étendre et transformer",
   "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "Machine à états de charge d'encre (Infinie par défaut ; cliquez sur Essuyer pour passer en charge limitée et obtenir du feibai avec un plancher de 12 % ; Tremper remplit à 100 %)",
   "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "Essuyer l'excès d'encre (-22 % humide, -10 % sec, plancher 12 %)",
   "重新蘸墨回满 100%": "Recharger l'encre à 100 %",
@@ -1662,6 +1688,16 @@ const I18N_FR_ATTR_PATTERNS = [
 ];
 
 const I18N_ES_TEXT = {
+  "画布操作…": "Operaciones de lienzo…",
+  "水平翻转画布": "Voltear lienzo horizontalmente",
+  "垂直翻转画布": "Voltear lienzo verticalmente",
+  "顺时针旋转 90°": "Rotar 90° horario",
+  "旋转 180°": "Rotar 180°",
+  "逆时针旋转 90°": "Rotar 90° antihorario",
+  "裁剪画布…": "Recortar lienzo…",
+  "缩放画布…": "Escalar lienzo…",
+  "扩展画布边距…": "Ampliar márgenes del lienzo…",
+  "平移当前选区…": "Mover selección actual…",
   "墨量": "Tinta",
   "舔笔刮墨": "Escurrir",
   "蘸墨": "Cargar",
@@ -2213,6 +2249,9 @@ const I18N_ES_TEXT = {
 
 };
 const I18N_ES_ATTR = {
+  "智能选区": "Selección inteligente",
+  "画布与选区操作": "Operaciones de lienzo y selección",
+  "画布裁剪、旋转、翻转、缩放、扩展与选区变换": "Recortar, rotar, voltear, escalar, ampliar lienzo y mover selección",
   "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "Máquina de estado de carga de tinta (Infinita por defecto; pulse Escurrir para pasar a carga finita y pincel seco con mínimo del 12 %; Cargar rellena al 100 %)",
   "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "Escurrir el exceso de tinta (-22 % húmedo, -10 % seco, mínimo 12 %)",
   "重新蘸墨回满 100%": "Recargar tinta al 100 %",
@@ -2439,6 +2478,16 @@ const I18N_ES_ATTR_PATTERNS = [
 ];
 
 const I18N_PT_TEXT = {
+  "画布操作…": "Operações da tela…",
+  "水平翻转画布": "Espelhar tela horizontalmente",
+  "垂直翻转画布": "Espelhar tela verticalmente",
+  "顺时针旋转 90°": "Girar 90° horário",
+  "旋转 180°": "Girar 180°",
+  "逆时针旋转 90°": "Girar 90° anti-horário",
+  "裁剪画布…": "Recortar tela…",
+  "缩放画布…": "Redimensionar tela…",
+  "扩展画布边距…": "Expandir margens da tela…",
+  "平移当前选区…": "Mover seleção atual…",
   "墨量": "Tinta",
   "舔笔刮墨": "Limpar pincel",
   "蘸墨": "Molhar",
@@ -2990,6 +3039,9 @@ const I18N_PT_TEXT = {
 
 };
 const I18N_PT_ATTR = {
+  "智能选区": "Seleção inteligente",
+  "画布与选区操作": "Operações de tela e seleção",
+  "画布裁剪、旋转、翻转、缩放、扩展与选区变换": "Recortar, girar, espelhar, redimensionar, expandir e transformar",
   "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "Máquina de estado de carga de tinta (Infinita por padrão; clique em Limpar pincel para alternar para carga finita e pincel seco com piso de 12%; Molhar recarrega para 100%)",
   "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "Remover excesso de tinta (-22% úmido, -10% seco, piso de 12%)",
   "重新蘸墨回满 100%": "Recarregar tinta para 100%",
@@ -3216,6 +3268,16 @@ const I18N_PT_ATTR_PATTERNS = [
 ];
 
 const I18N_JA_TEXT = {
+  "画布操作…": "キャンバス操作…",
+  "水平翻转画布": "キャンバスを左右反転",
+  "垂直翻转画布": "キャンバスを上下反転",
+  "顺时针旋转 90°": "時計回りに 90° 回転",
+  "旋转 180°": "180° 回転",
+  "逆时针旋转 90°": "反時計回りに 90° 回転",
+  "裁剪画布…": "キャンバスを切り抜き…",
+  "缩放画布…": "キャンバスを拡大・縮小…",
+  "扩展画布边距…": "キャンバス余白を拡張…",
+  "平移当前选区…": "選択範囲を移動…",
   "墨量": "含墨量",
   "舔笔刮墨": "墨を拭う",
   "蘸墨": "墨を含む",
@@ -3767,6 +3829,9 @@ const I18N_JA_TEXT = {
 
 };
 const I18N_JA_ATTR = {
+  "智能选区": "スマート選択",
+  "画布与选区操作": "キャンバス・選択範囲操作",
+  "画布裁剪、旋转、翻转、缩放、扩展与选区变换": "キャンバスの切り抜き・回転・反転・拡大縮小・拡張・選択範囲移動",
   "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "含墨ステートマシン（既定は無限墨。「墨を拭う」で有限墨に切り替わり渇筆・飛白を表現、下限 12% 保証。「墨を含む」で 100% 回復）",
   "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "余分な墨を拭う（湿潤時 -22%、乾燥時 -10%、下限 12%）",
   "重新蘸墨回满 100%": "墨を 100% まで含み直す",
@@ -3993,6 +4058,16 @@ const I18N_JA_ATTR_PATTERNS = [
 ];
 
 const I18N_KO_TEXT = {
+  "画布操作…": "캔버스 작업…",
+  "水平翻转画布": "캔버스 좌우 반전",
+  "垂直翻转画布": "캔버스 상하 반전",
+  "顺时针旋转 90°": "시계 방향 90° 회전",
+  "旋转 180°": "180° 회전",
+  "逆时针旋转 90°": "반시계 방향 90° 회전",
+  "裁剪画布…": "캔버스 자르기…",
+  "缩放画布…": "캔버스 크기 조정…",
+  "扩展画布边距…": "캔버스 여백 확장…",
+  "平移当前选区…": "선택 영역 이동…",
   "墨量": "먹량",
   "舔笔刮墨": "붓 닦기",
   "蘸墨": "먹 찍기",
@@ -4544,6 +4619,9 @@ const I18N_KO_TEXT = {
 
 };
 const I18N_KO_ATTR = {
+  "智能选区": "스마트 선택",
+  "画布与选区操作": "캔버스 및 선택 영역 작업",
+  "画布裁剪、旋转、翻转、缩放、扩展与选区变换": "캔버스 자르기, 회전, 반전, 크기 조정, 여백 확장 및 선택 이동",
   "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "먹량 상태 머신(기본 무한 먹; '붓 닦기' 클릭 시 유한 먹과 갈필·비백 모드로 전환, 최소 12% 유지; '먹 찍기'로 100% 충전)",
   "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "남은 먹 닦아내기(습윤 -22%, 건조 -10%, 최소 12% 유지)",
   "重新蘸墨回满 100%": "먹을 100%로 다시 채우기",
@@ -4770,6 +4848,16 @@ const I18N_KO_ATTR_PATTERNS = [
 ];
 
 const I18N_RU_TEXT = {
+  "画布操作…": "Операции с холстом…",
+  "水平翻转画布": "Отразить по горизонтали",
+  "垂直翻转画布": "Отразить по вертикали",
+  "顺时针旋转 90°": "Повернуть на 90° по часовой",
+  "旋转 180°": "Повернуть на 180°",
+  "逆时针旋转 90°": "Повернуть на 90° против часовой",
+  "裁剪画布…": "Обрезать холст…",
+  "缩放画布…": "Масштабировать холст…",
+  "扩展画布边距…": "Расширить поля холста…",
+  "平移当前选区…": "Сдвинуть выделение…",
   "墨量": "Тушь",
   "舔笔刮墨": "Отжать",
   "蘸墨": "Обмакнуть",
@@ -5321,6 +5409,9 @@ const I18N_RU_TEXT = {
 
 };
 const I18N_RU_ATTR = {
+  "智能选区": "Умное выделение",
+  "画布与选区操作": "Операции с холстом и выделением",
+  "画布裁剪、旋转、翻转、缩放、扩展与选区变换": "Обрезка, поворот, отражение, масштаб, расширение и сдвиг выделения",
   "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "Состояние запаса туши (по умолчанию Бесконечная; нажмите «Отжать» для конечного запаса и сухой кисти с минимумом 12%; «Обмакнуть» восполняет до 100%)",
   "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "Отжать лишнюю тушь (-22% влажная, -10% сухая, минимум 12%)",
   "重新蘸墨回满 100%": "Восполнить тушь до 100%",
@@ -5547,6 +5638,16 @@ const I18N_RU_ATTR_PATTERNS = [
 ];
 
 const I18N_DE_TEXT = {
+  "画布操作…": "Leinwand-Aktionen…",
+  "水平翻转画布": "Leinwand horizontal spiegeln",
+  "垂直翻转画布": "Leinwand vertikal spiegeln",
+  "顺时针旋转 90°": "Um 90° im Uhrzeigersinn drehen",
+  "旋转 180°": "Um 180° drehen",
+  "逆时针旋转 90°": "Um 90° gegen Uhrzeigersinn drehen",
+  "裁剪画布…": "Leinwand zuschneiden…",
+  "缩放画布…": "Leinwand skalieren…",
+  "扩展画布边距…": "Leinwandränder erweitern…",
+  "平移当前选区…": "Auswahl verschieben…",
   "墨量": "Tusche",
   "舔笔刮墨": "Abstreifen",
   "蘸墨": "Eintauchen",
@@ -6098,6 +6199,9 @@ const I18N_DE_TEXT = {
 
 };
 const I18N_DE_ATTR = {
+  "智能选区": "Smarte Auswahl",
+  "画布与选区操作": "Leinwand- und Auswahlaktionen",
+  "画布裁剪、旋转、翻转、缩放、扩展与选区变换": "Zuschneiden, Drehen, Spiegeln, Skalieren, Erweitern und Verschieben",
   "蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）": "Tuschevorrat-Zustandsautomat (standardmäßig Unendlich; Abstreifen wechselt zu begrenztem Vorrat & Trockenpinsel mit 12-%-Untergrenze; Eintauchen füllt auf 100 %)",
   "舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）": "Überschüssige Tusche abstreifen (-22 % nass, -10 % trocken, 12 % Minimum)",
   "重新蘸墨回满 100%": "Tusche auf 100 % nachfüllen",

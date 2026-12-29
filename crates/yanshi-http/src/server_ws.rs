@@ -71,7 +71,7 @@ pub(super) fn handle_websocket(
         .ok();
 
     let session = format!("session:ws:{}", yanshi_core::Ulid::new().encode());
-    let subscriber = {
+    let (subscriber, initial_head_seq) = {
         let Ok(mut workspace) = state.workspace.write() else {
             return Ok(());
         };
@@ -85,7 +85,10 @@ pub(super) fn handle_websocket(
             }
         }
         match workspace.document_mut(&doc_id) {
-            Ok(document) => document.subscribe(&session, PushChannel::WebSocket),
+            Ok(document) => (
+                document.subscribe(&session, PushChannel::WebSocket),
+                document.head_seq(),
+            ),
             Err(_) => return Ok(()),
         }
     };
@@ -108,6 +111,7 @@ pub(super) fn handle_websocket(
         let mut last_ping = std::time::Instant::now();
         let mut seen_epoch = initial_epoch;
         let mut seen_ver = initial_ver;
+        let mut last_sent_seq = initial_head_seq;
         let mut last_drain = std::time::Instant::now();
         let fallback_poll = Duration::from_millis(250);
         // Drain any events queued between subscribe and thread start on first iteration.
@@ -135,7 +139,12 @@ pub(super) fn handle_websocket(
                     }
                 }
             }
-            let cur_ver = push_state.event_notify.0.lock().map(|v| *v).unwrap_or(seen_ver);
+            let cur_ver = push_state
+                .event_notify
+                .0
+                .lock()
+                .map(|v| *v)
+                .unwrap_or(seen_ver);
             let cur_epoch = push_state.reload_epoch.load(Ordering::SeqCst);
             let need_drain = check_now
                 || cur_ver != seen_ver
@@ -154,13 +163,39 @@ pub(super) fn handle_websocket(
                 let Ok(document) = workspace.document_mut(&push_doc) else {
                     break;
                 };
+                let mut events = Vec::new();
                 if cur_epoch != seen_epoch {
                     seen_epoch = cur_epoch;
                     let fresh = document.subscribe(&push_session, PushChannel::WebSocket);
                     push_subscriber.store(fresh, std::sync::atomic::Ordering::SeqCst);
+                    for atom in document.log().iter().filter(|a| a.seq > last_sent_seq) {
+                        events.push(yanshi_server::BroadcastEvent::Atom {
+                            atom_id: atom.id.clone(),
+                            seq: atom.seq,
+                            kind: atom.kind,
+                            actor: atom.actor.clone(),
+                            session: atom.session.clone(),
+                            heavy: atom.is_heavy(),
+                            atom: Box::new(atom.clone()),
+                        });
+                    }
                 }
                 let subscriber = push_subscriber.load(std::sync::atomic::Ordering::SeqCst);
-                let events = document.broadcaster_mut().drain(subscriber);
+                for ev in document.broadcaster_mut().drain(subscriber) {
+                    if let yanshi_server::BroadcastEvent::Atom { seq, .. } = &ev {
+                        if *seq <= last_sent_seq {
+                            continue;
+                        }
+                    }
+                    events.push(ev);
+                }
+                for ev in &events {
+                    if let yanshi_server::BroadcastEvent::Atom { seq, .. } = ev {
+                        if *seq > last_sent_seq {
+                            last_sent_seq = *seq;
+                        }
+                    }
+                }
                 let overflowed = document.broadcaster_mut().take_overflowed(subscriber);
                 (events, overflowed)
             };
@@ -309,7 +344,17 @@ pub(super) fn handle_ws_message(
                     .workspace
                     .read()
                     .ok()
-                    .and_then(|ws| ws.document(doc_id).map(|doc| yanshi_server::CapabilityToken::parse(raw_token).ok().is_some_and(|tok| doc.authority().authorize(Some(&tok), TransportKind::Http, "").is_ok())))
+                    .and_then(|ws| {
+                        ws.document(doc_id).map(|doc| {
+                            yanshi_server::CapabilityToken::parse(raw_token)
+                                .ok()
+                                .is_some_and(|tok| {
+                                    doc.authority()
+                                        .authorize(Some(&tok), TransportKind::Http, "")
+                                        .is_ok()
+                                })
+                        })
+                    })
                     .unwrap_or(false);
                 if !valid {
                     let _ = send_json(
@@ -337,11 +382,10 @@ pub(super) fn handle_ws_message(
                             );
                             return;
                         };
-                        let mut context =
-                            ToolContext::new(&mut workspace, doc_id, actor, session)
-                                .with_owner(matches!(role, Role::Owner))
-                                .with_role(role)
-                                .with_wait_for_render(true, 500);
+                        let mut context = ToolContext::new(&mut workspace, doc_id, actor, session)
+                            .with_owner(matches!(role, Role::Owner))
+                            .with_role(role)
+                            .with_wait_for_render(true, 500);
                         state.registry.call(&mut context, name, &arguments)
                     }
                 }

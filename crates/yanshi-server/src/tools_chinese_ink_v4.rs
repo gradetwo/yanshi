@@ -98,13 +98,10 @@ fn active_v4_fingerprint(ctx: &ToolContext<'_>) -> u64 {
             fp ^= atom.seq.wrapping_mul(0x517C_C1B7_2722_0A95);
             fp = fp.rotate_left(13).wrapping_add(1);
         } else if atom.kind == AtomKind::ImportImage
-            && atom
-                .payload
-                .get("source")
-                .is_some_and(|st| {
-                    st.get("v4_physics_reservoir_slot").is_some()
-                        || st.get("v4_physics_stroke").is_some()
-                })
+            && atom.payload.get("source").is_some_and(|st| {
+                st.get("v4_physics_reservoir_slot").is_some()
+                    || st.get("v4_physics_stroke").is_some()
+            })
         {
             fp ^= atom.seq.wrapping_mul(0x94D0_49BB_1331_11EB);
             fp = fp.rotate_left(7).wrapping_add(3);
@@ -136,13 +133,10 @@ fn active_v4_atoms(ctx: &ToolContext<'_>) -> (u64, Vec<(u64, AtomKind, Value)>) 
             fp = fp.rotate_left(13).wrapping_add(1);
             out.push((atom.seq, atom.kind, atom.payload.clone()));
         } else if atom.kind == AtomKind::ImportImage
-            && atom
-                .payload
-                .get("source")
-                .is_some_and(|st| {
-                    st.get("v4_physics_reservoir_slot").is_some()
-                        || st.get("v4_physics_stroke").is_some()
-                })
+            && atom.payload.get("source").is_some_and(|st| {
+                st.get("v4_physics_reservoir_slot").is_some()
+                    || st.get("v4_physics_stroke").is_some()
+            })
         {
             fp ^= atom.seq.wrapping_mul(0x94D0_49BB_1331_11EB);
             fp = fp.rotate_left(7).wrapping_add(3);
@@ -789,9 +783,7 @@ pub(super) fn try_execute_v4_physics_stroke(
         .is_some();
     let bristle_physics =
         bristle_physics_explicit.unwrap_or(has_v12_xieyi_param && !has_v2_core_preserve);
-    let has_three_tone_dip = args
-        .get("three_tone_dip")
-        .is_some_and(|v| !v.is_null());
+    let has_three_tone_dip = args.get("three_tone_dip").is_some_and(|v| !v.is_null());
     let use_reservoir = args
         .get("use_reservoir")
         .and_then(Value::as_bool)

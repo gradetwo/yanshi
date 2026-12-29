@@ -901,7 +901,9 @@ pub(super) fn read_list_stashes(ctx: &mut ToolContext<'_>, _args: &Value) -> Res
         .workspace
         .stashes()
         .into_iter()
-        .filter(|stash| ctx.owner || matches!(ctx.role, crate::token::Role::Owner) || stash.doc_id == ctx.doc_id)
+        .filter(|stash| {
+            ctx.owner || matches!(ctx.role, crate::token::Role::Owner) || stash.doc_id == ctx.doc_id
+        })
         .map(|stash| {
             json!({
                 "stash_id": stash.id,

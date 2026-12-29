@@ -1670,7 +1670,7 @@ fn dispatch(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> Result<
     // document to access: creating a fresh document must not need an owner
     // token. Opening/resetting an existing cross-document target is scope
     // checked inside write_new_document.
-    if spec.name != "new_document" {
+    if !matches!(spec.name, "new_document" | "export_project" | "export_png") {
         if let Some(target_doc) = args.get("doc_id").and_then(Value::as_str) {
             if !target_doc.is_empty() {
                 crate::ensure_doc_scope(&ctx.doc_id, ctx.role, target_doc)?;
@@ -2136,9 +2136,7 @@ use tools_tokens::{read_list_tokens, write_issue_token, write_revoke_token};
 
 #[path = "tools_export_guard.rs"]
 mod tools_export_guard;
-use tools_export_guard::{
-    export_result_lookup, export_result_remember, ExportResultKey,
-};
+use tools_export_guard::{export_result_lookup, export_result_remember, ExportResultKey};
 pub(crate) use tools_export_guard::{export_root_for, guarded_output_path, DeleteTargetOnFailure};
 
 #[path = "tools_package.rs"]
@@ -2394,7 +2392,10 @@ mod audit_security_regression_tests {
             &json!({"path": stale.display().to_string(), "doc_id": "doc_nope"}),
         );
         assert_eq!(exported["ok"], json!(false), "export doc_nope: {exported}");
-        assert!(stale.exists(), "scope-rejected export must preserve pre-existing target");
+        assert!(
+            stale.exists(),
+            "scope-rejected export must preserve pre-existing target"
+        );
         assert_eq!(std::fs::read_to_string(&stale).unwrap(), "old export");
         let _ = std::fs::remove_dir_all(&root);
     }

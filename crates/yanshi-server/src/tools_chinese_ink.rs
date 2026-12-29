@@ -2267,7 +2267,11 @@ pub(super) fn record_wetness_snapshot_for_seq(doc_id: &str, layer_id: &str, seq:
     }
 }
 
-fn apply_wetness_snapshot(reg: &mut WetnessRegistry, key: &(String, String), snap: &WetnessSnapshot) {
+fn apply_wetness_snapshot(
+    reg: &mut WetnessRegistry,
+    key: &(String, String),
+    snap: &WetnessSnapshot,
+) {
     if let Some(map) = reg.maps.get_mut(key) {
         if map.grid_w == snap.grid_w && map.grid_h == snap.grid_h {
             map.cells.fill(0.0);

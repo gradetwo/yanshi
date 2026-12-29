@@ -3,6 +3,7 @@ export // **★ 声明必须与**实现分支数**一致 ✗ ★**（第 72 轮 
 const LOCAL_IMPLEMENTED = 192;
 
 let lastFold = null;
+let __activeReqToken = "";
 
 const __loaders = {
   wasm: () => import("/wasm/yanshi_wasm.js"),
@@ -1047,7 +1048,6 @@ export async function makeLocalApi(db) {
       return null;
     }
   }
-  let __activeReqToken = "";
   async function __serverAtoms(doc, reqToken) {
     try {
       const stats = (typeof window !== "undefined" && window.yanshiStats) || {};
@@ -3199,7 +3199,7 @@ async function withKernel(doc, fn) {
     if (path === "/get_preferences") {
       return json({ ok: true, preferences: await p1ReadPreferences(handle, body), server: false });
     }
-    if (path === "/list_effects" || path === "/api/effects") {
+    if (path === "/list_effects") {
       const localEffects = [
         { name: "brightness_contrast", kind: "adjustment", label: "亮度 / 对比度" },
         { name: "exposure", kind: "adjustment", label: "曝光" },
@@ -9421,9 +9421,20 @@ async function withKernel(doc, fn) {
                              || (body && body.region != null);
       const hasLayerParam = (q.get("layer_id") != null && q.get("layer_id") !== "")
                             || (body && typeof body.layer_id === "string" && body.layer_id.length > 0);
-      const canUseFullPngSnapshot = !rrWantsImage && !rawWantedTop && !hasRegionParam && !hasLayerParam && !q.get("probe");
       const { readSnapshot } = await import("./store.js");
-      const head = (await wrap(tx(handle, "docs", "readonly").get(doc)))?.seq ?? 0;
+      const docMeta = await wrap(tx(handle, "docs", "readonly").get(doc));
+      const head = docMeta?.seq ?? 0;
+      const docW = Number(docMeta?.width || 0);
+      const docH = Number(docMeta?.height || 0);
+      const reqRx = Number(q.get("x") ?? (body && body.region && body.region.x) ?? 0);
+      const reqRy = Number(q.get("y") ?? (body && body.region && body.region.y) ?? 0);
+      const reqRw = Number(q.get("w") ?? (body && body.region && body.region.w) ?? docW);
+      const reqRh = Number(q.get("h") ?? (body && body.region && body.region.h) ?? docH);
+      const regionCoversFull = docW > 0 && docH > 0
+        && Math.floor(reqRx) === 0 && Math.floor(reqRy) === 0
+        && Math.ceil(reqRw) >= docW && Math.ceil(reqRh) >= docH;
+      const canUseFullPngSnapshot = !rrWantsImage && !rawWantedTop && !hasLayerParam && !q.get("probe")
+        && (!hasRegionParam || regionCoversFull);
       const expected = Number(q.get("seq") ?? head);
       try { window.__expectedSeq = expected; window.__headSeq = head; } catch (e) {}
       if (canUseFullPngSnapshot) {
