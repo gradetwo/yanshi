@@ -3232,6 +3232,12 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                         cam.bg_pan_end_x = arr[1].as_f64().unwrap_or(0.0) as f32;
                     }
                 }
+                if let Some(arr) = args.get("bg_pan_y").and_then(Value::as_array) {
+                    if arr.len() >= 2 {
+                        cam.bg_pan_start_y = arr[0].as_f64().unwrap_or(0.0) as f32;
+                        cam.bg_pan_end_y = arr[1].as_f64().unwrap_or(0.0) as f32;
+                    }
+                }
                 if let Some(arr) = args.get("bg_zoom").and_then(Value::as_array) {
                     if arr.len() >= 2 {
                         cam.bg_zoom_start = (arr[0].as_f64().unwrap_or(1.0) as f32).clamp(0.5, 3.0);
@@ -3268,8 +3274,27 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 if let Some(v) = args.get("camera_ease").and_then(Value::as_bool) {
                     cam.camera_ease = v;
                 }
-                if let Some(v) = args.get("dandelion_count").and_then(Value::as_u64) {
+                if let Some(v) = args
+                    .get("particle_count")
+                    .or_else(|| args.get("dandelion_count"))
+                    .and_then(Value::as_u64)
+                {
                     cam.dandelion_count = (v as usize).min(120);
+                }
+                if let Some(arr) = args.get("particle_rgb").and_then(Value::as_array) {
+                    if arr.len() >= 3 {
+                        cam.particle_rgb = [
+                            arr[0].as_u64().unwrap_or(255).min(255) as u8,
+                            arr[1].as_u64().unwrap_or(250).min(255) as u8,
+                            arr[2].as_u64().unwrap_or(232).min(255) as u8,
+                        ];
+                    }
+                }
+                if let Some(v) = args.get("particle_vx").and_then(Value::as_f64) {
+                    cam.particle_vx = (v as f32).clamp(-600.0, 600.0);
+                }
+                if let Some(v) = args.get("particle_vy").and_then(Value::as_f64) {
+                    cam.particle_vy = (v as f32).clamp(-600.0, 600.0);
                 }
 
                 // 可选 B 层独立赛璐珞道具轨道（如独立飞舞的草帽）

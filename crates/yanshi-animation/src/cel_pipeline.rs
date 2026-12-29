@@ -1311,6 +1311,12 @@ pub struct CelMultiplaneCamera {
     /// 背景水平摇镜结束像素偏移（默认 0.0）。
     #[serde(default)]
     pub bg_pan_end_x: f32,
+    /// 背景垂直摇镜起始像素偏移（默认 0.0，适合仰望天空/高楼/坠落镜头）。
+    #[serde(default)]
+    pub bg_pan_start_y: f32,
+    /// 背景垂直摇镜结束像素偏移（默认 0.0）。
+    #[serde(default)]
+    pub bg_pan_end_y: f32,
     /// 镜头起始缩放倍数（默认 1.0）。
     #[serde(default = "default_one")]
     pub bg_zoom_start: f32,
@@ -1347,13 +1353,31 @@ pub struct CelMultiplaneCamera {
     /// 镜头推拉与摇镜是否启用 Hermite 缓入缓出（默认 true，消除机械匀速起停感）。
     #[serde(default = "default_true")]
     pub camera_ease: bool,
-    /// 夏风蒲公英/花瓣粒子数（0=关闭）。
+    /// 空气漂浮粒子数（0=关闭；蒲公英/落樱/落雪/火星等）。
     #[serde(default)]
     pub dandelion_count: usize,
+    /// 空气漂浮粒子颜色 RGB（默认暖白 [255, 252, 238]）。
+    #[serde(default = "default_particle_rgb")]
+    pub particle_rgb: [u8; 3],
+    /// 空气漂浮粒子水平基础速度 px/整段（默认 180.0；负向左、正向右）。
+    #[serde(default = "default_particle_vx")]
+    pub particle_vx: f32,
+    /// 空气漂浮粒子垂直基础速度 px/整段（默认 -28.0；正向下落、负向上飘）。
+    #[serde(default = "default_particle_vy")]
+    pub particle_vy: f32,
 }
 
 fn default_sway_freq() -> f32 {
     2.2
+}
+fn default_particle_rgb() -> [u8; 3] {
+    [255, 252, 238]
+}
+fn default_particle_vx() -> f32 {
+    180.0
+}
+fn default_particle_vy() -> f32 {
+    -28.0
 }
 
 fn default_one() -> f32 {
@@ -1371,6 +1395,8 @@ impl Default for CelMultiplaneCamera {
         Self {
             bg_pan_start_x: 0.0,
             bg_pan_end_x: 0.0,
+            bg_pan_start_y: 0.0,
+            bg_pan_end_y: 0.0,
             bg_zoom_start: 1.0,
             bg_zoom_end: 1.0,
             zoom_anchor_x: 0.5,
@@ -1384,6 +1410,9 @@ impl Default for CelMultiplaneCamera {
             fg_book_wind_sway_freq: default_sway_freq(),
             camera_ease: true,
             dandelion_count: 0,
+            particle_rgb: default_particle_rgb(),
+            particle_vx: default_particle_vx(),
+            particle_vy: default_particle_vy(),
         }
     }
 }
@@ -1392,6 +1421,8 @@ impl CelMultiplaneCamera {
     pub fn is_static(&self) -> bool {
         self.bg_pan_start_x.abs() < 1e-3
             && self.bg_pan_end_x.abs() < 1e-3
+            && self.bg_pan_start_y.abs() < 1e-3
+            && self.bg_pan_end_y.abs() < 1e-3
             && (self.bg_zoom_start - 1.0).abs() < 1e-4
             && (self.bg_zoom_end - 1.0).abs() < 1e-4
             && self.fg_book_drift_x.abs() < 1e-3
@@ -1437,6 +1468,7 @@ fn sample_rgba_bilinear(
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_bg_camera_frame(
     bg_rgba: &[u8],
     bg_w: u32,
@@ -1445,19 +1477,25 @@ fn render_bg_camera_frame(
     out_h: u32,
     zoom: f32,
     pan_x: f32,
+    pan_y: f32,
     anchor_x: f32,
     anchor_y: f32,
 ) -> Vec<u8> {
-    if bg_w == out_w && bg_h == out_h && (zoom - 1.0).abs() < 1e-4 && pan_x.abs() < 1e-3 {
+    if bg_w == out_w
+        && bg_h == out_h
+        && (zoom - 1.0).abs() < 1e-4
+        && pan_x.abs() < 1e-3
+        && pan_y.abs() < 1e-3
+    {
         return bg_rgba.to_vec();
     }
-    let mut out = vec![0u8; (out_w * out_h * 4) as usize];
+    let mut out = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
     let base_s = (out_w as f32 / bg_w.max(1) as f32).max(out_h as f32 / bg_h.max(1) as f32);
     let inv_s = 1.0 / (base_s * zoom.max(0.25));
     let ox_a = out_w as f32 * anchor_x;
     let oy_a = out_h as f32 * anchor_y;
     let bx_a = bg_w as f32 * anchor_x + pan_x;
-    let by_a = bg_h as f32 * anchor_y;
+    let by_a = bg_h as f32 * anchor_y + pan_y;
     let sw = bg_w as i32;
     let sh = bg_h as i32;
     for dy in 0..out_h {
@@ -1562,20 +1600,34 @@ fn overlay_fg_book(
     }
 }
 
-fn overlay_dandelion_breeze(frame: &mut [u8], w: u32, h: u32, t: f32, count: usize) {
-    if count == 0 {
+fn overlay_dandelion_breeze(
+    frame: &mut [u8],
+    w: u32,
+    h: u32,
+    t: f32,
+    count: usize,
+    rgb: [u8; 3],
+    base_vx: f32,
+    base_vy: f32,
+) {
+    if count == 0 || w == 0 || h == 0 || frame.len() < (w as usize) * (h as usize) * 4 {
         return;
     }
     let wi = w as i32;
     let hi = h as i32;
+    let pr = rgb[0] as f32;
+    let pg = rgb[1] as f32;
+    let pb = rgb[2] as f32;
     for k in 0..count {
         let kf = k as f32;
         let seed_x = ((kf * 0.371 + 0.13) % 1.0) * w as f32;
         let seed_y = ((kf * 0.619 + 0.07) % 0.85) * h as f32;
-        let speed_x = 180.0 + (k % 5) as f32 * 55.0;
+        let speed_scale = 0.78 + (k % 5) as f32 * 0.18;
+        let speed_x = base_vx * speed_scale;
+        let speed_y = base_vy * speed_scale;
         let phase = kf * 2.13;
         let cx = (seed_x + t * speed_x).rem_euclid(w as f32 + 40.0) - 20.0;
-        let cy = seed_y + (t * 4.5 + phase).sin() * 22.0 - t * 28.0;
+        let cy = (seed_y + (t * 4.5 + phase).sin() * 22.0 + t * speed_y).rem_euclid(h as f32 + 40.0) - 20.0;
         let rad = 2.0 + (k % 3) as f32 * 1.1;
         let ir = rad.ceil() as i32;
         let cxi = cx.round() as i32;
@@ -1597,9 +1649,9 @@ fn overlay_dandelion_breeze(frame: &mut [u8], w: u32, h: u32, t: f32, count: usi
                 let a = (1.0 - d) * (1.0 - d) * 0.72;
                 let di = ((py * wi + px) * 4) as usize;
                 let inv_a = 1.0 - a;
-                frame[di] = (255.0 * a + frame[di] as f32 * inv_a).min(255.0) as u8;
-                frame[di + 1] = (252.0 * a + frame[di + 1] as f32 * inv_a).min(255.0) as u8;
-                frame[di + 2] = (238.0 * a + frame[di + 2] as f32 * inv_a).min(255.0) as u8;
+                frame[di] = (pr * a + frame[di] as f32 * inv_a).min(255.0) as u8;
+                frame[di + 1] = (pg * a + frame[di + 1] as f32 * inv_a).min(255.0) as u8;
+                frame[di + 2] = (pb * a + frame[di + 2] as f32 * inv_a).min(255.0) as u8;
             }
         }
     }
@@ -2388,6 +2440,7 @@ pub fn render_multiplane_scene(
                     };
                     let zoom = camera.bg_zoom_start + (camera.bg_zoom_end - camera.bg_zoom_start) * ct;
                     let pan_x = camera.bg_pan_start_x + (camera.bg_pan_end_x - camera.bg_pan_start_x) * ct;
+                    let pan_y = camera.bg_pan_start_y + (camera.bg_pan_end_y - camera.bg_pan_start_y) * ct;
                     let bg_frame = render_bg_camera_frame(
                         bg_rgba,
                         bg_w,
@@ -2396,6 +2449,7 @@ pub fn render_multiplane_scene(
                         out_h,
                         zoom,
                         pan_x,
+                        pan_y,
                         camera.zoom_anchor_x,
                         camera.zoom_anchor_y,
                     );
@@ -2447,7 +2501,16 @@ pub fn render_multiplane_scene(
                         overlay_fg_book(&mut frame, out_w, out_h, book_rgba, bw, bh, zoom, pan_x, j.t, camera);
                     }
                     if camera.dandelion_count > 0 {
-                        overlay_dandelion_breeze(&mut frame, out_w, out_h, j.t, camera.dandelion_count);
+                        overlay_dandelion_breeze(
+                            &mut frame,
+                            out_w,
+                            out_h,
+                            j.t,
+                            camera.dandelion_count,
+                            camera.particle_rgb,
+                            camera.particle_vx,
+                            camera.particle_vy,
+                        );
                     }
                     apply_cel_film_photography(
                         &mut frame,
