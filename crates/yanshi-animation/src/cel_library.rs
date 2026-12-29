@@ -371,6 +371,30 @@ impl CelLibraryManifest {
         self.sequences.iter().find(|s| s.id == id)
     }
 
+    /// 校验清单内所有序列的帧文件是否存在、非空且无重复 ID，返回所有缺失或异常项列表。
+    pub fn validate_files(&self) -> Vec<String> {
+        let mut issues = Vec::new();
+        let root = Path::new(&self.root_dir);
+        let mut seen = std::collections::BTreeSet::new();
+        for seq in &self.sequences {
+            if !seen.insert(seq.id.as_str()) {
+                issues.push(format!("duplicate sequence id: {}", seq.id));
+            }
+            if seq.frame_paths.is_empty() {
+                issues.push(format!("sequence '{}' has zero frames", seq.id));
+                continue;
+            }
+            for i in 0..seq.frame_paths.len() {
+                if let Some(p) = seq.resolve_path(root, i) {
+                    if !p.exists() {
+                        issues.push(format!("missing frame {}[{}]: {}", seq.id, i, p.display()));
+                    }
+                }
+            }
+        }
+        issues
+    }
+
     /// 按标签筛选所有匹配的序列。
     pub fn find_by_tag(&self, tag: &str) -> Vec<&CelSequenceEntry> {
         self.sequences
@@ -830,5 +854,42 @@ mod tests {
         assert!((p_flip[0] - (1000.0 - 0.35 * 512.0)).abs() < 0.01);
         assert!((p_norm[1] - p_flip[1]).abs() < 0.01);
         assert!(entry.resolve_socket("nonexistent", 0, 512, 512, 0.0, 0.0, 1.0, false).is_none());
+    }
+
+    #[test]
+    fn validate_files_reports_missing_and_empty_sequences() {
+        let mut m = CelLibraryManifest::new("broken", "/nonexistent_yanshi_dir");
+        m.register(CelSequenceEntry {
+            id: "empty".into(),
+            category: "fx".into(),
+            character: None,
+            description: String::new(),
+            frame_paths: Vec::new(),
+            native_fps: 12.0,
+            default_hold_frames: 2,
+            default_mode: CelPlaybackMode::Once,
+            pivot_x: 0.5,
+            pivot_y: 1.0,
+            tags: Vec::new(),
+            sockets: Vec::new(),
+        });
+        m.register(CelSequenceEntry {
+            id: "missing_png".into(),
+            category: "fx".into(),
+            character: None,
+            description: String::new(),
+            frame_paths: vec!["nope_00.png".into()],
+            native_fps: 12.0,
+            default_hold_frames: 2,
+            default_mode: CelPlaybackMode::Once,
+            pivot_x: 0.5,
+            pivot_y: 1.0,
+            tags: Vec::new(),
+            sockets: Vec::new(),
+        });
+        let issues = m.validate_files();
+        assert_eq!(issues.len(), 2);
+        assert!(issues[0].contains("zero frames"));
+        assert!(issues[1].contains("missing frame"));
     }
 }

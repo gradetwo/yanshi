@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use yanshi_animation::{
     apply_cinema_grade, analyze_wav_visemes, load_image_rgba, render_deformed_cel_puppet,
     sample_bg_ambient_rgb, to_aligned_cel, AlignedCel, CelDrawBuf, CelExposureBeat,
-    CelLibraryManifest, CelPlaybackMode, PuppetDeformParams, Viseme,
+    CelLibraryManifest, CelPlaybackMode, CelSocket, PuppetDeformParams, Viseme,
 };
 
 const W: u32 = 1920;
@@ -130,8 +130,20 @@ fn load_sequence(manifest: &CelLibraryManifest, id: &str) -> Vec<AlignedCel> {
 
 fn main() {
     let manifest_path = format!("{ASSET_DIR}/rm_64_manifest_v2.json");
-    let manifest = CelLibraryManifest::load_json(Path::new(&manifest_path))
+    let mut manifest = CelLibraryManifest::load_json(Path::new(&manifest_path))
         .expect("load CelLibraryManifest");
+    let issues = manifest.validate_files();
+    assert!(issues.is_empty(), "manifest validation failed: {issues:?}");
+    // Register muzzle socket on Rick's portal-gun frames so the energy beam tracks automatically!
+    if let Some(rick_entry) = manifest.sequences.iter_mut().find(|s| s.id == "rick") {
+        rick_entry.sockets.push(
+            CelSocket::new("muzzle", 0.72, 0.36)
+                .with_frame(8, 0.74, 0.36)
+                .with_frame(9, 0.72, 0.36)
+                .with_frame(10, 0.74, 0.36)
+                .with_frame(11, 0.70, 0.38),
+        );
+    }
     println!(
         "[yanshi-rm-v2] Loaded CelLibraryManifest '{}' ({} sequences)",
         manifest.name,
@@ -392,8 +404,21 @@ fn main() {
             } else {
                 1.0
             };
-            let gx = 1188.0 + r_recoil_x * 0.6;
-            let gy = 594.0;
+            let [gx, gy] = manifest
+                .get("rick")
+                .and_then(|e| {
+                    e.resolve_socket(
+                        "muzzle",
+                        r_res.frame_index,
+                        r_cel.width,
+                        r_cel.height,
+                        1040.0 + r_recoil_x,
+                        998.0,
+                        1.24,
+                        r_res.flip_x,
+                    )
+                })
+                .unwrap_or([1188.0 + r_recoil_x * 0.6, 594.0]);
             let px = 1545.0;
             let py = 656.0;
             let tip_x = gx + (px - gx) * bu;
