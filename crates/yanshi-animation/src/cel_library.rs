@@ -513,54 +513,78 @@ pub fn normalize_cel_to_bbox(
     canvas_h: u32,
     alpha_thresh: u8,
 ) -> Vec<u8> {
-    let mut out = vec![0u8; (canvas_w * canvas_h * 4) as usize];
+    let mut out = vec![0u8; (canvas_w as usize) * (canvas_h as usize) * 4];
+    if w == 0 || h == 0 || canvas_w == 0 || canvas_h == 0 || rgba.len() < (w as usize) * (h as usize) * 4 {
+        return out;
+    }
     let Some((x0, y0, x1, y1)) = alpha_bbox(rgba, w, h, alpha_thresh) else {
         return out;
     };
     let cw = (x1 - x0 + 1).max(1) as f32;
     let ch = (y1 - y0 + 1).max(1) as f32;
-    let sc = 0.5 * (target_w as f32 / cw + target_h as f32 / ch);
+    let sc = (0.5 * (target_w as f32 / cw + target_h as f32 / ch)).max(1e-4);
+    let inv_sc = 1.0 / sc;
     let nw = (cw * sc).round().max(1.0) as u32;
     let nh = (ch * sc).round().max(1.0) as u32;
     let dst_x0 = (canvas_w as i32 - nw as i32) / 2;
     let dst_y0 = (canvas_h as i32 - nh as i32) / 2;
+    let wi = w as usize;
+    let cwi = canvas_w as usize;
+    let max_sx = (w - 1) as f32;
+    let max_sy = (h - 1) as f32;
+
+    // 预计算水平有效采样表，避免每行重复计算
+    let mut x_lut = Vec::with_capacity(nw as usize);
+    for dx in 0..nw {
+        let ox = dst_x0 + dx as i32;
+        if ox < 0 || ox >= canvas_w as i32 {
+            continue;
+        }
+        let fx = x0 as f32 + (dx as f32 + 0.5) * inv_sc - 0.5;
+        let sx0 = fx.floor().clamp(0.0, max_sx) as usize;
+        let sx1 = (sx0 + 1).min(wi - 1);
+        let tx = (fx - sx0 as f32).clamp(0.0, 1.0);
+        x_lut.push((ox as usize * 4, sx0 * 4, sx1 * 4, tx, 1.0 - tx));
+    }
 
     for dy in 0..nh {
         let oy = dst_y0 + dy as i32;
         if oy < 0 || oy >= canvas_h as i32 {
             continue;
         }
-        let fy = y0 as f32 + (dy as f32 + 0.5) / sc - 0.5;
-        let sy0 = fy.floor().clamp(0.0, (h - 1) as f32) as u32;
-        let sy1 = (sy0 + 1).min(h - 1);
+        let fy = y0 as f32 + (dy as f32 + 0.5) * inv_sc - 0.5;
+        let sy0 = fy.floor().clamp(0.0, max_sy) as usize;
+        let sy1 = (sy0 + 1).min((h - 1) as usize);
         let ty = (fy - sy0 as f32).clamp(0.0, 1.0);
-        for dx in 0..nw {
-            let ox = dst_x0 + dx as i32;
-            if ox < 0 || ox >= canvas_w as i32 {
+        let inv_ty = 1.0 - ty;
+        let row0 = sy0 * wi * 4;
+        let row1 = sy1 * wi * 4;
+        let dst_row = (oy as usize) * cwi * 4;
+
+        for &(ox_off, sx0_off, sx1_off, tx, inv_tx) in &x_lut {
+            let i00 = row0 + sx0_off;
+            let i10 = row0 + sx1_off;
+            let i01 = row1 + sx0_off;
+            let i11 = row1 + sx1_off;
+            let a00 = rgba[i00 + 3] as f32 * (inv_tx * inv_ty);
+            let a10 = rgba[i10 + 3] as f32 * (tx * inv_ty);
+            let a01 = rgba[i01 + 3] as f32 * (inv_tx * ty);
+            let a11 = rgba[i11 + 3] as f32 * (tx * ty);
+            let a_sum = a00 + a10 + a01 + a11;
+            if a_sum <= 0.25 {
                 continue;
             }
-            let fx = x0 as f32 + (dx as f32 + 0.5) / sc - 0.5;
-            let sx0 = fx.floor().clamp(0.0, (w - 1) as f32) as u32;
-            let sx1 = (sx0 + 1).min(w - 1);
-            let tx = (fx - sx0 as f32).clamp(0.0, 1.0);
-
-            let i00 = ((sy0 * w + sx0) * 4) as usize;
-            let i10 = ((sy0 * w + sx1) * 4) as usize;
-            let i01 = ((sy1 * w + sx0) * 4) as usize;
-            let i11 = ((sy1 * w + sx1) * 4) as usize;
-            let w00 = (1.0 - tx) * (1.0 - ty);
-            let w10 = tx * (1.0 - ty);
-            let w01 = (1.0 - tx) * ty;
-            let w11 = tx * ty;
-            let di = ((oy as u32 * canvas_w + ox as u32) * 4) as usize;
-            for c in 0..4 {
-                out[di + c] = (rgba[i00 + c] as f32 * w00
-                    + rgba[i10 + c] as f32 * w10
-                    + rgba[i01 + c] as f32 * w01
-                    + rgba[i11 + c] as f32 * w11)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
+            // 预乘 Alpha 双线性插值，避免透明赛璐璐缩放产生黑边
+            let inv_a = 1.0 / a_sum;
+            let di = dst_row + ox_off;
+            for c in 0..3 {
+                let pm = rgba[i00 + c] as f32 * a00
+                    + rgba[i10 + c] as f32 * a10
+                    + rgba[i01 + c] as f32 * a01
+                    + rgba[i11 + c] as f32 * a11;
+                out[di + c] = (pm * inv_a).round().clamp(0.0, 255.0) as u8;
             }
+            out[di + 3] = a_sum.round().clamp(0.0, 255.0) as u8;
         }
     }
     out
@@ -589,26 +613,36 @@ pub fn render_magenta_qa_sheet(
     let pad = 2u32.min(cell_px / 8);
     let inner = cell_px.saturating_sub(pad * 2).max(1);
     for (idx, &(cw, ch, rgba)) in cels.iter().enumerate() {
-        if cw == 0 || ch == 0 {
+        if cw == 0 || ch == 0 || rgba.len() < (cw as usize) * (ch as usize) * 4 {
             continue;
         }
         let r = idx as u32 / cols;
         let c = idx as u32 % cols;
-        let ox0 = c * cell_px + pad;
-        let oy0 = r * cell_px + pad;
-        for y in 0..inner {
-            let sy = (y as f32 * ch as f32 / inner as f32).floor().clamp(0.0, (ch - 1) as f32) as u32;
-            for x in 0..inner {
-                let sx = (x as f32 * cw as f32 / inner as f32).floor().clamp(0.0, (cw - 1) as f32) as u32;
-                let si = ((sy * cw + sx) * 4) as usize;
-                let a = rgba[si + 3] as f32 / 255.0;
-                if a <= 0.001 {
+        // 等比居中缩放，避免非正方形赛璐璐在品红 QA 拼图中被拉伸变形
+        let fit = (inner as f32 / cw as f32).min(inner as f32 / ch as f32);
+        let draw_w = ((cw as f32 * fit).round() as u32).clamp(1, inner);
+        let draw_h = ((ch as f32 * fit).round() as u32).clamp(1, inner);
+        let ox0 = c * cell_px + pad + (inner - draw_w) / 2;
+        let oy0 = r * cell_px + pad + (inner - draw_h) / 2;
+        let sx_step = cw as f32 / draw_w as f32;
+        let sy_step = ch as f32 / draw_h as f32;
+        for y in 0..draw_h {
+            let sy = (y as f32 * sy_step).floor().clamp(0.0, (ch - 1) as f32) as u32;
+            let src_row = (sy * cw) as usize * 4;
+            let dst_row = ((oy0 + y) * sw) as usize * 4;
+            for x in 0..draw_w {
+                let sx = (x as f32 * sx_step).floor().clamp(0.0, (cw - 1) as f32) as u32;
+                let si = src_row + (sx as usize) * 4;
+                let sa = rgba[si + 3];
+                if sa == 0 {
                     continue;
                 }
-                let di = (((oy0 + y) * sw + (ox0 + x)) * 4) as usize;
-                out[di] = (rgba[si] as f32 * a + 255.0 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+                let a = sa as f32 * (1.0 / 255.0);
+                let inv_a = 1.0 - a;
+                let di = dst_row + ((ox0 + x) as usize) * 4;
+                out[di] = (rgba[si] as f32 * a + 255.0 * inv_a).round().clamp(0.0, 255.0) as u8;
                 out[di + 1] = (rgba[si + 1] as f32 * a).round().clamp(0.0, 255.0) as u8;
-                out[di + 2] = (rgba[si + 2] as f32 * a + 255.0 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+                out[di + 2] = (rgba[si + 2] as f32 * a + 255.0 * inv_a).round().clamp(0.0, 255.0) as u8;
                 out[di + 3] = 255;
             }
         }

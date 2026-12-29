@@ -282,9 +282,17 @@ impl InkTrackRuntime {
             {
                 for x in x0..x1 {
                     let off = x * 4;
-                    let cr = work_row[off] as f32;
-                    let cg = work_row[off + 1] as f32;
-                    let cb = work_row[off + 2] as f32;
+                    let r_u8 = work_row[off];
+                    let g_u8 = work_row[off + 1];
+                    let b_u8 = work_row[off + 2];
+                    // 快路径：水墨画布大面积纯白留白直接零拷贝清零，跳过浮点计算
+                    if (r_u8 & g_u8 & b_u8) == 255 {
+                        out_row[off..off + 4].fill(0);
+                        continue;
+                    }
+                    let cr = r_u8 as f32;
+                    let cg = g_u8 as f32;
+                    let cb = b_u8 as f32;
                     let dr = (255.0 - cr) * (1.0 / 255.0);
                     let dg = (255.0 - cg) * (1.0 / 255.0);
                     let db = (255.0 - cb) * (1.0 / 255.0);
