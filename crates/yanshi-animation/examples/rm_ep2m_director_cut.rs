@@ -36,10 +36,12 @@ const ALIEN_BG: &str = "/dev/shm/rm_ep2m/bg_alien_clean.png";
 const WARP_BG: &str = "/dev/shm/rm_ep2m/bg_warp_clean.png";
 const WAV_IN: &str = "/dev/shm/rm_ep2m/ep2m_mix_120s.wav";
 const OUT_MP4: &str =
-    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_ep2m_directors_cut.mp4";
+    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_ep2m_synced_final.mp4";
 
 struct Img {
+    #[allow(dead_code)]
     w: u32,
+    #[allow(dead_code)]
     h: u32,
     px: Vec<u8>,
 }
@@ -207,6 +209,17 @@ fn render_warp_tunnel(src: &[u8], dst: &mut [u8], u: f32) {
     }
 }
 
+fn load_speaker_map(path: &str) -> Vec<(char, f32)> {
+    let text = std::fs::read_to_string(path).expect("read frame_speaker_24fps.json");
+    let v: serde_json::Value = serde_json::from_str(&text).expect("parse speaker json");
+    v.as_array().unwrap().iter().map(|it| {
+        let a = it.as_array().unwrap();
+        let ch = a[0].as_str().unwrap().chars().next().unwrap_or('-');
+        let e = a[1].as_f64().unwrap() as f32;
+        (ch, e)
+    }).collect()
+}
+
 fn load_sequence(manifest: &CelLibraryManifest, id: &str) -> Vec<AlignedCel> {
     let entry = manifest.get(id).unwrap_or_else(|| panic!("missing seq {id}"));
     let root = Path::new(&manifest.root_dir);
@@ -239,6 +252,7 @@ fn main() {
 
     let (sr, pcm) = read_wav_pcm16(WAV_IN);
     let visemes = analyze_wav_visemes(&pcm, sr, FPS);
+    let speaker_map = load_speaker_map("/dev/shm/rm_ep2m/frame_speaker_24fps.json");
 
     let bg_garage = load_bg(GARAGE_BG);
     let bg_alien = load_bg(ALIEN_BG);
@@ -355,12 +369,16 @@ fn main() {
         let in_alien = (55.60..95.80).contains(&t);
         let in_crisis = (68.50..95.80).contains(&t);
 
-        // Update lip-sync STRICTLY ON-2s (every 2 frames = 12fps)!
+        let (spk_ch, spk_e) = speaker_map.get(f as usize).copied().unwrap_or(('-', 0.0));
+        let r_vis = if spk_ch == 'R' && spk_e > 0.10 { vis } else { Viseme::Closed };
+        let m_vis = if spk_ch == 'M' && spk_e > 0.10 { vis } else { Viseme::Closed };
+
+        // Update lip-sync STRICTLY ON-2s (every 2 frames = 12fps), GATED BY TRUE F0 SPEAKER!
         if f % 2 == 0 {
             let br = eval_blink(t, 137);
             let bm = eval_blink(t, 42);
-            last_rick_lip = map_rick_lipsync(vis, br, t, (72.0..76.0).contains(&t));
-            last_morty_lip = map_morty_lipsync(vis, bm, in_crisis, t > 98.0);
+            last_rick_lip = map_rick_lipsync(r_vis, br, t, false);
+            last_morty_lip = map_morty_lipsync(m_vis, bm, in_crisis, t > 98.0);
         }
 
         let mut final_buf = vec![0u8; (W * H * 4) as usize];
@@ -382,30 +400,37 @@ fn main() {
 
         // 2. TRUE TV CLOSE-UP ON-2s LIP-SYNC CUTS (over real Yanshi DOF-blurred background!)
         //    These eliminate static wide-shot monotony AND deliver razor-sharp real lip-sync!
-        let cu_mode: Option<(&str, usize, bool)> = if (2.8..8.6).contains(&t) {
+        // EXACT F0-diarized close-up cuts (ZERO wrong-face lip-sync!):
+        let cu_mode: Option<(&str, usize, bool)> = if (2.5..9.5).contains(&t) {
             Some(("rick_lipsync", last_rick_lip, false))
-        } else if (8.6..14.8).contains(&t) {
+        } else if (13.0..14.5).contains(&t) {
             Some(("morty_lipsync", last_morty_lip, false))
-        } else if (19.0..23.2).contains(&t) {
+        } else if (18.0..24.0).contains(&t) {
             Some(("rick_lipsync", last_rick_lip, false))
-        } else if (23.2..27.8).contains(&t) {
+        } else if (24.5..28.0).contains(&t) {
             Some(("morty_lipsync", last_morty_lip, false))
-        } else if (38.0..43.2).contains(&t) {
+        } else if (40.5..45.0).contains(&t) {
             Some(("morty_lipsync", last_morty_lip, false))
-        } else if (43.2..48.2).contains(&t) {
+        } else if (46.0..48.5).contains(&t) {
+            Some(("morty_lipsync", last_morty_lip, false))
+        } else if (50.0..51.5).contains(&t) {
             Some(("rick_lipsync", last_rick_lip, false))
-        } else if (59.2..64.0).contains(&t) {
-            Some(("rick_lipsync", last_rick_lip, true))
-        } else if (64.0..68.2).contains(&t) {
+        } else if (56.5..58.0).contains(&t) {
             Some(("morty_lipsync", last_morty_lip, true))
-        } else if (72.5..76.5).contains(&t) {
+        } else if (61.0..62.5).contains(&t) {
             Some(("rick_lipsync", last_rick_lip, true))
-        } else if (78.0..83.0).contains(&t) {
+        } else if (62.5..65.0).contains(&t) {
             Some(("morty_lipsync", last_morty_lip, true))
-        } else if (101.0..106.2).contains(&t) {
+        } else if (70.5..77.5).contains(&t) {
+            Some(("morty_lipsync", last_morty_lip, true))
+        } else if (79.5..85.0).contains(&t) {
+            Some(("morty_lipsync", last_morty_lip, true))
+        } else if (98.0..99.5).contains(&t) {
             Some(("rick_lipsync", last_rick_lip, false))
-        } else if (106.2..110.5).contains(&t) {
+        } else if (105.0..107.5).contains(&t) {
             Some(("morty_lipsync", last_morty_lip, false))
+        } else if (107.5..111.0).contains(&t) {
+            Some(("rick_lipsync", last_rick_lip, false))
         } else {
             None
         };
