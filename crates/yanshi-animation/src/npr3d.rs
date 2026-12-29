@@ -1492,127 +1492,156 @@ fn rasterize_npr3d_internal(
                 continue;
             }
 
+            const INV_255: f32 = 1.0 / 255.0;
             let inv_z0 = 1.0 / v0[2];
             let inv_z1 = 1.0 / v1[2];
             let inv_z2 = 1.0 / v2[2];
+            let lit_norm = [
+                mat.lit_color[0] as f32 * INV_255,
+                mat.lit_color[1] as f32 * INV_255,
+                mat.lit_color[2] as f32 * INV_255,
+            ];
+            let sh_scale = (1.0 - 0.16 * (sboost - 1.0)).clamp(0.72, 1.08);
+            let sh_mul = [
+                mat.shade_color[0] as f32 * INV_255 * sh_scale,
+                mat.shade_color[1] as f32 * INV_255 * sh_scale,
+                mat.shade_color[2] as f32 * INV_255 * sh_scale,
+            ];
+            let flat_shade = [
+                mat.shade_color[0] as f32 * env_mul[0],
+                mat.shade_color[1] as f32 * env_mul[1],
+                mat.shade_color[2] as f32 * env_mul[2],
+            ];
+            let inv_toon_span = sboost / 0.14;
+            let do_rim = mat.rim_strength > 1e-3;
+            let cwi = canvas_w as usize;
+
+            let dw0_dx = (v1[1] - v2[1]) * inv_area;
+            let dw1_dx = (v2[1] - v0[1]) * inv_area;
+            let dw0_dy = (v2[0] - v1[0]) * inv_area;
+            let dw1_dy = (v0[0] - v2[0]) * inv_area;
+            let px_start = min_x as f32 + 0.5;
+            let py_start = min_y as f32 + 0.5;
+            let mut w0_row = ((v1[0] - px_start) * (v2[1] - py_start) - (v1[1] - py_start) * (v2[0] - px_start)) * inv_area;
+            let mut w1_row = ((v2[0] - px_start) * (v0[1] - py_start) - (v2[1] - py_start) * (v0[0] - px_start)) * inv_area;
 
             for y in min_y..=max_y {
-                let py = y as f32 + 0.5;
+                let mut w0 = w0_row;
+                let mut w1 = w1_row;
+                let row_idx = (y as usize) * cwi;
                 for x in min_x..=max_x {
-                    let px = x as f32 + 0.5;
-                    let w0 = ((v1[0] - px) * (v2[1] - py) - (v1[1] - py) * (v2[0] - px)) * inv_area;
-                    let w1 = ((v2[0] - px) * (v0[1] - py) - (v2[1] - py) * (v0[0] - px)) * inv_area;
                     let w2 = 1.0 - w0 - w1;
-                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
-                        continue;
-                    }
-                    let inv_z = w0 * inv_z0 + w1 * inv_z1 + w2 * inv_z2;
-                    let z = 1.0 / inv_z;
-                    let idx = (y as usize) * (canvas_w as usize) + (x as usize);
-                    if z >= zbuf[idx] {
-                        continue;
-                    }
+                    if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                        let inv_z = w0 * inv_z0 + w1 * inv_z1 + w2 * inv_z2;
+                        let z = 1.0 / inv_z;
+                        let idx = row_idx + (x as usize);
+                        if z < zbuf[idx] {
+                            // 透视校正重心权重
+                            let pw0 = w0 * inv_z0 * z;
+                            let pw1 = w1 * inv_z1 * z;
+                            let pw2 = w2 * inv_z2 * z;
 
-                    // 透视校正重心权重
-                    let pw0 = w0 * inv_z0 * z;
-                    let pw1 = w1 * inv_z1 * z;
-                    let pw2 = w2 * inv_z2 * z;
+                            // 采样贴图（含 Alpha 裁切：睫毛/眉毛/眼高光清晰不留黑框）
+                            let sampled = if let Some(t) = tex {
+                                let u = uv0[0] * pw0 + uv1[0] * pw1 + uv2[0] * pw2;
+                                let v = uv0[1] * pw0 + uv1[1] * pw1 + uv2[1] * pw2;
+                                let s = t.sample_bilinear(u, v);
+                                if s[3] < cutoff {
+                                    None
+                                } else {
+                                    Some((s[0] * lit_norm[0], s[1] * lit_norm[1], s[2] * lit_norm[2], s[3]))
+                                }
+                            } else {
+                                Some((
+                                    mat.lit_color[0] as f32,
+                                    mat.lit_color[1] as f32,
+                                    mat.lit_color[2] as f32,
+                                    mat.lit_color[3] as f32,
+                                ))
+                            };
 
-                    // 采样贴图（含 Alpha 裁切：睫毛/眉毛/眼高光清晰不留黑框）
-                    let (base_r, base_g, base_b, tex_a) = if let Some(t) = tex {
-                        let u = uv0[0] * pw0 + uv1[0] * pw1 + uv2[0] * pw2;
-                        let v = uv0[1] * pw0 + uv1[1] * pw1 + uv2[1] * pw2;
-                        let s = t.sample_bilinear(u, v);
-                        if s[3] < cutoff {
-                            continue;
+                            if let Some((base_r, base_g, base_b, tex_a)) = sampled {
+                                // 逐像素平滑法线插值（彻底消除低面数块状感）
+                                let n = normalize3([
+                                    n0[0] * pw0 + n1[0] * pw1 + n2[0] * pw2,
+                                    n0[1] * pw0 + n1[1] * pw1 + n2[1] * pw2,
+                                    n0[2] * pw0 + n1[2] * pw1 + n2[2] * pw2,
+                                ]);
+                                let ndl = dot3(n, light_dir);
+                                let t_raw = ((ndl - mat.shade_shift) * inv_toon_span + 0.5).clamp(0.0, 1.0);
+                                let toon = t_raw * t_raw * (3.0 - 2.0 * t_raw);
+                                let inv_toon = 1.0 - toon;
+                                // 将场景环境光色温注入受光面，避免冷白衣服在夕阳等暖场景里出戏
+                                let lit_r = base_r * env_mul[0];
+                                let lit_g = base_g * env_mul[1];
+                                let lit_b = base_b * env_mul[2];
+
+                                let (mut r, mut g, mut b) = if tex.is_some() {
+                                    // 贴图模式：暗面由 MToon shade_color 与 shade_boost 控制，不附加硬编码色偏
+                                    let sr = lit_r * sh_mul[0];
+                                    let sg = lit_g * sh_mul[1];
+                                    let sb = lit_b * sh_mul[2];
+                                    (
+                                        sr * inv_toon + lit_r * toon,
+                                        sg * inv_toon + lit_g * toon,
+                                        sb * inv_toon + lit_b * toon,
+                                    )
+                                } else {
+                                    (
+                                        flat_shade[0] * inv_toon + lit_r * toon,
+                                        flat_shade[1] * inv_toon + lit_g * toon,
+                                        flat_shade[2] * inv_toon + lit_b * toon,
+                                    )
+                                };
+
+                                if do_rim {
+                                    let wp = [
+                                        wp0[0] * pw0 + wp1[0] * pw1 + wp2[0] * pw2,
+                                        wp0[1] * pw0 + wp1[1] * pw1 + wp2[1] * pw2,
+                                        wp0[2] * pw0 + wp1[2] * pw1 + wp2[2] * pw2,
+                                    ];
+                                    let view_dir = normalize3(sub3(cam_pos, wp));
+                                    let fresnel = (1.0 - dot3(n, view_dir).max(0.0)).powf(2.8);
+                                    let rim_mask = ((ndl + 0.35).clamp(0.0, 1.0) * fresnel * mat.rim_strength).clamp(0.0, 0.72);
+                                    let inv_rim = 1.0 - rim_mask;
+                                    r = r * inv_rim + rim_color[0] as f32 * rim_mask;
+                                    g = g * inv_rim + rim_color[1] as f32 * rim_mask;
+                                    b = b * inv_rim + rim_color[2] as f32 * rim_mask;
+                                }
+
+                                zbuf[idx] = z;
+                                let p = idx * 4;
+                                rgba[p] = r.clamp(0.0, 255.0) as u8;
+                                rgba[p + 1] = g.clamp(0.0, 255.0) as u8;
+                                rgba[p + 2] = b.clamp(0.0, 255.0) as u8;
+                                rgba[p + 3] = tex_a.clamp(0.0, 255.0) as u8;
+                            }
                         }
-                        (
-                            s[0] * (mat.lit_color[0] as f32 / 255.0),
-                            s[1] * (mat.lit_color[1] as f32 / 255.0),
-                            s[2] * (mat.lit_color[2] as f32 / 255.0),
-                            s[3],
-                        )
-                    } else {
-                        (
-                            mat.lit_color[0] as f32,
-                            mat.lit_color[1] as f32,
-                            mat.lit_color[2] as f32,
-                            mat.lit_color[3] as f32,
-                        )
-                    };
-
-                    // 逐像素平滑法线插值（彻底消除低面数块状感）
-                    let n = normalize3([
-                        n0[0] * pw0 + n1[0] * pw1 + n2[0] * pw2,
-                        n0[1] * pw0 + n1[1] * pw1 + n2[1] * pw2,
-                        n0[2] * pw0 + n1[2] * pw1 + n2[2] * pw2,
-                    ]);
-                    let ndl = dot3(n, light_dir);
-                    let t_raw = ((ndl - mat.shade_shift) / (0.14 / sboost) + 0.5).clamp(0.0, 1.0);
-                    let toon = t_raw * t_raw * (3.0 - 2.0 * t_raw);
-                    // 将场景环境光色温注入受光面，避免冷白衣服在夕阳等暖场景里出戏
-                    let lit_r = base_r * env_mul[0];
-                    let lit_g = base_g * env_mul[1];
-                    let lit_b = base_b * env_mul[2];
-
-                    let (mut r, mut g, mut b) = if tex.is_some() {
-                        // 贴图模式：暗面乘以 MToon shade_color 并结合 shade_boost 拉开赛璐璐明暗层次
-                        let sh_scale = (1.0 - 0.16 * (sboost - 1.0)).clamp(0.72, 1.08);
-                        let sr = lit_r * (mat.shade_color[0] as f32 / 255.0) * sh_scale;
-                        let sg = lit_g * (mat.shade_color[1] as f32 / 255.0) * sh_scale * 0.96;
-                        let sb = lit_b * (mat.shade_color[2] as f32 / 255.0) * sh_scale * 1.02;
-                        (
-                            sr * (1.0 - toon) + lit_r * toon,
-                            sg * (1.0 - toon) + lit_g * toon,
-                            sb * (1.0 - toon) + lit_b * toon,
-                        )
-                    } else {
-                        (
-                            mat.shade_color[0] as f32 * env_mul[0] * (1.0 - toon) + lit_r * toon,
-                            mat.shade_color[1] as f32 * env_mul[1] * (1.0 - toon) + lit_g * toon,
-                            mat.shade_color[2] as f32 * env_mul[2] * (1.0 - toon) + lit_b * toon,
-                        )
-                    };
-
-                    if mat.rim_strength > 1e-3 {
-                        let wp = [
-                            wp0[0] * pw0 + wp1[0] * pw1 + wp2[0] * pw2,
-                            wp0[1] * pw0 + wp1[1] * pw1 + wp2[1] * pw2,
-                            wp0[2] * pw0 + wp1[2] * pw1 + wp2[2] * pw2,
-                        ];
-                        let view_dir = normalize3(sub3(cam_pos, wp));
-                        let fresnel = (1.0 - dot3(n, view_dir).max(0.0)).powf(2.8);
-                        let rim_mask = ((ndl + 0.35).clamp(0.0, 1.0) * fresnel * mat.rim_strength).clamp(0.0, 0.72);
-                        r = r * (1.0 - rim_mask) + rim_color[0] as f32 * rim_mask;
-                        g = g * (1.0 - rim_mask) + rim_color[1] as f32 * rim_mask;
-                        b = b * (1.0 - rim_mask) + rim_color[2] as f32 * rim_mask;
                     }
-
-                    zbuf[idx] = z;
-                    let p = idx * 4;
-                    rgba[p] = r.clamp(0.0, 255.0) as u8;
-                    rgba[p + 1] = g.clamp(0.0, 255.0) as u8;
-                    rgba[p + 2] = b.clamp(0.0, 255.0) as u8;
-                    rgba[p + 3] = tex_a.clamp(0.0, 255.0) as u8;
+                    w0 += dw0_dx;
+                    w1 += dw1_dx;
                 }
+                w0_row += dw0_dy;
+                w1_row += dw1_dy;
             }
         }
     }
 
-    // Pass 3: 柔和暖棕屏幕空间深度轮廓线（1px 精致番剧墨线，彻底告别反面膨胀的腋下黑块！）
+    // Pass 3: 原地屏幕空间深度轮廓线（仅读取 zbuf 邻域，无需整帧克隆 rgba）
     let out_col = [56.0f32, 36.0f32, 42.0f32];
-    let mut edge_rgba = rgba.clone();
+    let cwi = canvas_w as usize;
     for y in 1..(canvas_h.saturating_sub(1)) {
+        let row_idx = (y as usize) * cwi;
         for x in 1..(canvas_w.saturating_sub(1)) {
-            let idx = (y * canvas_w + x) as usize;
+            let idx = row_idx + (x as usize);
             let zc = zbuf[idx];
             if !zc.is_finite() {
                 continue;
             }
             let z_l = zbuf[idx - 1];
             let z_r = zbuf[idx + 1];
-            let z_u = zbuf[idx - canvas_w as usize];
-            let z_d = zbuf[idx + canvas_w as usize];
+            let z_u = zbuf[idx - cwi];
+            let z_d = zbuf[idx + cwi];
             let is_silhouette = !z_l.is_finite() || !z_r.is_finite() || !z_u.is_finite() || !z_d.is_finite();
             let dz = (z_l - zc).abs().min(1.0)
                 .max((z_r - zc).abs().min(1.0))
@@ -1627,13 +1656,14 @@ fn rasterize_npr3d_internal(
             };
             if edge_w > 0.01 {
                 let p = idx * 4;
-                edge_rgba[p] = (rgba[p] as f32 * (1.0 - edge_w) + out_col[0] * edge_w) as u8;
-                edge_rgba[p + 1] = (rgba[p + 1] as f32 * (1.0 - edge_w) + out_col[1] * edge_w) as u8;
-                edge_rgba[p + 2] = (rgba[p + 2] as f32 * (1.0 - edge_w) + out_col[2] * edge_w) as u8;
+                let inv_e = 1.0 - edge_w;
+                rgba[p] = (rgba[p] as f32 * inv_e + out_col[0] * edge_w) as u8;
+                rgba[p + 1] = (rgba[p + 1] as f32 * inv_e + out_col[1] * edge_w) as u8;
+                rgba[p + 2] = (rgba[p + 2] as f32 * inv_e + out_col[2] * edge_w) as u8;
             }
         }
     }
-    edge_rgba
+    rgba
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1663,28 +1693,36 @@ fn rasterize_flat_tri(
     let inv_z0 = 1.0 / v0[2];
     let inv_z1 = 1.0 / v1[2];
     let inv_z2 = 1.0 / v2[2];
+    let dw0_dx = (v1[1] - v2[1]) * inv_area;
+    let dw1_dx = (v2[1] - v0[1]) * inv_area;
+    let dw0_dy = (v2[0] - v1[0]) * inv_area;
+    let dw1_dy = (v0[0] - v2[0]) * inv_area;
+    let px_start = min_x as f32 + 0.5;
+    let py_start = min_y as f32 + 0.5;
+    let mut w0_row = ((v1[0] - px_start) * (v2[1] - py_start) - (v1[1] - py_start) * (v2[0] - px_start)) * inv_area;
+    let mut w1_row = ((v2[0] - px_start) * (v0[1] - py_start) - (v2[1] - py_start) * (v0[0] - px_start)) * inv_area;
+    let wi = w as usize;
 
     for y in min_y..=max_y {
-        let py = y as f32 + 0.5;
+        let mut w0 = w0_row;
+        let mut w1 = w1_row;
+        let row_idx = (y as usize) * wi;
         for x in min_x..=max_x {
-            let px = x as f32 + 0.5;
-            let w0 = ((v1[0] - px) * (v2[1] - py) - (v1[1] - py) * (v2[0] - px)) * inv_area;
-            let w1 = ((v2[0] - px) * (v0[1] - py) - (v2[1] - py) * (v0[0] - px)) * inv_area;
             let w2 = 1.0 - w0 - w1;
-            if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
-                continue;
+            if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                let z = 1.0 / (w0 * inv_z0 + w1 * inv_z1 + w2 * inv_z2);
+                let idx = row_idx + (x as usize);
+                if z < zbuf[idx] {
+                    zbuf[idx] = z;
+                    let p = idx * 4;
+                    rgba[p..p + 4].copy_from_slice(&color);
+                }
             }
-            let z = 1.0 / (w0 * inv_z0 + w1 * inv_z1 + w2 * inv_z2);
-            let idx = (y as usize) * (w as usize) + (x as usize);
-            if z < zbuf[idx] {
-                zbuf[idx] = z;
-                let p = idx * 4;
-                rgba[p] = color[0];
-                rgba[p + 1] = color[1];
-                rgba[p + 2] = color[2];
-                rgba[p + 3] = color[3];
-            }
+            w0 += dw0_dx;
+            w1 += dw1_dx;
         }
+        w0_row += dw0_dy;
+        w1_row += dw1_dy;
     }
 }
 

@@ -985,29 +985,48 @@ fn render_frame_maybe_scaled(
 
 fn scale_rgba_bilinear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
     let mut dst = vec![0u8; (dw as usize) * (dh as usize) * 4];
-    let sx_ratio = sw as f32 / dw.max(1) as f32;
-    let sy_ratio = sh as f32 / dh.max(1) as f32;
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < (sw as usize) * (sh as usize) * 4 {
+        return dst;
+    }
+    let sx_ratio = sw as f32 / dw as f32;
+    let sy_ratio = sh as f32 / dh as f32;
+    let swi = sw as usize;
+    let shi = sh as usize;
+    let dwi = dw as usize;
+    let max_x_i = sw as i32 - 1;
+    let max_y_i = sh as i32 - 1;
+
+    // 预计算水平采样坐标与权重表，避免每行重复计算
+    let mut x_lut = Vec::with_capacity(dwi);
+    for x in 0..dw {
+        let fx = (x as f32 + 0.5) * sx_ratio - 0.5;
+        let x0 = (fx.floor() as i32).clamp(0, max_x_i) as usize;
+        let x1 = (x0 + 1).min(swi - 1);
+        let wx = (fx - fx.floor()).clamp(0.0, 1.0);
+        x_lut.push((x0 * 4, x1 * 4, wx, 1.0 - wx));
+    }
+
     for y in 0..dh {
         let fy = (y as f32 + 0.5) * sy_ratio - 0.5;
-        let y0 = (fy.floor() as i32).clamp(0, sh as i32 - 1) as usize;
-        let y1 = (y0 + 1).min(sh as usize - 1);
+        let y0 = (fy.floor() as i32).clamp(0, max_y_i) as usize;
+        let y1 = (y0 + 1).min(shi - 1);
         let wy = (fy - fy.floor()).clamp(0.0, 1.0);
-        for x in 0..dw {
-            let fx = (x as f32 + 0.5) * sx_ratio - 0.5;
-            let x0 = (fx.floor() as i32).clamp(0, sw as i32 - 1) as usize;
-            let x1 = (x0 + 1).min(sw as usize - 1);
-            let wx = (fx - fx.floor()).clamp(0.0, 1.0);
+        let inv_wy = 1.0 - wy;
+        let row0 = y0 * swi * 4;
+        let row1 = y1 * swi * 4;
+        let dst_row = (y as usize) * dwi * 4;
 
-            let i00 = (y0 * sw as usize + x0) * 4;
-            let i10 = (y0 * sw as usize + x1) * 4;
-            let i01 = (y1 * sw as usize + x0) * 4;
-            let i11 = (y1 * sw as usize + x1) * 4;
-            let out_i = (y as usize * dw as usize + x as usize) * 4;
+        for (x, &(x0_off, x1_off, wx, inv_wx)) in x_lut.iter().enumerate() {
+            let i00 = row0 + x0_off;
+            let i10 = row0 + x1_off;
+            let i01 = row1 + x0_off;
+            let i11 = row1 + x1_off;
+            let out_i = dst_row + x * 4;
 
             for c in 0..4 {
-                let top = src[i00 + c] as f32 * (1.0 - wx) + src[i10 + c] as f32 * wx;
-                let bot = src[i01 + c] as f32 * (1.0 - wx) + src[i11 + c] as f32 * wx;
-                dst[out_i + c] = (top * (1.0 - wy) + bot * wy).clamp(0.0, 255.0).round() as u8;
+                let top = src[i00 + c] as f32 * inv_wx + src[i10 + c] as f32 * wx;
+                let bot = src[i01 + c] as f32 * inv_wx + src[i11 + c] as f32 * wx;
+                dst[out_i + c] = (top * inv_wy + bot * wy).clamp(0.0, 255.0).round() as u8;
             }
         }
     }
