@@ -575,6 +575,343 @@ pub fn render_cel_actor(buf: &mut CelDrawBuf, kind: CelArchetype, st: &CelActorS
     }
 }
 
+
+/// 高清广播级赛璐璐原画的分层骨骼网格变形与实时光影融合参数。
+#[derive(Clone, Debug)]
+pub struct PuppetDeformParams {
+    pub foot_x: f32,
+    pub foot_y: f32,
+    pub scale: f32,
+    pub flip_x: bool,
+    /// 躯干呼吸起伏（典型 0.0..0.025）
+    pub breathe: f32,
+    /// 说话音节挤压拉伸（-0.06..0.06）
+    pub squash_y: f32,
+    /// 躯干前倾/后仰弧度（-0.18..0.18）
+    pub torso_lean: f32,
+    /// 头部独立点头/歪头弧度（-0.16..0.16）
+    pub head_tilt: f32,
+    /// 步态相位（弧度）与行走权重（0..1），驱动下半身弹性跨步与衣摆跟随
+    pub walk_phase: f32,
+    pub walk_blend: f32,
+    /// 场景环境色温融合 [r,g,b] (0..1) 与强度
+    pub ambient_rgb: [f32; 3],
+    pub ambient_strength: f32,
+    /// 定向彩色边缘光（如传送门荧光绿、赛博霓虹青/粉、暖灯笼橙）
+    pub rim_rgb: [u8; 3],
+    /// 边缘光方向（+1.0 表示右侧受光，-1.0 表示左侧受光）
+    pub rim_dir_x: f32,
+    pub rim_strength: f32,
+    /// 吃辣脸红/泛红情绪滤镜强度（0..1）
+    pub flush_strength: f32,
+    /// 脚底接地阴影不透明度（0..1）
+    pub shadow_opacity: f32,
+}
+
+impl Default for PuppetDeformParams {
+    fn default() -> Self {
+        Self {
+            foot_x: 0.0,
+            foot_y: 0.0,
+            scale: 1.0,
+            flip_x: false,
+            breathe: 0.0,
+            squash_y: 0.0,
+            torso_lean: 0.0,
+            head_tilt: 0.0,
+            walk_phase: 0.0,
+            walk_blend: 0.0,
+            ambient_rgb: [1.0, 1.0, 1.0],
+            ambient_strength: 0.16,
+            rim_rgb: [180, 255, 160],
+            rim_dir_x: 1.0,
+            rim_strength: 0.0,
+            flush_strength: 0.0,
+            shadow_opacity: 0.42,
+        }
+    }
+}
+
+/// 高清原画角色的面部实时绑定覆盖层（自然眨眼眼皮 + 6 口型声波唇形）。
+/// 所有坐标均为相对原画尺寸的归一化坐标 (0.0..1.0)。
+#[derive(Clone, Debug)]
+pub struct FaceRigOverlay {
+    /// 左/右眼归一化中心与半径 (u, v, radius_v)
+    pub eye_l: [f32; 3],
+    pub eye_r: [f32; 3],
+    /// 眨眼闭合度 0.0=睁眼 .. 1.0=全闭
+    pub blink: f32,
+    /// 肤色 RGB（用于眨眼眼皮与口型底色无缝融合）
+    pub skin_rgb: [u8; 3],
+    /// 可选 6 口型叠加（u, v, scale_rel, viseme, is_rick）
+    pub mouth: Option<([f32; 3], Viseme, bool)>,
+}
+
+#[inline]
+fn sample_rgba_bilinear(src: &[u8], sw: u32, sh: u32, u: f32, v: f32) -> [f32; 4] {
+    if u < 0.0 || v < 0.0 || u >= (sw as f32 - 1.0) || v >= (sh as f32 - 1.0) {
+        return [0.0; 4];
+    }
+    let x0 = u.floor() as u32;
+    let y0 = v.floor() as u32;
+    let x1 = (x0 + 1).min(sw - 1);
+    let y1 = (y0 + 1).min(sh - 1);
+    let fx = u - x0 as f32;
+    let fy = v - y0 as f32;
+    let w00 = (1.0 - fx) * (1.0 - fy);
+    let w10 = fx * (1.0 - fy);
+    let w01 = (1.0 - fx) * fy;
+    let w11 = fx * fy;
+    let i00 = ((y0 * sw + x0) * 4) as usize;
+    let i10 = ((y0 * sw + x1) * 4) as usize;
+    let i01 = ((y1 * sw + x0) * 4) as usize;
+    let i11 = ((y1 * sw + x1) * 4) as usize;
+    let mut out = [0.0f32; 4];
+    for c in 0..4 {
+        out[c] = src[i00 + c] as f32 * w00
+            + src[i10 + c] as f32 * w10
+            + src[i01 + c] as f32 * w01
+            + src[i11 + c] as f32 * w11;
+    }
+    out
+}
+
+/// 将高清广播级赛璐璐原画以“分层骨骼网格变形 + 定向边缘光 + 实时面部眨眼/唇形”渲染到画布上。
+pub fn render_deformed_cel_puppet(
+    dst: &mut [u8],
+    dw: u32,
+    dh: u32,
+    src: &[u8],
+    sw: u32,
+    sh: u32,
+    p: &PuppetDeformParams,
+    face: Option<&FaceRigOverlay>,
+) {
+    if sw < 2 || sh < 2 || p.scale <= 0.01 {
+        return;
+    }
+    let sc_x = p.scale * (1.0 - p.squash_y * 0.45 + p.breathe * 0.5);
+    let sc_y = p.scale * (1.0 + p.squash_y + p.breathe);
+    let out_w = sw as f32 * sc_x;
+    let out_h = sh as f32 * sc_y;
+
+    // 1. 脚底接地椭圆阴影（带微弱步态呼吸）
+    if p.shadow_opacity > 0.01 {
+        let srx = (out_w * 0.34).max(16.0);
+        let sry = (srx * 0.19).max(5.0);
+        let sy0 = ((p.foot_y - sry * 1.4).floor() as i32).max(0);
+        let sy1 = ((p.foot_y + sry * 1.4).ceil() as i32).min(dh as i32 - 1);
+        let sx0 = ((p.foot_x - srx * 1.4).floor() as i32).max(0);
+        let sx1 = ((p.foot_x + srx * 1.4).ceil() as i32).min(dw as i32 - 1);
+        for y in sy0..=sy1 {
+            let dy = (y as f32 + 0.5 - p.foot_y) / sry;
+            for x in sx0..=sx1 {
+                let dx = (x as f32 + 0.5 - p.foot_x) / srx;
+                let d2 = dx * dx + dy * dy;
+                if d2 < 1.35 {
+                    let a = ((1.35 - d2) / 1.35).powf(1.5) * p.shadow_opacity;
+                    let idx = ((y as u32 * dw + x as u32) * 4) as usize;
+                    dst[idx] = (dst[idx] as f32 * (1.0 - a) + 12.0 * a) as u8;
+                    dst[idx + 1] = (dst[idx + 1] as f32 * (1.0 - a) + 16.0 * a) as u8;
+                    dst[idx + 2] = (dst[idx + 2] as f32 * (1.0 - a) + 26.0 * a) as u8;
+                }
+            }
+        }
+    }
+
+    // 2. 分层骨骼网格逆向双线性光栅化 + 环境色温融合 + 定向彩色边缘光
+    let pad = (out_w * 0.28).max(32.0);
+    let x0 = ((p.foot_x - out_w * 0.5 - pad).floor() as i32).max(0);
+    let x1 = ((p.foot_x + out_w * 0.5 + pad).ceil() as i32).min(dw as i32 - 1);
+    let y0 = ((p.foot_y - out_h - pad * 0.5).floor() as i32).max(0);
+    let y1 = ((p.foot_y + pad * 0.25).ceil() as i32).min(dh as i32 - 1);
+
+    let wb = p.walk_blend.clamp(0.0, 1.0);
+    let wp = p.walk_phase;
+    let walk_bob = wb * (wp * 2.0).sin().abs() * out_h * 0.022;
+    let astr = p.ambient_strength.clamp(0.0, 0.35);
+    let rstr = p.rim_strength.clamp(0.0, 0.85);
+    let rdir_u = if p.flip_x { -p.rim_dir_x } else { p.rim_dir_x };
+    let rim_step = (sw as f32 * 0.014).max(2.0);
+
+    let cos_h = p.head_tilt.cos();
+    let sin_h = p.head_tilt.sin();
+
+    for y in y0..=y1 {
+        let ny = (y as f32 + 0.5 - (p.foot_y - walk_bob - out_h)) / out_h;
+        if ny < -0.08 || ny > 1.06 {
+            continue;
+        }
+        // 分层躯干倾斜（脚底固定在 ny=1.0，越往上越随 torso_lean 摆动）
+        let inv_h = (1.0 - ny.clamp(0.0, 1.0)).powf(1.15);
+        let lean_dx = p.torso_lean * inv_h * out_h * 0.42;
+        // 下半身步态剪切 + 衣摆二次跟随波动
+        let leg_w = ((ny - 0.52) / 0.48).clamp(0.0, 1.0);
+        let stride_shear = wb * wp.sin() * (1.0 - leg_w) * out_w * 0.045;
+        let coat_flutter = wb * (wp - ny * 3.5).sin() * ((ny - 0.35).clamp(0.0, 0.45)) * out_w * 0.028;
+
+        for x in x0..=x1 {
+            let mut nx = (x as f32 + 0.5 - (p.foot_x + lean_dx + stride_shear + coat_flutter)) / out_w + 0.5;
+            let mut v_norm = ny;
+
+            // 头部独立点头/歪头旋转（平滑过渡颈部 0.22..0.34，避免接缝！）
+            if v_norm < 0.34 && p.head_tilt.abs() > 1e-4 {
+                let hw = ((0.34 - v_norm) / 0.12).clamp(0.0, 1.0);
+                let px = nx - 0.5;
+                let py = v_norm - 0.30;
+                let rx = px * cos_h - py * sin_h;
+                let ry = px * sin_h + py * cos_h;
+                nx = 0.5 + px + (rx - px) * hw;
+                v_norm = 0.30 + py + (ry - py) * hw;
+            }
+
+            if p.flip_x {
+                nx = 1.0 - nx;
+            }
+            if nx < 0.0 || nx >= 1.0 || v_norm < 0.0 || v_norm >= 1.0 {
+                continue;
+            }
+            let u = nx * (sw as f32 - 1.0);
+            let v = v_norm * (sh as f32 - 1.0);
+            let samp = sample_rgba_bilinear(src, sw, sh, u, v);
+            let a = samp[3] / 255.0;
+            if a <= 0.008 {
+                continue;
+            }
+
+            let mut r = samp[0] * (1.0 - astr + astr * p.ambient_rgb[0]);
+            let mut g = samp[1] * (1.0 - astr + astr * p.ambient_rgb[1]);
+            let mut b = samp[2] * (1.0 - astr + astr * p.ambient_rgb[2]);
+
+            // 吃辣/羞愧面部泛红（限定在头部区域）
+            if p.flush_strength > 0.01 && v_norm < 0.32 {
+                let fw = p.flush_strength.clamp(0.0, 1.0) * ((0.32 - v_norm) / 0.16).clamp(0.0, 1.0) * 0.42;
+                r = r * (1.0 - fw) + 252.0 * fw;
+                g = g * (1.0 - fw) + 92.0 * fw;
+                b = b * (1.0 - fw) + 86.0 * fw;
+            }
+
+            // 定向彩色边缘光：检测受光方向邻域 Alpha 跌落，点亮角色轮廓边！
+            if rstr > 0.01 && a > 0.35 {
+                let adj = sample_rgba_bilinear(src, sw, sh, u + rdir_u * rim_step, v - rim_step * 0.35);
+                let edge = ((a - adj[3] / 255.0) * 1.65).clamp(0.0, 1.0);
+                if edge > 0.05 {
+                    let k = edge * rstr;
+                    r = (r * (1.0 - k * 0.45) + p.rim_rgb[0] as f32 * k * 0.85).min(255.0);
+                    g = (g * (1.0 - k * 0.45) + p.rim_rgb[1] as f32 * k * 0.85).min(255.0);
+                    b = (b * (1.0 - k * 0.45) + p.rim_rgb[2] as f32 * k * 0.85).min(255.0);
+                }
+            }
+
+            let idx = ((y as u32 * dw + x as u32) * 4) as usize;
+            let inv_a = 1.0 - a;
+            dst[idx] = (r * a + dst[idx] as f32 * inv_a).clamp(0.0, 255.0) as u8;
+            dst[idx + 1] = (g * a + dst[idx + 1] as f32 * inv_a).clamp(0.0, 255.0) as u8;
+            dst[idx + 2] = (b * a + dst[idx + 2] as f32 * inv_a).clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    // 3. 实时面部绑定覆盖层（自然眨眼眼皮 + 可选 6 口型叠加）
+    if let Some(f_ov) = face {
+        let mut draw_buf = CelDrawBuf { w: dw, h: dh, px: dst };
+        // 直接映射归一化面部坐标到当前变形后的屏幕坐标
+        let map_pt = |nu: f32, nv: f32| -> [f32; 2] {
+            let u_f = if p.flip_x { 1.0 - nu } else { nu };
+            let inv_h = (1.0 - nv.clamp(0.0, 1.0)).powf(1.15);
+            let lean_dx = p.torso_lean * inv_h * out_h * 0.42;
+            let sx = p.foot_x + lean_dx + (u_f - 0.5) * out_w;
+            let sy = (p.foot_y - walk_bob - out_h) + nv * out_h;
+            [sx, sy]
+        };
+        let skin_c = tint(f_ov.skin_rgb, p.ambient_rgb, astr);
+        let ink = [20, 22, 26, 255];
+        if f_ov.blink > 0.18 {
+            for eye in [f_ov.eye_l, f_ov.eye_r] {
+                let pt = map_pt(eye[0], eye[1]);
+                let er = (eye[2] * out_h).max(4.0);
+                let lid_h = er * f_ov.blink.clamp(0.0, 1.0);
+                draw_buf.fill_ellipse(pt[0], pt[1] - er * 0.5 + lid_h * 0.5, er * 1.05, lid_h * 0.95, skin_c, None);
+                draw_buf.fill_capsule(
+                    [pt[0] - er * 0.95, pt[1] - er * 0.5 + lid_h],
+                    [pt[0] + er * 0.95, pt[1] - er * 0.5 + lid_h],
+                    (out_h * 0.004).max(1.2),
+                    ink,
+                    None,
+                );
+            }
+        }
+        if let Some((mpos, viseme, is_rick)) = f_ov.mouth {
+            if viseme != Viseme::Closed {
+                let pt = map_pt(mpos[0], mpos[1]);
+                let ms = (mpos[2] * out_h / 28.0).max(0.35);
+                draw_buf.fill_ellipse(pt[0], pt[1], 14.5 * ms, 9.5 * ms, skin_c, None);
+                draw_viseme_mouth(&mut draw_buf, pt[0], pt[1], ms, viseme, ink, is_rick);
+            }
+        }
+    }
+}
+
+/// 快速可分离 O(W·H) 2D 镜头背景景深虚化（用于中近景 MCU 突出前景角色层次）。
+pub fn apply_box_dof_blur(rgba: &mut [u8], w: u32, h: u32, radius: usize) {
+    if radius == 0 || w < 4 || h < 4 {
+        return;
+    }
+    let wi = w as usize;
+    let hi = h as usize;
+    let mut tmp = vec![0u8; rgba.len()];
+    let denom = (radius * 2 + 1) as u32;
+    // 水平滑动和
+    for y in 0..hi {
+        let row = y * wi * 4;
+        let mut sum = [0u32; 3];
+        for dx in -(radius as isize)..=(radius as isize) {
+            let x = dx.clamp(0, wi as isize - 1) as usize;
+            let p = row + x * 4;
+            sum[0] += rgba[p] as u32;
+            sum[1] += rgba[p + 1] as u32;
+            sum[2] += rgba[p + 2] as u32;
+        }
+        for x in 0..wi {
+            let dst_p = row + x * 4;
+            tmp[dst_p] = (sum[0] / denom) as u8;
+            tmp[dst_p + 1] = (sum[1] / denom) as u8;
+            tmp[dst_p + 2] = (sum[2] / denom) as u8;
+            tmp[dst_p + 3] = 255;
+            let x_out = (x as isize - radius as isize).clamp(0, wi as isize - 1) as usize;
+            let x_in = (x as isize + radius as isize + 1).clamp(0, wi as isize - 1) as usize;
+            let po = row + x_out * 4;
+            let pi = row + x_in * 4;
+            sum[0] = sum[0] + rgba[pi] as u32 - rgba[po] as u32;
+            sum[1] = sum[1] + rgba[pi + 1] as u32 - rgba[po + 1] as u32;
+            sum[2] = sum[2] + rgba[pi + 2] as u32 - rgba[po + 2] as u32;
+        }
+    }
+    // 垂直滑动和
+    for x in 0..wi {
+        let mut sum = [0u32; 3];
+        for dy in -(radius as isize)..=(radius as isize) {
+            let y = dy.clamp(0, hi as isize - 1) as usize;
+            let p = (y * wi + x) * 4;
+            sum[0] += tmp[p] as u32;
+            sum[1] += tmp[p + 1] as u32;
+            sum[2] += tmp[p + 2] as u32;
+        }
+        for y in 0..hi {
+            let dst_p = (y * wi + x) * 4;
+            rgba[dst_p] = (sum[0] / denom) as u8;
+            rgba[dst_p + 1] = (sum[1] / denom) as u8;
+            rgba[dst_p + 2] = (sum[2] / denom) as u8;
+            let y_out = (y as isize - radius as isize).clamp(0, hi as isize - 1) as usize;
+            let y_in = (y as isize + radius as isize + 1).clamp(0, hi as isize - 1) as usize;
+            let po = (y_out * wi + x) * 4;
+            let pi = (y_in * wi + x) * 4;
+            sum[0] = sum[0] + tmp[pi] as u32 - tmp[po] as u32;
+            sum[1] = sum[1] + tmp[pi + 1] as u32 - tmp[po + 1] as u32;
+            sum[2] = sum[2] + tmp[pi + 2] as u32 - tmp[po + 2] as u32;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,5 +935,33 @@ mod tests {
         render_cel_actor(&mut buf, CelArchetype::SciFiGrandpa, &st);
         let lit = px.chunks_exact(4).filter(|c| c[3] > 200).count();
         assert!(lit > 4000, "expected rich articulated cel pixels, got {lit}");
+    }
+
+    #[test]
+    fn deformed_puppet_and_dof_blur_work() {
+        let mut dst = vec![40u8; 160 * 160 * 4];
+        for px in dst.chunks_exact_mut(4) { px[3] = 255; }
+        let mut src = vec![0u8; 40 * 80 * 4];
+        for y in 4..76 {
+            for x in 6..34 {
+                let i = (y * 40 + x) * 4;
+                src[i] = 220; src[i + 1] = 200; src[i + 2] = 180; src[i + 3] = 255;
+            }
+        }
+        let p = PuppetDeformParams {
+            foot_x: 80.0, foot_y: 145.0, scale: 1.2,
+            torso_lean: 0.08, head_tilt: 0.06, walk_phase: 1.2, walk_blend: 0.8,
+            rim_rgb: [80, 255, 110], rim_strength: 0.6,
+            ..Default::default()
+        };
+        let face = FaceRigOverlay {
+            eye_l: [0.42, 0.22, 0.04], eye_r: [0.58, 0.22, 0.04],
+            blink: 0.85, skin_rgb: [240, 210, 190],
+            mouth: Some(([0.5, 0.30, 0.06], Viseme::WideOpen, true)),
+        };
+        render_deformed_cel_puppet(&mut dst, 160, 160, &src, 40, 80, &p, Some(&face));
+        let changed = dst.chunks_exact(4).filter(|px| px[0] > 60).count();
+        assert!(changed > 500, "puppet deform rendered too few pixels: {changed}");
+        apply_box_dof_blur(&mut dst, 160, 160, 2);
     }
 }
