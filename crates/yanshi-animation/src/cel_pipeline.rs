@@ -116,6 +116,31 @@ pub struct CelCompositeOptions {
     /// 透明赛璐珞双向光流中割插帧数（0=纯原画，1=将1拍2奔跑升级为真24fps 1拍1，2..3=表演转场自动生成平滑中割，绝不污染背景）。
     #[serde(default)]
     pub inbetween_frames: u32,
+    /// 地面反射光颜色（如草地暖黄绿 [165, 205, 95] 或木门廊暖棕 [235, 190, 130]）。
+    #[serde(default = "default_bounce_rgb")]
+    pub bounce_light_rgb: [u8; 3],
+    /// 地面反射光强度（0.0..0.35，默认 0.0）。
+    #[serde(default)]
+    pub bounce_light_strength: f32,
+    /// 赛璐珞深色墨线柔和暖化/色トレス强度（0.0..0.45，默认 0.0）。
+    #[serde(default)]
+    pub ink_soften_strength: f32,
+    /// 脚底/膝盖自然没入草丛的锯齿羽化像素高度（0.0=硬地面关闭，6.0..12.0=草地）。
+    #[serde(default)]
+    pub ground_grass_feather_px: f32,
+    /// 彩色接触阴影基色（草地深青绿 [28, 58, 36]、木廊深暖棕 [48, 30, 18]）。
+    #[serde(default = "default_shadow_tint")]
+    pub shadow_tint_rgb: [u8; 3],
+    /// 可选水平空间明暗渐变 [x0, bright0, x1, bright1]。
+    #[serde(default)]
+    pub spatial_brightness_x: Option<[f32; 4]>,
+}
+
+fn default_bounce_rgb() -> [u8; 3] {
+    [168, 208, 96]
+}
+fn default_shadow_tint() -> [u8; 3] {
+    [32, 56, 38]
 }
 
 fn default_max_glide_hold() -> u32 {
@@ -160,6 +185,12 @@ impl Default for CelCompositeOptions {
             halation_strength: 0.0,
             living_hold_breathe: 0.0,
             inbetween_frames: 0,
+            bounce_light_rgb: default_bounce_rgb(),
+            bounce_light_strength: 0.0,
+            ink_soften_strength: 0.0,
+            ground_grass_feather_px: 0.0,
+            shadow_tint_rgb: default_shadow_tint(),
+            spatial_brightness_x: None,
         }
     }
 }
@@ -567,10 +598,19 @@ fn process_single_cell(
         for ox in 0..out_w as usize {
             let si = (min_y + oy) * cw + (min_x + ox);
             let di = (oy * out_w as usize + ox) * 4;
-            rgba[di] = cell[si * 4];
-            rgba[di + 1] = cell[si * 4 + 1];
-            rgba[di + 2] = cell[si * 4 + 2];
-            rgba[di + 3] = fg[si];
+            let a_u8 = fg[si];
+            if cfg.defringe && a_u8 > 8 && a_u8 < 245 {
+                let a = (a_u8 as f32 / 255.0).max(0.28);
+                let inv = 1.0 - a;
+                rgba[di] = ((cell[si * 4] as f32 - inv * 255.0) / a).clamp(0.0, 255.0) as u8;
+                rgba[di + 1] = ((cell[si * 4 + 1] as f32 - inv * 255.0) / a).clamp(0.0, 255.0) as u8;
+                rgba[di + 2] = ((cell[si * 4 + 2] as f32 - inv * 255.0) / a).clamp(0.0, 255.0) as u8;
+            } else {
+                rgba[di] = cell[si * 4];
+                rgba[di + 1] = cell[si * 4 + 1];
+                rgba[di + 2] = cell[si * 4 + 2];
+            }
+            rgba[di + 3] = a_u8;
         }
     }
     // 计算躯干中段（垂直 22%..72%）水平重心作为定位销 pivot_x，避免挥手/伸臂/飘带甩动躯干！
@@ -715,11 +755,13 @@ pub fn composite_cel_with_shadow_ex(
                 let d2 = dx * dx + dy2;
                 if d2 < 1.0 {
                     let falloff = (1.0 - d2) * (1.0 - d2);
-                    let m = 1.0 - sh_op * falloff;
+                    let core = if d2 < 0.36 { (1.0 - d2 / 0.36) * 0.35 } else { 0.0 };
+                    let w_sh = (sh_op * (falloff + core)).clamp(0.0, 0.85);
                     let i = (row_base + x as usize) * 4;
-                    out[i] = (out[i] as f32 * m) as u8;
-                    out[i + 1] = (out[i + 1] as f32 * (m * 0.98 + 0.02)) as u8;
-                    out[i + 2] = (out[i + 2] as f32 * (m * 0.95 + 0.05)) as u8;
+                    let inv_sh = 1.0 - w_sh;
+                    out[i] = (out[i] as f32 * inv_sh + opts.shadow_tint_rgb[0] as f32 * w_sh).clamp(0.0, 255.0) as u8;
+                    out[i + 1] = (out[i + 1] as f32 * inv_sh + opts.shadow_tint_rgb[1] as f32 * w_sh).clamp(0.0, 255.0) as u8;
+                    out[i + 2] = (out[i + 2] as f32 * inv_sh + opts.shadow_tint_rgb[2] as f32 * w_sh).clamp(0.0, 255.0) as u8;
                 }
             }
         }
@@ -735,7 +777,20 @@ pub fn composite_cel_with_shadow_ex(
     });
     let tint_rgb = if opts.auto_env_tint { amb_rgb } else { opts.env_tint_rgb };
     let tint_s = opts.env_tint_strength.clamp(0.0, 0.45);
-    let bright = opts.cel_brightness.clamp(0.4, 1.4);
+    let spatial_b = if let Some([x0_s, b0_s, x1_s, b1_s]) = opts.spatial_brightness_x {
+        let u = ((foot_x - x0_s) / (x1_s - x0_s).max(1.0)).clamp(0.0, 1.0);
+        let su = u * u * (3.0 - 2.0 * u);
+        b0_s + (b1_s - b0_s) * su
+    } else {
+        opts.cel_brightness
+    };
+    let bright = spatial_b.clamp(0.4, 1.4);
+    let bounce_s = opts.bounce_light_strength.clamp(0.0, 0.35);
+    let br_r = opts.bounce_light_rgb[0] as f32;
+    let br_g = opts.bounce_light_rgb[1] as f32;
+    let br_b = opts.bounce_light_rgb[2] as f32;
+    let ink_soft = opts.ink_soften_strength.clamp(0.0, 0.45);
+    let grass_f = opts.ground_grass_feather_px.clamp(0.0, 24.0);
     let mul_r = (1.0 - tint_s + tint_s * (tint_rgb[0] as f32 / 255.0)) * bright;
     let mul_g = (1.0 - tint_s + tint_s * (tint_rgb[1] as f32 / 255.0)) * bright;
     let mul_b = (1.0 - tint_s + tint_s * (tint_rgb[2] as f32 / 255.0)) * bright;
@@ -799,9 +854,42 @@ pub fn composite_cel_with_shadow_ex(
             if a <= 0.004 {
                 continue;
             }
-            let mut r = (cel.rgba[i00] as f32 * w00 + cel.rgba[i10] as f32 * w10 + cel.rgba[i01] as f32 * w01 + cel.rgba[i11] as f32 * w11) * mul_r;
-            let mut g = (cel.rgba[i00 + 1] as f32 * w00 + cel.rgba[i10 + 1] as f32 * w10 + cel.rgba[i01 + 1] as f32 * w01 + cel.rgba[i11 + 1] as f32 * w11) * mul_g;
-            let mut b = (cel.rgba[i00 + 2] as f32 * w00 + cel.rgba[i10 + 2] as f32 * w10 + cel.rgba[i01 + 2] as f32 * w01 + cel.rgba[i11 + 2] as f32 * w11) * mul_b;
+            let mut a = a;
+            if grass_f > 0.5 {
+                let dist_from_foot = foot_y - dy as f32;
+                if dist_from_foot < grass_f {
+                    let blade = ((dx as f32 * 0.45).sin() * 0.5 + 0.5) * 0.45 + 0.20;
+                    let gf = ((dist_from_foot / grass_f) + blade * 0.35).clamp(0.0, 1.0);
+                    a *= gf;
+                    if a <= 0.004 {
+                        continue;
+                    }
+                }
+            }
+            let raw_r = cel.rgba[i00] as f32 * w00 + cel.rgba[i10] as f32 * w10 + cel.rgba[i01] as f32 * w01 + cel.rgba[i11] as f32 * w11;
+            let raw_g = cel.rgba[i00 + 1] as f32 * w00 + cel.rgba[i10 + 1] as f32 * w10 + cel.rgba[i01 + 1] as f32 * w01 + cel.rgba[i11 + 1] as f32 * w11;
+            let raw_b = cel.rgba[i00 + 2] as f32 * w00 + cel.rgba[i10 + 2] as f32 * w10 + cel.rgba[i01 + 2] as f32 * w01 + cel.rgba[i11 + 2] as f32 * w11;
+            let mut r = raw_r * mul_r;
+            let mut g = raw_g * mul_g;
+            let mut b = raw_b * mul_b;
+            if ink_soft > 0.005 {
+                let luma = (raw_r * 0.299 + raw_g * 0.587 + raw_b * 0.114) * (1.0 / 255.0);
+                if luma < 0.34 {
+                    let iw = ((0.34 - luma) / 0.34) * ink_soft;
+                    r = r * (1.0 - iw) + (tint_rgb[0] as f32 * 0.42) * iw;
+                    g = g * (1.0 - iw) + (tint_rgb[1] as f32 * 0.38) * iw;
+                    b = b * (1.0 - iw) + (tint_rgb[2] as f32 * 0.34) * iw;
+                }
+            }
+            if bounce_s > 0.005 {
+                let rel_y = ((dy - y0) as f32 / nh.max(1) as f32).clamp(0.0, 1.0);
+                if rel_y > 0.48 {
+                    let bw = ((rel_y - 0.48) / 0.52) * bounce_s;
+                    r = r * (1.0 - bw) + br_r * bw;
+                    g = g * (1.0 - bw) + br_g * bw;
+                    b = b * (1.0 - bw) + br_b * bw;
+                }
+            }
             if rim_s > 0.005 {
                 // 检测面向光源一侧的赛璐珞边缘，叠加柔和的门光/日照轮廓缘光
                 let probe_x = (sx + rim_dir * 3.0).clamp(0.0, max_sx) as i32;

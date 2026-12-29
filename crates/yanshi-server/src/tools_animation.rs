@@ -3153,6 +3153,43 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 if let Some(v) = args.get("inbetween_frames").and_then(Value::as_u64) {
                     copts.inbetween_frames = (v as u32).min(4);
                 }
+                if let Some(v) = args.get("bounce_light_strength").and_then(Value::as_f64) {
+                    copts.bounce_light_strength = (v as f32).clamp(0.0, 0.35);
+                }
+                if let Some(arr) = args.get("bounce_light_rgb").and_then(Value::as_array) {
+                    if arr.len() >= 3 {
+                        copts.bounce_light_rgb = [
+                            arr[0].as_u64().unwrap_or(168).min(255) as u8,
+                            arr[1].as_u64().unwrap_or(208).min(255) as u8,
+                            arr[2].as_u64().unwrap_or(96).min(255) as u8,
+                        ];
+                    }
+                }
+                if let Some(v) = args.get("ink_soften_strength").and_then(Value::as_f64) {
+                    copts.ink_soften_strength = (v as f32).clamp(0.0, 0.45);
+                }
+                if let Some(v) = args.get("ground_grass_feather_px").and_then(Value::as_f64) {
+                    copts.ground_grass_feather_px = (v as f32).clamp(0.0, 24.0);
+                }
+                if let Some(arr) = args.get("shadow_tint_rgb").and_then(Value::as_array) {
+                    if arr.len() >= 3 {
+                        copts.shadow_tint_rgb = [
+                            arr[0].as_u64().unwrap_or(32).min(255) as u8,
+                            arr[1].as_u64().unwrap_or(56).min(255) as u8,
+                            arr[2].as_u64().unwrap_or(38).min(255) as u8,
+                        ];
+                    }
+                }
+                if let Some(arr) = args.get("spatial_brightness_x").and_then(Value::as_array) {
+                    if arr.len() >= 4 {
+                        copts.spatial_brightness_x = Some([
+                            arr[0].as_f64().unwrap_or(0.0) as f32,
+                            arr[1].as_f64().unwrap_or(1.0) as f32,
+                            arr[2].as_f64().unwrap_or(1280.0) as f32,
+                            arr[3].as_f64().unwrap_or(1.0) as f32,
+                        ]);
+                    }
+                }
 
                 // 解析多平面摄影台与前景 BOOK 遮挡层参数
                 let fg_book_owned: Option<(u32, u32, Vec<u8>)> = if let Some(fp) = args
@@ -3276,6 +3313,49 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                             keyframes: prop_kfs,
                             ground_shadow_y: args.get("prop_ground_shadow_y").and_then(Value::as_f64).map(|v| v as f32),
                         });
+                    }
+                }
+
+                if let Some(arr) = args.get("extra_prop_tracks").and_then(Value::as_array) {
+                    for item in arr {
+                        let Some(pp) = item.get("sheet_path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+                            continue;
+                        };
+                        let safe_pp = guarded_output_path(ctx, pp)?;
+                        let bytes = std::fs::read(&safe_pp).map_err(|e| {
+                            err_detail!(InvalidArgument, format!("读取 extra_prop_tracks.sheet_path 失败 ({}): {e}", safe_pp.display()))
+                        })?;
+                        let (pw, ph, prgba) = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+                            yanshi_render::png::decode_png(&bytes).ok_or_else(|| {
+                                err_detail!(InvalidArgument, format!("extra_prop_tracks PNG 解码失败: {}", safe_pp.display()))
+                            })?
+                        } else {
+                            let loaded = yanshi_animation::load_image_rgba(&safe_pp.to_string_lossy())
+                                .map_err(|e| err_detail!(InvalidArgument, format!("加载附加赛璐珞表失败: {e}")))?;
+                            (loaded.width, loaded.height, loaded.pixels.clone())
+                        };
+                        let pcfg = yanshi_animation::CelSheetSliceConfig {
+                            cols: item.get("cols").and_then(Value::as_u64).unwrap_or(4).max(1) as u32,
+                            rows: item.get("rows").and_then(Value::as_u64).unwrap_or(2).max(1) as u32,
+                            white_thresh: slice_cfg.white_thresh,
+                            max_sat: slice_cfg.max_sat,
+                            sliver_area_max: slice_cfg.sliver_area_max,
+                            defringe: slice_cfg.defringe,
+                        };
+                        let pcels = yanshi_animation::slice_cel_sheet_rgba(&prgba, pw, ph, &pcfg);
+                        let pkfs: Vec<yanshi_animation::CelPropKeyframe> = match item.get("keyframes") {
+                            Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+                                err_detail!(InvalidArgument, format!("解析 extra_prop_tracks.keyframes 失败: {e}"))
+                            })?,
+                            None => Vec::new(),
+                        };
+                        if !pcels.is_empty() && !pkfs.is_empty() {
+                            prop_tracks.push(yanshi_animation::CelPropTrack {
+                                cels: pcels,
+                                keyframes: pkfs,
+                                ground_shadow_y: item.get("ground_shadow_y").and_then(Value::as_f64).map(|v| v as f32),
+                            });
+                        }
                     }
                 }
 
