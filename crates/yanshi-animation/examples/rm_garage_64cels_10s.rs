@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use yanshi_animation::{
-    apply_cinema_grade, analyze_wav_visemes, load_image_rgba, render_deformed_cel_puppet,
+    alpha_bbox, apply_cinema_grade, analyze_wav_visemes, draw_viseme_mouth, load_image_rgba, render_deformed_cel_puppet,
     sample_bg_ambient_rgb, to_aligned_cel, AlignedCel, CelDrawBuf, CelExposureBeat,
     CelLibraryManifest, CelPlaybackMode, CelSocket, PuppetDeformParams, Viseme,
 };
@@ -24,7 +24,7 @@ const N_FRAMES: u32 = 240;
 const ASSET_DIR: &str =
     "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/intermediate/rm_64_v2";
 const OUT_MP4: &str =
-    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_garage_portal_tv_v3.mp4";
+    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_garage_portal_tv_v4.mp4";
 
 struct Img {
     w: u32,
@@ -136,12 +136,21 @@ fn main() {
     assert!(issues.is_empty(), "manifest validation failed: {issues:?}");
     // Register muzzle socket on Rick's portal-gun frames so the energy beam tracks automatically!
     if let Some(rick_entry) = manifest.sequences.iter_mut().find(|s| s.id == "rick") {
+        // Exact pixel-sampled muzzle nozzle coordinates from sliced 512x512 cels:
         rick_entry.sockets.push(
-            CelSocket::new("muzzle", 0.72, 0.36)
-                .with_frame(8, 0.74, 0.36)
-                .with_frame(9, 0.72, 0.36)
-                .with_frame(10, 0.74, 0.36)
-                .with_frame(11, 0.70, 0.38),
+            CelSocket::new("muzzle", 0.85, 0.36)
+                .with_frame(8, 0.922, 0.393)
+                .with_frame(9, 0.848, 0.332)
+                .with_frame(10, 0.926, 0.356)
+                .with_frame(11, 0.818, 0.477),
+        );
+        // Exact pixel-sampled mouth coordinates for syllable-accurate lip-sync:
+        rick_entry.sockets.push(
+            CelSocket::new("mouth", 0.505, 0.273)
+                .with_frame(0, 0.505, 0.273)
+                .with_frame(1, 0.509, 0.273)
+                .with_frame(14, 0.501, 0.272)
+                .with_frame(15, 0.498, 0.270),
         );
     }
     println!(
@@ -150,7 +159,7 @@ fn main() {
         manifest.sequences.len()
     );
 
-    let wav_in = format!("{ASSET_DIR}/hero_10s_mix_v2.wav");
+    let wav_in = format!("{ASSET_DIR}/hero_10s_mix_v4.wav");
     let (sr, pcm) = read_wav_pcm16(&wav_in);
     let visemes = analyze_wav_visemes(&pcm, sr, FPS);
 
@@ -273,12 +282,21 @@ fn main() {
                 h: H,
                 px: &mut buf,
             };
+            let flicker = 0.85 + 0.15 * (t * 17.3).sin() * (t * 7.1).cos();
             cb.fill_ellipse(
                 1545.0,
                 998.0,
-                235.0 * pop,
-                34.0 * pop,
-                [80, 255, 108, (68.0 * pop) as u8],
+                265.0 * pop * flicker,
+                38.0 * pop,
+                [80, 255, 108, (76.0 * pop * flicker) as u8],
+                None,
+            );
+            cb.fill_ellipse(
+                1290.0,
+                996.0,
+                210.0 * pop * flicker,
+                28.0 * pop,
+                [88, 255, 118, (28.0 * pop * flicker) as u8],
                 None,
             );
         }
@@ -395,6 +413,25 @@ fn main() {
             None,
         );
 
+        // 4b. Real syllable-accurate lip-sync mouth overlay on Rick during dialogue beats
+        if r_talking && matches!(r_res.frame_index, 0 | 1 | 14 | 15) {
+            if let Some([mx, my]) = manifest.get("rick").and_then(|e| {
+                e.resolve_socket(
+                    "mouth",
+                    r_res.frame_index,
+                    r_cel.width,
+                    r_cel.height,
+                    1040.0 + r_recoil_x,
+                    998.0,
+                    1.24,
+                    r_res.flip_x,
+                )
+            }) {
+                let mut cb = CelDrawBuf { w: W, h: H, px: &mut buf };
+                draw_viseme_mouth(&mut cb, mx, my, 0.78, _vis, [34, 30, 26, 235], true);
+            }
+        }
+
         // 5. Continuous neon-green plasma beam connecting Rick's portal gun nozzle directly to portal center!
         // Zero mid-air gap between muzzle flash & blooming portal (3.45s -> 4.35s)
         if (3.45..=4.35).contains(&t) {
@@ -420,7 +457,7 @@ fn main() {
                 })
                 .unwrap_or([1188.0 + r_recoil_x * 0.6, 594.0]);
             let px = 1545.0;
-            let py = 656.0;
+            let py = 689.5;
             let tip_x = gx + (px - gx) * bu;
             let tip_y = gy + (py - gy) * bu;
             let mut cb = CelDrawBuf {
@@ -450,9 +487,14 @@ fn main() {
                     &p_vortex[p_res.frame_index]
                 };
                 let p_sc = 1.24 * (1.0 + (t * 6.0).sin() * 0.015);
+                let bb_h = alpha_bbox(&p_cel.rgba, p_cel.width, p_cel.height, 32)
+                    .map(|(_, y0, _, y1)| (y1 - y0 + 1) as f32)
+                    .unwrap_or(446.0);
+                // Keep EVERY bloom & vortex frame locked around true center y = 689.5!
+                let p_foot_y = 689.5 + 0.5 * bb_h * p_sc;
                 let p_params = PuppetDeformParams {
                     foot_x: 1545.0,
-                    foot_y: 966.0,
+                    foot_y: p_foot_y,
                     scale: p_sc,
                     flip_x: p_res.flip_x,
                     ambient_strength: 0.0,
@@ -506,7 +548,7 @@ fn main() {
             (1165.0 + u * 55.0, 625.0, 1.24 + u * 0.05)
         } else if t < 7.35 {
             let u = (t - 4.50) / 2.85;
-            (840.0 - u * 18.0, 635.0, 1.18 + u * 0.03)
+            (725.0 - u * 14.0, 650.0, 1.36 + u * 0.03)
         } else {
             let u = (t - 7.35) / 2.65;
             (980.0, 558.0, 1.02 + u * 0.07)

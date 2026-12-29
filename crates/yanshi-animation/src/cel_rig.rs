@@ -394,7 +394,8 @@ fn tint(col: [u8; 3], amb: [f32; 3], str_a: f32) -> [u8; 4] {
     ]
 }
 
-fn draw_viseme_mouth(buf: &mut CelDrawBuf, mx: f32, my: f32, s: f32, viseme: Viseme, ink: [u8; 4], is_rick: bool) {
+/// 在指定屏幕坐标绘制音素口型贴片（配合 `CelSocket("mouth")` 与 `analyze_wav_visemes` 实现逐音节唇形同步）。
+pub fn draw_viseme_mouth(buf: &mut CelDrawBuf, mx: f32, my: f32, s: f32, viseme: Viseme, ink: [u8; 4], is_rick: bool) {
     let cavity = [124, 34, 48, 255];
     let tongue = [226, 108, 118, 255];
     let teeth = [252, 252, 252, 255];
