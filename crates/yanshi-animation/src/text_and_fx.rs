@@ -2081,38 +2081,57 @@ pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEf
                 let obj_h = (max_y - min_y + 1) as f32;
                 let refl_h = (obj_h * h_ratio).round().max(4.0) as usize;
                 let gap = refl.gap_px.max(0.0).round() as usize;
-                let mut rbuf = vec![0u8; orig.len()];
-                for dy in 0..refl_h {
-                    let dst_y = max_y + gap + 1 + dy;
-                    if dst_y >= hi {
-                        break;
-                    }
-                    let src_y = max_y.saturating_sub(dy);
-                    let t = 1.0 - (dy as f32 / refl_h as f32);
-                    let fade = opacity * t * t;
-                    let srow = src_y * wi * 4;
-                    let drow = dst_y * wi * 4;
-                    for x in 0..wi {
-                        let so = srow + x * 4;
-                        let sa = orig[so + 3];
-                        if sa == 0 {
-                            continue;
+                let refl_start_y = max_y + gap + 1;
+                if refl_start_y < hi {
+                    let refl_end_y = (refl_start_y + refl_h).min(hi);
+                    let blur_r = if refl.blur_px >= 0.5 {
+                        (refl.blur_px.round() as usize).clamp(1, 32)
+                    } else {
+                        0
+                    };
+                    let blur_pad = blur_r * 2 + 1;
+                    let roi_y0 = refl_start_y.saturating_sub(blur_pad);
+                    let roi_y1 = (refl_end_y + blur_pad).min(hi);
+                    let roi_h = roi_y1 - roi_y0;
+                    let mut rbuf = vec![0u8; wi * roi_h * 4];
+                    for dy in 0..(refl_end_y - refl_start_y) {
+                        let dst_y = refl_start_y + dy;
+                        let src_y = max_y.saturating_sub(dy);
+                        let t = 1.0 - (dy as f32 / refl_h as f32);
+                        let fade = opacity * t * t;
+                        let srow = src_y * wi * 4;
+                        let drow = (dst_y - roi_y0) * wi * 4;
+                        for x in 0..wi {
+                            let so = srow + x * 4;
+                            let sa = orig[so + 3];
+                            if sa == 0 {
+                                continue;
+                            }
+                            let doff = drow + x * 4;
+                            rbuf[doff] = orig[so];
+                            rbuf[doff + 1] = orig[so + 1];
+                            rbuf[doff + 2] = orig[so + 2];
+                            rbuf[doff + 3] = (sa as f32 * fade).clamp(0.0, 255.0).round() as u8;
                         }
-                        let doff = drow + x * 4;
-                        rbuf[doff] = orig[so];
-                        rbuf[doff + 1] = orig[so + 1];
-                        rbuf[doff + 2] = orig[so + 2];
-                        rbuf[doff + 3] = (sa as f32 * fade).clamp(0.0, 255.0).round() as u8;
                     }
-                }
-                if refl.blur_px >= 0.5 {
-                    box_blur_premul(&mut rbuf, w, h, refl.blur_px.round() as usize);
-                }
-                for i in 0..len {
-                    let off = i * 4;
-                    let sa = rbuf[off + 3];
-                    if sa > 0 {
-                        blend_pixel_over(&mut base, off, [rbuf[off], rbuf[off + 1], rbuf[off + 2], sa], 1.0);
+                    if blur_r > 0 {
+                        box_blur_premul(&mut rbuf, w, roi_h as u32, blur_r);
+                    }
+                    for ly in 0..roi_h {
+                        let dst_row = (roi_y0 + ly) * wi * 4;
+                        let src_row = ly * wi * 4;
+                        for x in 0..wi {
+                            let so = src_row + x * 4;
+                            let sa = rbuf[so + 3];
+                            if sa > 0 {
+                                blend_pixel_over(
+                                    &mut base,
+                                    dst_row + x * 4,
+                                    [rbuf[so], rbuf[so + 1], rbuf[so + 2], sa],
+                                    1.0,
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -2321,8 +2340,11 @@ pub fn running_sum_blur_f32<const C: usize>(
     let win = (2 * r + 1) as f32;
     let inv_win = 1.0 / win;
     let mut tmp = vec![0.0f32; w * h * C];
+    let mut col_acc = vec![[0.0f32; C]; w];
+    let row_stride = w * C;
 
     for _ in 0..passes {
+        // Horizontal pass (row-major)
         for y in 0..h {
             let row = y * w;
             let mut acc = [0.0f32; C];
@@ -2350,28 +2372,35 @@ pub fn running_sum_blur_f32<const C: usize>(
                 }
             }
         }
+        // Vertical pass (row-major cache-friendly sliding column accumulators)
+        let r_plus_1 = (r + 1) as f32;
         for x in 0..w {
-            let mut acc = [0.0f32; C];
-            let first = x * C;
+            let o = x * C;
             for c in 0..C {
-                acc[c] = tmp[first + c] * (r + 1) as f32;
+                col_acc[x][c] = tmp[o + c] * r_plus_1;
             }
-            for y in 1..=r {
-                let o = (y.min(h - 1) * w + x) * C;
+        }
+        for y in 1..=r {
+            let src_row = y.min(h - 1) * row_stride;
+            for x in 0..w {
+                let o = src_row + x * C;
                 for c in 0..C {
-                    acc[c] += tmp[o + c];
+                    col_acc[x][c] += tmp[o + c];
                 }
             }
-            for y in 0..h {
-                let dst_o = (y * w + x) * C;
+        }
+        for y in 0..h {
+            let dst_row = y * row_stride;
+            let add_row = (y + r + 1).min(h - 1) * row_stride;
+            let sub_row = y.saturating_sub(r) * row_stride;
+            for x in 0..w {
+                let xo = x * C;
+                let dst_o = dst_row + xo;
+                let add_o = add_row + xo;
+                let sub_o = sub_row + xo;
+                let acc = &mut col_acc[x];
                 for c in 0..C {
                     data[dst_o + c] = acc[c] * inv_win;
-                }
-                let add_y = (y + r + 1).min(h - 1);
-                let sub_y = y.saturating_sub(r);
-                let add_o = (add_y * w + x) * C;
-                let sub_o = (sub_y * w + x) * C;
-                for c in 0..C {
                     acc[c] += tmp[add_o + c] - tmp[sub_o + c];
                 }
             }
@@ -2384,27 +2413,33 @@ fn blur_alpha_channel(alpha: &mut [f32], w: u32, h: u32, radius: usize) {
 }
 
 fn box_blur_premul(buf: &mut [u8], w: u32, h: u32, radius: usize) {
-    let r = radius.clamp(1, 32);
     let wu = w as usize;
     let hu = h as usize;
-    let mut premul = vec![0.0f32; wu * hu * 4];
-    for i in 0..wu * hu {
+    let total = wu.saturating_mul(hu);
+    if total == 0 || radius == 0 || buf.len() < total * 4 {
+        return;
+    }
+    const INV_255: f32 = 1.0 / 255.0;
+    let r = radius.clamp(1, 32);
+    let mut premul = vec![0.0f32; total * 4];
+    for i in 0..total {
         let o = i * 4;
-        let a = buf[o + 3] as f32 / 255.0;
+        let a = buf[o + 3] as f32 * INV_255;
         premul[o] = buf[o] as f32 * a;
         premul[o + 1] = buf[o + 1] as f32 * a;
         premul[o + 2] = buf[o + 2] as f32 * a;
         premul[o + 3] = buf[o + 3] as f32;
     }
     running_sum_blur_f32::<4>(&mut premul, wu, hu, r, 2);
-    for i in 0..wu * hu {
+    for i in 0..total {
         let o = i * 4;
         let a_u8 = premul[o + 3].round().clamp(0.0, 255.0);
-        let a = a_u8 / 255.0;
+        let a = a_u8 * INV_255;
         if a > 1e-4 {
-            buf[o] = (premul[o] / a).round().clamp(0.0, 255.0) as u8;
-            buf[o + 1] = (premul[o + 1] / a).round().clamp(0.0, 255.0) as u8;
-            buf[o + 2] = (premul[o + 2] / a).round().clamp(0.0, 255.0) as u8;
+            let inv_a = 1.0 / a;
+            buf[o] = (premul[o] * inv_a).round().clamp(0.0, 255.0) as u8;
+            buf[o + 1] = (premul[o + 1] * inv_a).round().clamp(0.0, 255.0) as u8;
+            buf[o + 2] = (premul[o + 2] * inv_a).round().clamp(0.0, 255.0) as u8;
             buf[o + 3] = a_u8 as u8;
         } else {
             buf[o..o + 4].fill(0);
@@ -2580,8 +2615,8 @@ pub fn apply_edge_defringe_in_place(buf: &mut [u8], strength: f32) {
             let edge_w = (1.0 - af).powf(0.75) * ((luma - 0.52) / 0.48).clamp(0.0, 1.0) * s;
             let keep = (1.0 - edge_w * 0.72).clamp(0.22, 1.0);
             px[0] = ((r * keep) * 255.0).clamp(0.0, 255.0) as u8;
-            px[1] = ((g * keep * 0.96) * 255.0).clamp(0.0, 255.0) as u8;
-            px[2] = ((b * keep * 0.90) * 255.0).clamp(0.0, 255.0) as u8;
+            px[1] = ((g * keep) * 255.0).clamp(0.0, 255.0) as u8;
+            px[2] = ((b * keep) * 255.0).clamp(0.0, 255.0) as u8;
             if a < 110 && luma > 0.78 {
                 px[3] = (f32::from(a) * (1.0 - 0.55 * s)).clamp(0.0, 255.0) as u8;
             }
@@ -2637,10 +2672,20 @@ pub fn apply_cast_shadow_in_place(buf: &mut [u8], w: u32, h: u32, cs: CastShadow
     let sh_h = sh_y1 - sh_y0;
     let mut sh_buf = vec![0u8; sh_w * sh_h * 4];
 
-    let mut ao_buf = vec![0u8; sh_w * sh_h * 4];
     let ao_band = (dy_max * 0.085).clamp(6.0, 26.0);
     let ao_op = (op * 1.55).clamp(0.0, 0.88);
-    let ao_blur_r = (blur_r / 3).clamp(1, 3);
+    let ao_blur_r = if blur_r > 0 { (blur_r / 3).clamp(1, 3) } else { 0 };
+    let ao_pad = (ao_blur_r as i32) * 2 + 1;
+    let ao_y0 = ((base_y - 1.5).floor() as i32 - ao_pad).clamp(sh_y0 as i32, sh_y1 as i32) as usize;
+    let ao_y1 = ((base_y + ao_band * (scale_y * 0.35) - 1.5).ceil() as i32 + 1 + ao_pad)
+        .clamp(ao_y0 as i32, sh_y1 as i32) as usize;
+    let ao_h = ao_y1 - ao_y0;
+    let mut ao_buf = vec![0u8; sh_w * ao_h * 4];
+    let ao_col = [
+        (f32::from(cs.color[0]) * 0.65) as u8,
+        (f32::from(cs.color[1]) * 0.65) as u8,
+        (f32::from(cs.color[2]) * 0.65) as u8,
+    ];
 
     for sy in min_y..max_y {
         let dy_from_feet = (max_y as f32) - (sy as f32);
@@ -2649,11 +2694,11 @@ pub fn apply_cast_shadow_in_place(buf: &mut [u8], w: u32, h: u32, cs: CastShadow
         let dist_atten = (1.0 - 0.36 * (dy_from_feet / dy_max.max(1.0))).clamp(0.45, 1.0);
         let src_row = sy * wi * 4;
         let in_cast = ty >= sh_y0 as i32 && ty < sh_y1 as i32;
-        let in_ao = dy_from_feet <= ao_band;
+        let in_ao = ao_h > 0 && dy_from_feet <= ao_band;
         let dst_row = if in_cast { ((ty as usize) - sh_y0) * sh_w * 4 } else { 0 };
         let ao_ty = (base_y + dy_from_feet * (scale_y * 0.35) - 1.5).round() as i32;
-        let ao_valid = in_ao && ao_ty >= sh_y0 as i32 && ao_ty < sh_y1 as i32;
-        let ao_row = if ao_valid { ((ao_ty as usize) - sh_y0) * sh_w * 4 } else { 0 };
+        let ao_valid = in_ao && ao_ty >= ao_y0 as i32 && ao_ty < ao_y1 as i32;
+        let ao_row = if ao_valid { ((ao_ty as usize) - ao_y0) * sh_w * 4 } else { 0 };
 
         for sx in min_x..max_x {
             let a = buf[src_row + sx * 4 + 3];
@@ -2680,9 +2725,9 @@ pub fn apply_cast_shadow_in_place(buf: &mut [u8], w: u32, h: u32, cs: CastShadow
                     let ao_a = (f32::from(a) * ao_op * contact_w).clamp(0.0, 255.0) as u8;
                     let aoff = ao_row + ((ao_tx as usize) - sh_x0) * 4;
                     if ao_a > ao_buf[aoff + 3] {
-                        ao_buf[aoff] = (f32::from(cs.color[0]) * 0.65) as u8;
-                        ao_buf[aoff + 1] = (f32::from(cs.color[1]) * 0.65) as u8;
-                        ao_buf[aoff + 2] = (f32::from(cs.color[2]) * 0.65) as u8;
+                        ao_buf[aoff] = ao_col[0];
+                        ao_buf[aoff + 1] = ao_col[1];
+                        ao_buf[aoff + 2] = ao_col[2];
                         ao_buf[aoff + 3] = ao_a;
                     }
                 }
@@ -2693,25 +2738,33 @@ pub fn apply_cast_shadow_in_place(buf: &mut [u8], w: u32, h: u32, cs: CastShadow
     if blur_r > 0 {
         box_blur_premul(&mut sh_buf, sh_w as u32, sh_h as u32, blur_r);
     }
-    if ao_blur_r > 0 {
-        box_blur_premul(&mut ao_buf, sh_w as u32, sh_h as u32, ao_blur_r);
-    }
-    for i in 0..(sh_w * sh_h) {
-        let off = i * 4;
-        let aa = ao_buf[off + 3];
-        if aa == 0 {
-            continue;
+    if ao_h > 0 {
+        if ao_blur_r > 0 {
+            box_blur_premul(&mut ao_buf, sh_w as u32, ao_h as u32, ao_blur_r);
         }
-        let a_f = f32::from(aa) / 255.0;
-        let s_f = f32::from(sh_buf[off + 3]) / 255.0;
-        let out_a = a_f + s_f * (1.0 - a_f);
-        if out_a > 1e-5 {
-            let inv = 1.0 / out_a;
-            let sw = s_f * (1.0 - a_f);
-            for c in 0..3 {
-                sh_buf[off + c] = ((f32::from(ao_buf[off + c]) * a_f + f32::from(sh_buf[off + c]) * sw) * inv).clamp(0.0, 255.0) as u8;
+        let ao_y_off = ao_y0 - sh_y0;
+        for ly in 0..ao_h {
+            let ao_row = ly * sh_w * 4;
+            let sh_row = (ao_y_off + ly) * sh_w * 4;
+            for lx in 0..sh_w {
+                let aoff = ao_row + lx * 4;
+                let aa = ao_buf[aoff + 3];
+                if aa == 0 {
+                    continue;
+                }
+                let soff = sh_row + lx * 4;
+                let a_f = f32::from(aa) / 255.0;
+                let s_f = f32::from(sh_buf[soff + 3]) / 255.0;
+                let out_a = a_f + s_f * (1.0 - a_f);
+                if out_a > 1e-5 {
+                    let inv = 1.0 / out_a;
+                    let sw = s_f * (1.0 - a_f);
+                    for c in 0..3 {
+                        sh_buf[soff + c] = ((f32::from(ao_buf[aoff + c]) * a_f + f32::from(sh_buf[soff + c]) * sw) * inv).clamp(0.0, 255.0) as u8;
+                    }
+                    sh_buf[soff + 3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
+                }
             }
-            sh_buf[off + 3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
         }
     }
 
@@ -2753,21 +2806,24 @@ pub fn apply_chroma_key_in_place(buf: &mut [u8], w: u32, h: u32, ck: ChromaKey) 
     if total == 0 || buf.len() < total * 4 {
         return;
     }
-    let kr = ck.key_color[0] as f32 / 255.0;
-    let kg = ck.key_color[1] as f32 / 255.0;
-    let kb = ck.key_color[2] as f32 / 255.0;
+    const INV_255: f32 = 1.0 / 255.0;
+    let kr = ck.key_color[0] as f32 * INV_255;
+    let kg = ck.key_color[1] as f32 * INV_255;
+    let kb = ck.key_color[2] as f32 * INV_255;
     let tol = ck.tolerance.clamp(0.01, 1.0);
     let soft = ck.softness.clamp(0.0, 0.5);
     let max_d = tol + soft;
+    let tol_sq = tol * tol;
+    let max_d_sq = max_d * max_d;
     let despill = ck.despill.clamp(0.0, 1.0);
-    // 归一化 RGB 最大欧氏距离 sqrt(3)
-    const INV_SQRT3: f32 = 0.577_350_26;
+    const INV_3: f32 = 1.0 / 3.0;
 
-    let color_dist = |px: &[u8]| -> f32 {
-        let dr = px[0] as f32 / 255.0 - kr;
-        let dg = px[1] as f32 / 255.0 - kg;
-        let db = px[2] as f32 / 255.0 - kb;
-        (dr * dr + dg * dg + db * db).sqrt() * INV_SQRT3
+    // 归一化 RGB 平方距离（避免全画布热循环中重复 sqrt）
+    let color_dist_sq = |px: &[u8]| -> f32 {
+        let dr = px[0] as f32 * INV_255 - kr;
+        let dg = px[1] as f32 * INV_255 - kg;
+        let db = px[2] as f32 * INV_255 - kb;
+        (dr * dr + dg * dg + db * db) * INV_3
     };
 
     let mask: Option<Vec<bool>> = if ck.border_flood_only {
@@ -2777,7 +2833,7 @@ pub fn apply_chroma_key_in_place(buf: &mut [u8], w: u32, h: u32, ck: ChromaKey) 
         let hi = h as usize;
         let try_push = |x: usize, y: usize, vis: &mut [bool], q: &mut std::collections::VecDeque<(usize, usize)>| {
             let idx = y * wi + x;
-            if !vis[idx] && color_dist(&buf[idx * 4..idx * 4 + 4]) <= max_d {
+            if !vis[idx] && color_dist_sq(&buf[idx * 4..idx * 4 + 4]) <= max_d_sq {
                 vis[idx] = true;
                 q.push_back((x, y));
             }
@@ -2805,10 +2861,23 @@ pub fn apply_chroma_key_in_place(buf: &mut [u8], w: u32, h: u32, ck: ChromaKey) 
         None
     };
 
-    let is_green_key = ck.key_color[1] > ck.key_color[0].saturating_add(40)
-        && ck.key_color[1] > ck.key_color[2].saturating_add(40);
-    let is_blue_key = ck.key_color[2] > ck.key_color[0].saturating_add(40)
-        && ck.key_color[2] > ck.key_color[1].saturating_add(40);
+    // 泛用三主色溢色通道识别（红幕/绿幕/蓝幕）
+    let despill_channel: Option<(usize, usize, usize)> =
+        if ck.key_color[1] > ck.key_color[0].saturating_add(40)
+            && ck.key_color[1] > ck.key_color[2].saturating_add(40)
+        {
+            Some((1, 0, 2))
+        } else if ck.key_color[2] > ck.key_color[0].saturating_add(40)
+            && ck.key_color[2] > ck.key_color[1].saturating_add(40)
+        {
+            Some((2, 0, 1))
+        } else if ck.key_color[0] > ck.key_color[1].saturating_add(40)
+            && ck.key_color[0] > ck.key_color[2].saturating_add(40)
+        {
+            Some((0, 1, 2))
+        } else {
+            None
+        };
 
     for i in 0..total {
         if let Some(m) = &mask {
@@ -2820,24 +2889,19 @@ pub fn apply_chroma_key_in_place(buf: &mut [u8], w: u32, h: u32, ck: ChromaKey) 
         if px[3] == 0 {
             continue;
         }
-        let d = color_dist(px);
-        if d <= tol {
+        let d_sq = color_dist_sq(px);
+        if d_sq <= tol_sq {
             px[3] = 0;
-        } else if soft > 1e-5 && d < max_d {
+        } else if soft > 1e-5 && d_sq < max_d_sq {
+            let d = d_sq.sqrt();
             let factor = ((d - tol) / soft).clamp(0.0, 1.0);
             px[3] = (px[3] as f32 * factor).round().clamp(0.0, 255.0) as u8;
             if despill > 1e-4 {
-                if is_green_key {
-                    let avg_rb = ((u16::from(px[0]) + u16::from(px[2])) / 2) as u8;
-                    if px[1] > avg_rb {
-                        let excess = (px[1] - avg_rb) as f32 * despill * (1.0 - factor);
-                        px[1] = (px[1] as f32 - excess).clamp(0.0, 255.0) as u8;
-                    }
-                } else if is_blue_key {
-                    let avg_rg = ((u16::from(px[0]) + u16::from(px[1])) / 2) as u8;
-                    if px[2] > avg_rg {
-                        let excess = (px[2] - avg_rg) as f32 * despill * (1.0 - factor);
-                        px[2] = (px[2] as f32 - excess).clamp(0.0, 255.0) as u8;
+                if let Some((dom, other_a, other_b)) = despill_channel {
+                    let avg_other = ((u16::from(px[other_a]) + u16::from(px[other_b])) / 2) as u8;
+                    if px[dom] > avg_other {
+                        let excess = (px[dom] - avg_other) as f32 * despill * (1.0 - factor);
+                        px[dom] = (px[dom] as f32 - excess).clamp(0.0, 255.0) as u8;
                     }
                 }
             }
@@ -2905,41 +2969,8 @@ pub fn apply_scene_light_wrap_in_place(
         }
     }
 
-    // 2-pass separable box blur on inv_a
-    let mut tmp = vec![0.0f32; bw * bh];
-    for _ in 0..2 {
-        // horizontal
-        for y in 0..bh {
-            let row = y * bw;
-            let mut acc = 0.0f32;
-            let win = (rad * 2 + 1) as f32;
-            for dx in 0..=rad {
-                acc += inv_a[row + dx.min(bw - 1)];
-            }
-            acc += inv_a[row] * (rad as f32);
-            for x in 0..bw {
-                tmp[row + x] = acc / win;
-                let add_x = (x + rad + 1).min(bw - 1);
-                let sub_x = x.saturating_sub(rad);
-                acc += inv_a[row + add_x] - inv_a[row + sub_x];
-            }
-        }
-        // vertical
-        for x in 0..bw {
-            let mut acc = 0.0f32;
-            let win = (rad * 2 + 1) as f32;
-            for dy in 0..=rad {
-                acc += tmp[dy.min(bh - 1) * bw + x];
-            }
-            acc += tmp[x] * (rad as f32);
-            for y in 0..bh {
-                inv_a[y * bw + x] = acc / win;
-                let add_y = (y + rad + 1).min(bh - 1);
-                let sub_y = y.saturating_sub(rad);
-                acc += tmp[add_y * bw + x] - tmp[sub_y * bw + x];
-            }
-        }
-    }
+    // 复用行主序缓存友好的 2-pass 可分离盒式模糊
+    running_sum_blur_f32::<1>(&mut inv_a, bw, bh, rad, 2);
 
     // 3. 沿前景内边缘混合高亮背景色（Screen/Soft-Add，仅对中亮背景生效，暗背景不脏边）
     let sample_step = (rad / 2).max(2) as isize;
@@ -3272,5 +3303,75 @@ mod tests {
         apply_pixelate_in_place(&mut pix_buf, 16, 16, 4.0);
         assert_eq!(pix_buf[0..4], pix_buf[4..8]);
         assert_eq!(pix_buf[0..4], pix_buf[(3 * 16 + 3) * 4..(3 * 16 + 3) * 4 + 4]);
+    }
+
+    #[test]
+    fn running_sum_blur_matches_naive_reference_and_neutral_defringe() {
+        // 1. 验证行主序 running_sum_blur_f32 与朴素 2D 分离盒式模糊逐像素一致
+        let (w, h, r) = (13usize, 11usize, 3usize);
+        let mut fast = vec![0.0f32; w * h * 2];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 2;
+                fast[i] = ((x * 7 + y * 13) % 29) as f32 / 29.0;
+                fast[i + 1] = ((x * 11 + y * 5) % 19) as f32 / 19.0;
+            }
+        }
+        let mut naive = fast.clone();
+        running_sum_blur_f32::<2>(&mut fast, w, h, r, 2);
+
+        let win = (2 * r + 1) as f32;
+        for _ in 0..2 {
+            let mut tmp = vec![0.0f32; w * h * 2];
+            for y in 0..h {
+                for x in 0..w {
+                    for c in 0..2 {
+                        let mut s = 0.0f32;
+                        for dx in -(r as isize)..=(r as isize) {
+                            let sx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
+                            s += naive[(y * w + sx) * 2 + c];
+                        }
+                        tmp[(y * w + x) * 2 + c] = s / win;
+                    }
+                }
+            }
+            for y in 0..h {
+                for x in 0..w {
+                    for c in 0..2 {
+                        let mut s = 0.0f32;
+                        for dy in -(r as isize)..=(r as isize) {
+                            let sy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
+                            s += tmp[(sy * w + x) * 2 + c];
+                        }
+                        naive[(y * w + x) * 2 + c] = s / win;
+                    }
+                }
+            }
+        }
+        for (a, b) in fast.iter().zip(naive.iter()) {
+            assert!((a - b).abs() < 1e-4, "blur mismatch: fast={a} vs naive={b}");
+        }
+
+        // 2. 验证中性去白边对中性灰白像素不引入暖黄/冷蓝色偏
+        let mut neutral_edge = vec![240u8, 240, 240, 100];
+        apply_edge_defringe_in_place(&mut neutral_edge, 0.8);
+        assert_eq!(neutral_edge[0], neutral_edge[1]);
+        assert_eq!(neutral_edge[1], neutral_edge[2]);
+
+        // 3. 验证红幕边缘溢色抑制生效
+        let mut red_edge = vec![230u8, 90, 90, 255];
+        apply_chroma_key_in_place(
+            &mut red_edge,
+            1,
+            1,
+            ChromaKey {
+                key_color: [255, 0, 0],
+                tolerance: 0.20,
+                softness: 0.45,
+                despill: 0.8,
+                border_flood_only: false,
+            },
+        );
+        assert!(red_edge[0] < 230 && red_edge[3] > 0 && red_edge[3] < 255);
     }
 }
