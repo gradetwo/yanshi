@@ -1787,7 +1787,7 @@ impl Rig2D {
                 );
                 progress = true;
             }
-            if !progress {
+            if !progress || solved.len() == self.bones.len() {
                 break;
             }
         }

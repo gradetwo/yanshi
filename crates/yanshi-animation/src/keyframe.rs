@@ -458,17 +458,19 @@ impl<T: Interpolate> AnimTrack<T> {
                 }
             }
         };
-        for pair in self.keyframes.windows(2) {
-            let a = &pair[0];
-            let b = &pair[1];
-            if eff_frame >= a.frame && eff_frame <= b.frame {
-                let span = (b.frame - a.frame).max(1e-6);
-                let raw_t = ((eff_frame - a.frame) / span).clamp(0.0, 1.0);
-                let eased = a.easing.eval(raw_t);
-                return a.value.lerp(&b.value, eased);
-            }
+        let idx = self
+            .keyframes
+            .partition_point(|k| k.frame <= eff_frame)
+            .saturating_sub(1);
+        if idx + 1 >= self.keyframes.len() {
+            return last.value.clone();
         }
-        last.value.clone()
+        let a = &self.keyframes[idx];
+        let b = &self.keyframes[idx + 1];
+        let span = (b.frame - a.frame).max(1e-6);
+        let raw_t = ((eff_frame - a.frame) / span).clamp(0.0, 1.0);
+        let eased = a.easing.eval(raw_t);
+        a.value.lerp(&b.value, eased)
     }
 
     /// 复制 `[src_start, src_end]` 区间内的所有关键帧并粘贴到 `dst_start`（实现关键帧一键复用）。
@@ -706,21 +708,48 @@ impl AnimTrack<Transform2D> {
         if self.keyframes.is_empty() {
             return self.default_value;
         }
-        if frame <= self.keyframes[0].frame {
+        if self.keyframes.len() == 1 {
             return self.keyframes[0].value;
         }
+        let first_f = self.keyframes[0].frame;
         let last = &self.keyframes[self.keyframes.len() - 1];
-        if frame >= last.frame {
-            return last.value;
-        }
+        let total_span = last.frame - first_f;
+        let eff_frame = if total_span <= 1e-6 {
+            first_f
+        } else {
+            match self.extrapolation {
+                ExtrapolationMode::Clamp => {
+                    if frame <= first_f {
+                        return self.keyframes[0].value;
+                    }
+                    if frame >= last.frame {
+                        return last.value;
+                    }
+                    frame
+                }
+                ExtrapolationMode::Loop => first_f + (frame - first_f).rem_euclid(total_span),
+                ExtrapolationMode::PingPong => {
+                    let period = total_span * 2.0;
+                    let phase = (frame - first_f).rem_euclid(period);
+                    if phase <= total_span {
+                        first_f + phase
+                    } else {
+                        last.frame - (phase - total_span)
+                    }
+                }
+            }
+        };
         let idx = self
             .keyframes
-            .partition_point(|k| k.frame <= frame)
+            .partition_point(|k| k.frame <= eff_frame)
             .saturating_sub(1);
+        if idx + 1 >= self.keyframes.len() {
+            return last.value;
+        }
         let a = &self.keyframes[idx];
         let b = &self.keyframes[idx + 1];
-        let span = (b.frame - a.frame).max(1e-5);
-        let raw_t = ((frame - a.frame) / span).clamp(0.0, 1.0);
+        let span = (b.frame - a.frame).max(1e-6);
+        let raw_t = ((eff_frame - a.frame) / span).clamp(0.0, 1.0);
         let eased = a.easing.eval(raw_t);
         a.value.lerp_perceptual_scale(&b.value, eased)
     }

@@ -1571,29 +1571,32 @@ impl ColorLut3D {
 
     /// 三线性插值采样 3D LUT（输入输出均为 `0.0..=1.0`）。
     #[must_use]
+    #[inline]
     pub fn sample_trilinear(&self, r: f32, g: f32, b: f32) -> [f32; 3] {
         let n = self.size;
-        if n < 2 || self.table.len() != n * n * n {
+        let n2 = n * n;
+        if n < 2 || self.table.len() != n2 * n {
             return [r, g, b];
         }
         let max_f = (n - 1) as f32;
         let rf = r.clamp(0.0, 1.0) * max_f;
         let gf = g.clamp(0.0, 1.0) * max_f;
         let bf = b.clamp(0.0, 1.0) * max_f;
-        let r0 = (rf.floor() as usize).min(n - 2);
-        let g0 = (gf.floor() as usize).min(n - 2);
-        let b0 = (bf.floor() as usize).min(n - 2);
+        let r0 = (rf as usize).min(n - 2);
+        let g0 = (gf as usize).min(n - 2);
+        let b0 = (bf as usize).min(n - 2);
         let dr = rf - r0 as f32;
         let dg = gf - g0 as f32;
         let db = bf - b0 as f32;
-        let at = |ri: usize, gi: usize, bi: usize| -> [f32; 3] { self.table[(bi * n + gi) * n + ri] };
+        let base = b0 * n2 + g0 * n + r0;
+        let tbl = &self.table;
         let lerp3 = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
             [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
         };
-        let c00 = lerp3(at(r0, g0, b0), at(r0 + 1, g0, b0), dr);
-        let c10 = lerp3(at(r0, g0 + 1, b0), at(r0 + 1, g0 + 1, b0), dr);
-        let c01 = lerp3(at(r0, g0, b0 + 1), at(r0 + 1, g0, b0 + 1), dr);
-        let c11 = lerp3(at(r0, g0 + 1, b0 + 1), at(r0 + 1, g0 + 1, b0 + 1), dr);
+        let c00 = lerp3(tbl[base], tbl[base + 1], dr);
+        let c10 = lerp3(tbl[base + n], tbl[base + n + 1], dr);
+        let c01 = lerp3(tbl[base + n2], tbl[base + n2 + 1], dr);
+        let c11 = lerp3(tbl[base + n2 + n], tbl[base + n2 + n + 1], dr);
         let c0 = lerp3(c00, c10, dg);
         let c1 = lerp3(c01, c11, dg);
         lerp3(c0, c1, db)
