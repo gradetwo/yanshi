@@ -666,39 +666,79 @@ pub fn blend_cross_transition_in_place(
     let t = t.clamp(0.0, 1.0);
     let wi = w as usize;
     let hi = h as usize;
-    if wi == 0 || hi == 0 || frame_a.len() < wi * hi * 4 || frame_b.len() < wi * hi * 4 {
+    let byte_len = wi * hi * 4;
+    if wi == 0 || hi == 0 || frame_a.len() < byte_len || frame_b.len() < byte_len {
+        return;
+    }
+    if t <= 1e-4 {
+        return;
+    }
+    if t >= 1.0 - 1e-4 {
+        frame_a[..byte_len].copy_from_slice(&frame_b[..byte_len]);
         return;
     }
     match kind {
         CrossTransitionKind::CrossDissolve => {
-            let inv = 1.0 - t;
-            for (a, &b) in frame_a.iter_mut().zip(frame_b.iter()) {
-                *a = (*a as f32 * inv + b as f32 * t + 0.5).clamp(0.0, 255.0) as u8;
+            let t_u = (t * 255.0 + 0.5) as u32;
+            let inv_u = 255 - t_u;
+            for (a, &b) in frame_a[..byte_len].iter_mut().zip(frame_b[..byte_len].iter()) {
+                *a = ((u32::from(*a) * inv_u + u32::from(b) * t_u + 127) / 255) as u8;
             }
         }
-        CrossTransitionKind::WipeLeft
-        | CrossTransitionKind::WipeRight
-        | CrossTransitionKind::WipeUp
-        | CrossTransitionKind::WipeDown => {
+        CrossTransitionKind::WipeLeft | CrossTransitionKind::WipeRight => {
             let soft = softness_px.max(2.0);
+            let inv_soft = 1.0 / soft;
+            let edge = t * (wi as f32 + soft) - soft * 0.5;
+            let is_right = matches!(kind, CrossTransitionKind::WipeRight);
+            let mut col_w = Vec::with_capacity(wi);
+            for x in 0..wi {
+                let coord = if is_right { x as f32 } else { (wi - 1 - x) as f32 };
+                let wb = ((edge - coord) * inv_soft + 0.5).clamp(0.0, 1.0);
+                col_w.push((wb * 255.0 + 0.5) as u32);
+            }
             for y in 0..hi {
-                for x in 0..wi {
-                    let (coord, span) = match kind {
-                        CrossTransitionKind::WipeRight => (x as f32, wi as f32),
-                        CrossTransitionKind::WipeLeft => ((wi - 1 - x) as f32, wi as f32),
-                        CrossTransitionKind::WipeDown => (y as f32, hi as f32),
-                        CrossTransitionKind::WipeUp => ((hi - 1 - y) as f32, hi as f32),
-                        _ => (0.0, 1.0),
-                    };
-                    let edge = t * (span + soft) - soft * 0.5;
-                    let w_b = ((edge - coord) / soft + 0.5).clamp(0.0, 1.0);
-                    let w_a = 1.0 - w_b;
-                    let off = (y * wi + x) * 4;
-                    for c in 0..4 {
-                        frame_a[off + c] = (frame_a[off + c] as f32 * w_a
-                            + frame_b[off + c] as f32 * w_b
-                            + 0.5)
-                            .clamp(0.0, 255.0) as u8;
+                let row = y * wi * 4;
+                for (x, &wb_u) in col_w.iter().enumerate() {
+                    if wb_u == 0 {
+                        continue;
+                    }
+                    let off = row + x * 4;
+                    if wb_u >= 255 {
+                        frame_a[off..off + 4].copy_from_slice(&frame_b[off..off + 4]);
+                    } else {
+                        let wa_u = 255 - wb_u;
+                        for c in 0..4 {
+                            frame_a[off + c] = ((u32::from(frame_a[off + c]) * wa_u
+                                + u32::from(frame_b[off + c]) * wb_u
+                                + 127)
+                                / 255) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        CrossTransitionKind::WipeUp | CrossTransitionKind::WipeDown => {
+            let soft = softness_px.max(2.0);
+            let inv_soft = 1.0 / soft;
+            let edge = t * (hi as f32 + soft) - soft * 0.5;
+            let is_down = matches!(kind, CrossTransitionKind::WipeDown);
+            let row_bytes = wi * 4;
+            for y in 0..hi {
+                let coord = if is_down { y as f32 } else { (hi - 1 - y) as f32 };
+                let wb_u = (((edge - coord) * inv_soft + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                if wb_u == 0 {
+                    continue;
+                }
+                let row = y * row_bytes;
+                if wb_u >= 255 {
+                    frame_a[row..row + row_bytes].copy_from_slice(&frame_b[row..row + row_bytes]);
+                } else {
+                    let wa_u = 255 - wb_u;
+                    for (a, &b) in frame_a[row..row + row_bytes]
+                        .iter_mut()
+                        .zip(frame_b[row..row + row_bytes].iter())
+                    {
+                        *a = ((u32::from(*a) * wa_u + u32::from(b) * wb_u + 127) / 255) as u8;
                     }
                 }
             }
@@ -757,50 +797,99 @@ pub fn blend_cross_transition_in_place(
             };
             let inv_w = 1.0 / wi as f32;
             let inv_h = 1.0 / hi as f32;
+            let thresh = t * (1.0 + feather) - feather * 0.5;
+            let inv_feather = 1.0 / feather;
             for y in 0..hi {
                 let ny = y as f32 * inv_h;
+                let row = y * wi * 4;
                 for x in 0..wi {
                     // 分辨率无关的双倍频确定性水墨晕染阈值场
                     let nx = x as f32 * inv_w;
                     let n_coarse = vnoise(nx * 6.0, ny * 6.0);
                     let n_fine = vnoise(nx * 18.0 + 13.7, ny * 18.0 + 29.3);
                     let noise = n_coarse * 0.65 + n_fine * 0.35;
-                    let thresh = t * (1.0 + feather) - feather * 0.5;
-                    let w_b = ((thresh - noise) / feather + 0.5).clamp(0.0, 1.0);
-                    let w_a = 1.0 - w_b;
-                    let off = (y * wi + x) * 4;
-                    for c in 0..4 {
-                        frame_a[off + c] = (frame_a[off + c] as f32 * w_a
-                            + frame_b[off + c] as f32 * w_b
-                            + 0.5)
-                            .clamp(0.0, 255.0) as u8;
+                    let w_b = ((thresh - noise) * inv_feather + 0.5).clamp(0.0, 1.0);
+                    if w_b <= 0.002 {
+                        continue;
+                    }
+                    let off = row + x * 4;
+                    if w_b >= 0.998 {
+                        frame_a[off..off + 4].copy_from_slice(&frame_b[off..off + 4]);
+                    } else {
+                        let wb_u = (w_b * 255.0 + 0.5) as u32;
+                        let wa_u = 255 - wb_u;
+                        for c in 0..4 {
+                            frame_a[off + c] = ((u32::from(frame_a[off + c]) * wa_u
+                                + u32::from(frame_b[off + c]) * wb_u
+                                + 127)
+                                / 255) as u8;
+                        }
                     }
                 }
             }
         }
         CrossTransitionKind::ZoomIn => {
-            let snap_a = frame_a.to_vec();
-            let scale_a = 1.0 + 0.55 * t;
-            let scale_b = 1.35 - 0.35 * t;
+            let snap_a = frame_a[..byte_len].to_vec();
+            let inv_scale_a = 1.0 / (1.0 + 0.55 * t);
+            let inv_scale_b = 1.0 / (1.35 - 0.35 * t);
             let cx = wi as f32 * 0.5;
             let cy = hi as f32 * 0.5;
             let w_b = t * t * (3.0 - 2.0 * t);
             let w_a = 1.0 - w_b;
-            let sample_nn = |buf: &[u8], fx: f32, fy: f32| -> [f32; 4] {
-                let sx = (fx.round() as isize).clamp(0, wi as isize - 1) as usize;
-                let sy = (fy.round() as isize).clamp(0, hi as isize - 1) as usize;
-                let o = (sy * wi + sx) * 4;
-                [buf[o] as f32, buf[o + 1] as f32, buf[o + 2] as f32, buf[o + 3] as f32]
-            };
+            let max_xf = (wi - 1) as f32;
+            let max_yf = (hi - 1) as f32;
+
+            // 预计算水平双线性采样坐标表（同时消除旧最近邻采样的缩放锯齿闪烁）
+            let mut xa_lut = Vec::with_capacity(wi);
+            let mut xb_lut = Vec::with_capacity(wi);
+            for x in 0..wi {
+                let dx = x as f32 - cx;
+                let fxa = (cx + dx * inv_scale_a).clamp(0.0, max_xf);
+                let x0a = fxa.floor() as usize;
+                let x1a = (x0a + 1).min(wi - 1);
+                let wxa = fxa - x0a as f32;
+                xa_lut.push((x0a * 4, x1a * 4, wxa, 1.0 - wxa));
+
+                let fxb = (cx + dx * inv_scale_b).clamp(0.0, max_xf);
+                let x0b = fxb.floor() as usize;
+                let x1b = (x0b + 1).min(wi - 1);
+                let wxb = fxb - x0b as f32;
+                xb_lut.push((x0b * 4, x1b * 4, wxb, 1.0 - wxb));
+            }
+
             for y in 0..hi {
                 let dy = y as f32 - cy;
+                let fya = (cy + dy * inv_scale_a).clamp(0.0, max_yf);
+                let y0a = fya.floor() as usize;
+                let y1a = (y0a + 1).min(hi - 1);
+                let wya = fya - y0a as f32;
+                let inv_wya = 1.0 - wya;
+                let row0a = y0a * wi * 4;
+                let row1a = y1a * wi * 4;
+
+                let fyb = (cy + dy * inv_scale_b).clamp(0.0, max_yf);
+                let y0b = fyb.floor() as usize;
+                let y1b = (y0b + 1).min(hi - 1);
+                let wyb = fyb - y0b as f32;
+                let inv_wyb = 1.0 - wyb;
+                let row0b = y0b * wi * 4;
+                let row1b = y1b * wi * 4;
+
+                let dst_row = y * wi * 4;
                 for x in 0..wi {
-                    let dx = x as f32 - cx;
-                    let pa = sample_nn(&snap_a, cx + dx / scale_a, cy + dy / scale_a);
-                    let pb = sample_nn(frame_b, cx + dx / scale_b, cy + dy / scale_b);
-                    let o = (y * wi + x) * 4;
+                    let (x0a, x1a, wxa, inv_wxa) = xa_lut[x];
+                    let (x0b, x1b, wxb, inv_wxb) = xb_lut[x];
+                    let o = dst_row + x * 4;
                     for c in 0..4 {
-                        frame_a[o + c] = (pa[c] * w_a + pb[c] * w_b).round().clamp(0.0, 255.0) as u8;
+                        let pa_top = snap_a[row0a + x0a + c] as f32 * inv_wxa + snap_a[row0a + x1a + c] as f32 * wxa;
+                        let pa_bot = snap_a[row1a + x0a + c] as f32 * inv_wxa + snap_a[row1a + x1a + c] as f32 * wxa;
+                        let pa = pa_top * inv_wya + pa_bot * wya;
+
+                        let pb_top = frame_b[row0b + x0b + c] as f32 * inv_wxb + frame_b[row0b + x1b + c] as f32 * wxb;
+                        let pb_bot = frame_b[row1b + x0b + c] as f32 * inv_wxb + frame_b[row1b + x1b + c] as f32 * wxb;
+                        let pb = pb_top * inv_wyb + pb_bot * wyb;
+
+                        frame_a[o + c] = (pa * w_a + pb * w_b).round().clamp(0.0, 255.0) as u8;
                     }
                 }
             }
