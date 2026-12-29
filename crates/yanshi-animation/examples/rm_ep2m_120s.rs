@@ -34,7 +34,7 @@ const ALIEN_BG: &str = "/dev/shm/rm_ep2m/bg_alien_clean.png";
 const WARP_BG: &str = "/dev/shm/rm_ep2m/bg_warp_clean.png";
 const WAV_IN: &str = "/dev/shm/rm_ep2m/ep2m_mix_120s.wav";
 const OUT_MP4: &str =
-    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_ep2m_tv_112cels.mp4";
+    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_ep2m_tv_final.mp4";
 
 struct Img {
     w: u32,
@@ -358,26 +358,39 @@ fn main() {
             cb.fill_ellipse(1545.0 * s, 998.0 * s, 250.0 * s * fl, 34.0 * s, [80, 255, 108, (64.0 * fl) as u8], None);
         }
 
-        // Alien sentient mushroom monster rising up behind them on Dimension X-99!
+        // Alien sentient mushroom monster in clear midground right (x=1735, y=815) -> 100% OPEN shooting lane Rick(1020)->Portal(1545)!
         if in_alien {
             if let Some(sh_res) = manifest.evaluate_timesheet(&shroom_beats, t, FPS) {
                 let sh_cel = &seqs["alien_shroom"][sh_res.frame_index];
                 let sp = PuppetDeformParams {
-                    foot_x: 1365.0 * s,
-                    foot_y: 895.0 * s,
-                    scale: 0.96 * s,
-                    breathe: if in_crisis { (t * 9.0).sin() * 0.025 } else { (t * 2.0).sin() * 0.01 },
+                    foot_x: 1735.0 * s,
+                    foot_y: 815.0 * s,
+                    scale: 0.80 * s,
+                    breathe: if in_crisis { (t * 9.0).sin() * 0.024 } else { (t * 2.0).sin() * 0.010 },
                     ambient_rgb: amb,
-                    ambient_strength: 0.16,
-                    rim_rgb: [255, 90, 120],
-                    rim_strength: if in_crisis { 0.30 } else { 0.0 },
-                    shadow_opacity: 0.48,
-                    scene_luma_scale: 0.96,
-                    ink_tint_rgb: [32, 22, 30],
-                    light_wrap_strength: 0.12,
+                    ambient_strength: 0.34,
+                    rim_rgb: [255, 96, 122],
+                    rim_strength: if in_crisis { 0.28 } else { 0.0 },
+                    shadow_opacity: 0.36,
+                    scene_luma_scale: 0.92,
+                    ink_tint_rgb: [58, 36, 48],
+                    light_wrap_strength: 0.20,
                     ..Default::default()
                 };
                 render_deformed_cel_puppet(&mut buf, W, H, &sh_cel.rgba, sh_cel.width, sh_cel.height, &sp, None);
+                // Floating glowing red/yellow crisis spores rising from the roaring monster
+                if in_crisis {
+                    let mut cb = CelDrawBuf { w: W, h: H, px: &mut buf };
+                    for i in 0..10usize {
+                        let sd = i as f32 * 2.13;
+                        let cyc = ((t * (0.45 + (sd.sin().abs()) * 0.35) + sd) % 1.0).max(0.0);
+                        let px = (1735.0 + (sd + t * 1.4).sin() * (55.0 + cyc * 90.0)) * s;
+                        let py = (690.0 - cyc * 240.0) * s;
+                        let fd = (1.0 - cyc).clamp(0.0, 1.0);
+                        let r = (3.5 + (i % 3) as f32 * 1.4) * s;
+                        cb.fill_ellipse(px, py, r, r, [255, 190, 96, (185.0 * fd) as u8], None);
+                    }
+                }
             }
         }
 
@@ -393,7 +406,15 @@ fn main() {
         } else {
             0.0
         };
-        let m_x = if j1 { 640.0 - ((t - 33.25) / 0.80) * 95.0 } else if j2 { 640.0 - ((t - 94.20) / 0.80) * 95.0 } else { 620.0 };
+        let suck1 = if (53.20..53.80).contains(&t) { ((t - 53.20) / 0.60).clamp(0.0, 1.0) } else { 0.0 };
+        let suck2 = if (95.80..96.40).contains(&t) { ((t - 95.80) / 0.60).clamp(0.0, 1.0) } else { 0.0 };
+        let suck = (suck1 + suck2).clamp(0.0, 1.0);
+        let suck_e = suck * suck;
+
+        let base_m_x = if j1 { 640.0 - ((t - 33.25) / 0.80) * 95.0 } else if j2 { 640.0 - ((t - 94.20) / 0.80) * 95.0 } else { 620.0 };
+        let m_x = base_m_x + (1545.0 - base_m_x) * suck_e;
+        let m_fy = (994.0 - m_jump_u * 44.0) + (730.0 - 994.0) * suck_e;
+        let m_sc = 1.02 * (1.0 - 0.82 * suck_e);
         if j1 || j2 {
             let sh_k = (1.0 - m_jump_u * 0.50).clamp(0.4, 1.0);
             let mut cb = CelDrawBuf { w: W, h: H, px: &mut buf };
@@ -401,21 +422,21 @@ fn main() {
         }
         let mp = PuppetDeformParams {
             foot_x: m_x * s,
-            foot_y: (994.0 - m_jump_u * 44.0) * s,
-            scale: 1.02 * s,
+            foot_y: m_fy * s,
+            scale: m_sc * s,
             breathe: (t * 2.6).sin() * 0.011,
             squash_y: if in_crisis { (t * 22.0).sin() * 0.011 } else { talk_e * 0.015 },
             torso_lean: if in_crisis { (t * 26.0).sin() * 0.008 } else { 0.0 },
             head_tilt: talk_e * (t * 5.8).sin() * 0.025,
             ambient_rgb: amb,
-            ambient_strength: 0.20,
+            ambient_strength: if in_alien { 0.28 } else { 0.20 },
             rim_rgb: if in_crisis { [255, 88, 120] } else { [96, 255, 118] },
             rim_dir_x: 1.0,
             rim_strength: if in_crisis { 0.28 } else { portal_glow * 0.65 },
             shadow_opacity: if j1 || j2 { 0.0 } else { 0.52 },
             scene_luma_scale: 0.95,
             ink_tint_rgb: [28, 26, 22],
-            light_wrap_strength: 0.14,
+            light_wrap_strength: if in_alien { 0.18 } else { 0.14 },
             ..Default::default()
         };
         render_deformed_cel_puppet(&mut buf, W, H, &m_cel.rgba, m_cel.width, m_cel.height, &mp, None);
@@ -430,23 +451,28 @@ fn main() {
         } else {
             0.0
         };
-        let r_fx = 1020.0 + r_rec;
+        let walk_out_u = if t >= 111.5 { ((t - 111.5) / 8.5).clamp(0.0, 1.0) } else { 0.0 };
+        let walk_bob = if t >= 111.5 && t < 117.5 { -((t * 6.5).sin().abs()) * 7.0 } else { 0.0 };
+        let base_r_x = 1020.0 + r_rec + walk_out_u * 290.0;
+        let r_fx = base_r_x + (1545.0 - base_r_x) * suck_e;
+        let r_fy = (998.0 + walk_bob) + (735.0 - 998.0) * suck_e;
+        let r_sc = 1.24 * (1.0 - 0.82 * suck_e);
         let rp = PuppetDeformParams {
             foot_x: r_fx * s,
-            foot_y: 998.0 * s,
-            scale: 1.24 * s,
+            foot_y: r_fy * s,
+            scale: r_sc * s,
             breathe: (t * 2.1).sin() * 0.011,
             squash_y: talk_e * 0.018 * (0.5 + 0.5 * (t * 14.0).sin().abs()),
             head_tilt: talk_e * (t * 6.2).sin() * 0.030,
             ambient_rgb: amb,
-            ambient_strength: 0.20,
+            ambient_strength: if in_alien { 0.28 } else { 0.20 },
             rim_rgb: if in_crisis { [255, 88, 120] } else { [96, 255, 118] },
             rim_dir_x: 1.0,
             rim_strength: if in_crisis { 0.30 } else { portal_glow * 0.72 },
             shadow_opacity: 0.54,
             scene_luma_scale: 0.95,
             ink_tint_rgb: [28, 26, 22],
-            light_wrap_strength: 0.14,
+            light_wrap_strength: if in_alien { 0.18 } else { 0.14 },
             ..Default::default()
         };
         render_deformed_cel_puppet(&mut buf, W, H, &r_cel.rgba, r_cel.width, r_cel.height, &rp, None);
@@ -503,25 +529,25 @@ fn main() {
         let (cx, cy, zoom) = if t < 10.5 {
             (960.0 + t * 2.0, 560.0, 1.02 + t * 0.004)
         } else if t < 22.5 {
-            (710.0, 620.0, 1.28)
+            (710.0 + (t - 10.5) * 3.0, 620.0, 1.28 + (t - 10.5) * 0.003)
         } else if t < 29.8 {
-            (1020.0, 600.0, 1.22)
+            (1020.0 + (t - 22.5) * 2.5, 600.0, 1.22 + (t - 22.5) * 0.004)
         } else if t < 36.2 {
-            (1180.0, 625.0, 1.26)
+            (1180.0, 625.0, 1.26 + (t - 29.8) * 0.005)
         } else if t < 46.0 {
-            (960.0, 565.0, 1.04)
+            (960.0, 565.0, 1.04 + (t - 36.2) * 0.003)
         } else if t < 53.8 {
-            (655.0, 650.0, 1.44)
+            (655.0 + (t - 46.0) * 18.0 * suck_e, 650.0, 1.42 - suck_e * 0.25)
         } else if t < 68.5 {
-            (980.0, 540.0, 1.02 + (t - 55.6) * 0.003)
+            (980.0 + (t - 55.6) * 2.0, 540.0, 1.02 + (t - 55.6) * 0.004)
         } else if t < 82.0 {
-            (1040.0, 595.0, 1.15)
+            (1080.0 + (t - 68.5) * 2.5, 585.0, 1.08 + (t - 68.5) * 0.004)
         } else if t < 94.0 {
-            (960.0, 575.0, 1.12)
+            (1020.0, 575.0, 1.06 + (t - 82.0) * 0.004)
         } else if t < 96.4 {
-            (1185.0, 625.0, 1.26)
+            (1185.0, 625.0, 1.24 - suck_e * 0.14)
         } else if t < 107.0 {
-            (960.0, 565.0, 1.04)
+            (960.0, 565.0, 1.04 + (t - 98.0) * 0.003)
         } else {
             (975.0, 560.0, 1.03 + (t - 107.0) * 0.006)
         };
@@ -537,12 +563,18 @@ fn main() {
                 px[2] = (px[2] as f32 + (195.0 - px[2] as f32) * flash) as u8;
             }
         }
-        if t >= 117.0 {
-            let k = ((120.0 - t) / 3.0).clamp(0.0, 1.0);
+        let fade_k = if t < 0.7 {
+            (t / 0.7).clamp(0.0, 1.0)
+        } else if t >= 117.0 {
+            ((120.0 - t) / 3.0).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if fade_k < 0.999 {
             for px in final_buf.chunks_exact_mut(4) {
-                px[0] = (px[0] as f32 * k) as u8;
-                px[1] = (px[1] as f32 * k) as u8;
-                px[2] = (px[2] as f32 * k) as u8;
+                px[0] = (px[0] as f32 * fade_k) as u8;
+                px[1] = (px[1] as f32 * fade_k) as u8;
+                px[2] = (px[2] as f32 * fade_k) as u8;
             }
         }
 
