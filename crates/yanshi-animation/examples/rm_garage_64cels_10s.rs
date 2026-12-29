@@ -232,27 +232,16 @@ fn main() {
                 px: &mut buf,
             };
             let amp_boost = if (3.45..=5.15).contains(&t) { 14.0 } else { 7.5 };
-            let x0_scr = 326.0f32;
-            let y0_scr = 556.0f32;
-            let x1_scr = 418.0f32;
-            let y1_scr = 532.0f32;
-            for k in 0..16 {
-                let u0 = k as f32 / 16.0;
-                let u1 = (k + 1) as f32 / 16.0;
-                let bx0 = x0_scr + (x1_scr - x0_scr) * u0;
-                let by0 = y0_scr + (y1_scr - y0_scr) * u0;
-                let bx1 = x0_scr + (x1_scr - x0_scr) * u1;
-                let by1 = y0_scr + (y1_scr - y0_scr) * u1;
-                let w0 = (t * 10.5 + k as f32 * 0.72).sin() * amp_boost;
-                let w1 = (t * 10.5 + (k + 1) as f32 * 0.72).sin() * amp_boost;
-                cb.fill_capsule(
-                    [bx0, by0 + w0],
-                    [bx1, by1 + w1],
-                    1.6,
-                    [102, 255, 138, 220],
-                    None,
-                );
-            }
+            cb.draw_quad_oscilloscope(
+                [326.0, 556.0],
+                [418.0, 532.0],
+                amp_boost,
+                0.72,
+                t * 10.5,
+                1.6,
+                [102, 255, 138, 220],
+                16,
+            );
         }
 
         // Dynamic green rim light intensity surges as portal gun fires (3.45s) & portal blooms (3.55s)
@@ -414,27 +403,17 @@ fn main() {
                 h: H,
                 px: &mut buf,
             };
-            let segs = 12usize;
-            for k in 0..segs {
-                let s0 = k as f32 / segs as f32;
-                let s1 = (k + 1) as f32 / segs as f32;
-                let j0 = if k == 0 || k == segs {
-                    0.0
-                } else {
-                    (t * 48.0 + k as f32 * 2.1).sin() * 9.0
-                };
-                let j1 = if k + 1 == segs {
-                    0.0
-                } else {
-                    (t * 48.0 + (k + 1) as f32 * 2.1).sin() * 9.0
-                };
-                let p0 = [gx + (tip_x - gx) * s0, gy + (tip_y - gy) * s0 + j0];
-                let p1 = [gx + (tip_x - gx) * s1, gy + (tip_y - gy) * s1 + j1];
-                // Outer neon green aura
-                cb.fill_capsule(p0, p1, 14.0 * fade, [86, 255, 118, (110.0 * fade) as u8], None);
-                // Bright yellow-white plasma core
-                cb.fill_capsule(p0, p1, 5.2 * fade, [225, 255, 175, (235.0 * fade) as u8], None);
-            }
+            cb.draw_energy_beam(
+                [gx, gy],
+                [tip_x, tip_y],
+                5.2,
+                [86, 255, 118],
+                [225, 255, 175],
+                fade,
+                t,
+                9.0,
+                12,
+            );
         }
 
         // 6. Portal (starts blooming right at beam impact t=3.55s -> seamless matched vortex loop at t=4.22s!)

@@ -360,6 +360,149 @@ impl CelLibraryManifest {
     }
 }
 
+/// 计算赛璐珞图像的不透明像素紧密包围盒 `(min_x, min_y, max_x, max_y)`（含边界）。
+pub fn alpha_bbox(rgba: &[u8], w: u32, h: u32, alpha_thresh: u8) -> Option<(u32, u32, u32, u32)> {
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut found = false;
+    for y in 0..h {
+        let row = (y * w * 4) as usize;
+        for x in 0..w {
+            let idx = row + (x * 4) as usize;
+            if idx + 3 < rgba.len() && rgba[idx + 3] > alpha_thresh {
+                found = true;
+                if x < min_x { min_x = x; }
+                if y < min_y { min_y = y; }
+                if x > max_x { max_x = x; }
+                if y > max_y { max_y = y; }
+            }
+        }
+    }
+    if found {
+        Some((min_x, min_y, max_x, max_y))
+    } else {
+        None
+    }
+}
+
+/// 将单帧赛璐珞的可见内容等比归一化缩放到目标包围盒 `(target_w, target_h)` 并居中贴入 `canvas_w × canvas_h` 画布，
+/// 消除跨序列切换（如 `portal_bloom` → `portal_vortex`）时的尺寸跳变。
+#[allow(clippy::too_many_arguments)]
+pub fn normalize_cel_to_bbox(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    target_w: u32,
+    target_h: u32,
+    canvas_w: u32,
+    canvas_h: u32,
+    alpha_thresh: u8,
+) -> Vec<u8> {
+    let mut out = vec![0u8; (canvas_w * canvas_h * 4) as usize];
+    let Some((x0, y0, x1, y1)) = alpha_bbox(rgba, w, h, alpha_thresh) else {
+        return out;
+    };
+    let cw = (x1 - x0 + 1).max(1) as f32;
+    let ch = (y1 - y0 + 1).max(1) as f32;
+    let sc = 0.5 * (target_w as f32 / cw + target_h as f32 / ch);
+    let nw = (cw * sc).round().max(1.0) as u32;
+    let nh = (ch * sc).round().max(1.0) as u32;
+    let dst_x0 = (canvas_w as i32 - nw as i32) / 2;
+    let dst_y0 = (canvas_h as i32 - nh as i32) / 2;
+
+    for dy in 0..nh {
+        let oy = dst_y0 + dy as i32;
+        if oy < 0 || oy >= canvas_h as i32 {
+            continue;
+        }
+        let fy = y0 as f32 + (dy as f32 + 0.5) / sc - 0.5;
+        let sy0 = fy.floor().clamp(0.0, (h - 1) as f32) as u32;
+        let sy1 = (sy0 + 1).min(h - 1);
+        let ty = (fy - sy0 as f32).clamp(0.0, 1.0);
+        for dx in 0..nw {
+            let ox = dst_x0 + dx as i32;
+            if ox < 0 || ox >= canvas_w as i32 {
+                continue;
+            }
+            let fx = x0 as f32 + (dx as f32 + 0.5) / sc - 0.5;
+            let sx0 = fx.floor().clamp(0.0, (w - 1) as f32) as u32;
+            let sx1 = (sx0 + 1).min(w - 1);
+            let tx = (fx - sx0 as f32).clamp(0.0, 1.0);
+
+            let i00 = ((sy0 * w + sx0) * 4) as usize;
+            let i10 = ((sy0 * w + sx1) * 4) as usize;
+            let i01 = ((sy1 * w + sx0) * 4) as usize;
+            let i11 = ((sy1 * w + sx1) * 4) as usize;
+            let w00 = (1.0 - tx) * (1.0 - ty);
+            let w10 = tx * (1.0 - ty);
+            let w01 = (1.0 - tx) * ty;
+            let w11 = tx * ty;
+            let di = ((oy as u32 * canvas_w + ox as u32) * 4) as usize;
+            for c in 0..4 {
+                out[di + c] = (rgba[i00 + c] as f32 * w00
+                    + rgba[i10 + c] as f32 * w10
+                    + rgba[i01 + c] as f32 * w01
+                    + rgba[i11 + c] as f32 * w11)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// 生成 `#FF00FF` 品红底全量验洞/去白边 QA 拼图，返回 `(sheet_w, sheet_h, rgba)`。
+pub fn render_magenta_qa_sheet(
+    cels: &[(u32, u32, &[u8])],
+    cols: u32,
+    cell_px: u32,
+) -> (u32, u32, Vec<u8>) {
+    if cels.is_empty() || cols == 0 || cell_px == 0 {
+        return (0, 0, Vec::new());
+    }
+    let rows = (cels.len() as u32).div_ceil(cols);
+    let sw = cols * cell_px;
+    let sh = rows * cell_px;
+    let mut out = vec![0u8; (sw * sh * 4) as usize];
+    // Fill solid #FF00FF magenta
+    for px in out.chunks_exact_mut(4) {
+        px[0] = 255;
+        px[1] = 0;
+        px[2] = 255;
+        px[3] = 255;
+    }
+    let pad = 2u32.min(cell_px / 8);
+    let inner = cell_px.saturating_sub(pad * 2).max(1);
+    for (idx, &(cw, ch, rgba)) in cels.iter().enumerate() {
+        if cw == 0 || ch == 0 {
+            continue;
+        }
+        let r = idx as u32 / cols;
+        let c = idx as u32 % cols;
+        let ox0 = c * cell_px + pad;
+        let oy0 = r * cell_px + pad;
+        for y in 0..inner {
+            let sy = (y as f32 * ch as f32 / inner as f32).floor().clamp(0.0, (ch - 1) as f32) as u32;
+            for x in 0..inner {
+                let sx = (x as f32 * cw as f32 / inner as f32).floor().clamp(0.0, (cw - 1) as f32) as u32;
+                let si = ((sy * cw + sx) * 4) as usize;
+                let a = rgba[si + 3] as f32 / 255.0;
+                if a <= 0.001 {
+                    continue;
+                }
+                let di = (((oy0 + y) * sw + (ox0 + x)) * 4) as usize;
+                out[di] = (rgba[si] as f32 * a + 255.0 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+                out[di + 1] = (rgba[si + 1] as f32 * a).round().clamp(0.0, 255.0) as u8;
+                out[di + 2] = (rgba[si + 2] as f32 * a + 255.0 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+                out[di + 3] = 255;
+            }
+        }
+    }
+    (sw, sh, out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,5 +702,29 @@ mod tests {
         assert_eq!(manifest, loaded);
         assert_eq!(loaded.find_by_tag("portal_gun").len(), 1);
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn bbox_normalize_and_magenta_qa_sheet() {
+        let mut src = vec![0u8; (16 * 16 * 4) as usize];
+        for y in 4..12 {
+            for x in 6..10 {
+                let i = ((y * 16 + x) * 4) as usize;
+                src[i] = 40;
+                src[i + 1] = 220;
+                src[i + 2] = 60;
+                src[i + 3] = 255;
+            }
+        }
+        assert_eq!(alpha_bbox(&src, 16, 16, 32), Some((6, 4, 9, 11)));
+        let norm = normalize_cel_to_bbox(&src, 16, 16, 8, 16, 24, 24, 32);
+        let nbb = alpha_bbox(&norm, 24, 24, 32).unwrap();
+        let nh = nbb.3 - nbb.1 + 1;
+        assert!((14..=18).contains(&nh), "normalized height={nh}");
+
+        let (sw, sh, qa) = render_magenta_qa_sheet(&[(16, 16, &src)], 2, 16);
+        assert_eq!((sw, sh), (32, 16));
+        // Background corner pixel must be pure magenta #FF00FF
+        assert_eq!(&qa[0..4], &[255, 0, 255, 255]);
     }
 }

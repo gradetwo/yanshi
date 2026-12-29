@@ -305,6 +305,82 @@ impl<'a> CelDrawBuf<'a> {
             self.fill_capsule([cx - dx, cy - dy], [cx + dx, cy + dy], (r * 0.24).max(1.0), ink, None);
         }
     }
+
+    /// 绘制双层发光等离子/能量光束（外圈光晕 + 高亮核心 + 垂直方向动态电弧抖动），
+    /// 用于枪口直连目标点/传送门等场景，避免手写折线。
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_energy_beam(
+        &mut self,
+        p0: [f32; 2],
+        p1: [f32; 2],
+        core_radius: f32,
+        outer_rgb: [u8; 3],
+        core_rgb: [u8; 3],
+        intensity: f32,
+        time_sec: f32,
+        jitter_px: f32,
+        segments: usize,
+    ) {
+        let fade = intensity.clamp(0.0, 1.0);
+        if fade <= 0.01 {
+            return;
+        }
+        let segs = segments.max(1);
+        let dx = p1[0] - p0[0];
+        let dy = p1[1] - p0[1];
+        let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+        // Unit perpendicular normal for arc jitter
+        let nx = -dy / len;
+        let ny = dx / len;
+        let outer_a = (115.0 * fade) as u8;
+        let core_a = (238.0 * fade) as u8;
+        let outer_r = (core_radius * 2.65 * fade).max(1.0);
+        let core_r = (core_radius * fade).max(0.8);
+
+        for k in 0..segs {
+            let s0 = k as f32 / segs as f32;
+            let s1 = (k + 1) as f32 / segs as f32;
+            let j0 = if k == 0 {
+                0.0
+            } else {
+                (time_sec * 48.0 + k as f32 * 2.1).sin() * jitter_px * fade
+            };
+            let j1 = if k + 1 == segs {
+                0.0
+            } else {
+                (time_sec * 48.0 + (k + 1) as f32 * 2.1).sin() * jitter_px * fade
+            };
+            let a = [p0[0] + dx * s0 + nx * j0, p0[1] + dy * s0 + ny * j0];
+            let b = [p0[0] + dx * s1 + nx * j1, p0[1] + dy * s1 + ny * j1];
+            self.fill_capsule(a, b, outer_r, [outer_rgb[0], outer_rgb[1], outer_rgb[2], outer_a], None);
+            self.fill_capsule(a, b, core_r, [core_rgb[0], core_rgb[1], core_rgb[2], core_a], None);
+        }
+    }
+
+    /// 沿透视倾斜基线（`left_mid` → `right_mid`）绘制实时 CRT 示波器正弦波形。
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_quad_oscilloscope(
+        &mut self,
+        left_mid: [f32; 2],
+        right_mid: [f32; 2],
+        amplitude: f32,
+        freq: f32,
+        phase: f32,
+        thickness: f32,
+        color: [u8; 4],
+        segments: usize,
+    ) {
+        let segs = segments.max(1);
+        for k in 0..segs {
+            let u0 = k as f32 / segs as f32;
+            let u1 = (k + 1) as f32 / segs as f32;
+            let x0 = left_mid[0] + (right_mid[0] - left_mid[0]) * u0;
+            let y0 = left_mid[1] + (right_mid[1] - left_mid[1]) * u0 + (phase + k as f32 * freq).sin() * amplitude;
+            let x1 = left_mid[0] + (right_mid[0] - left_mid[0]) * u1;
+            let y1 = left_mid[1] + (right_mid[1] - left_mid[1]) * u1 + (phase + (k + 1) as f32 * freq).sin() * amplitude;
+            self.fill_capsule([x0, y0], [x1, y1], thickness.max(0.8), color, None);
+        }
+    }
 }
 
 #[inline]
