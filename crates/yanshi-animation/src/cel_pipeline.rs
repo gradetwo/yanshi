@@ -521,7 +521,7 @@ fn process_single_cell(
             comp.push(idx);
             let y = idx / cw;
             let x = idx % cw;
-            if x <= 1 || x + 2 >= cw {
+            if x <= 1 || x + 2 >= cw || y <= 1 {
                 touches_side = true;
             }
             let y0 = y.saturating_sub(1);
@@ -1586,6 +1586,7 @@ fn overlay_dandelion_breeze(frame: &mut [u8], w: u32, h: u32, t: f32, count: usi
 }
 
 
+#[allow(clippy::too_many_arguments)]
 fn composite_rotated_prop(
     frame: &mut [u8],
     out_w: u32,
@@ -1594,6 +1595,8 @@ fn composite_rotated_prop(
     frame_idx: f32,
     opts: &CelCompositeOptions,
     ambient: ([u8; 3], [u8; 3]),
+    zoom: f32,
+    camera: &CelMultiplaneCamera,
 ) {
     if prop.cels.is_empty() || prop.keyframes.is_empty() {
         return;
@@ -1616,9 +1619,16 @@ fn composite_rotated_prop(
     let u = ((frame_idx - k0.frame) / span).clamp(0.0, 1.0);
     // Smoothstep 用于柔和风力加减速
     let su = u * u * (3.0 - 2.0 * u);
-    let cx = k0.x + (k1.x - k0.x) * su;
-    let cy = k0.y + (k1.y - k0.y) * su;
-    let sc = (k0.scale + (k1.scale - k0.scale) * su).max(0.05);
+    let raw_cx = k0.x + (k1.x - k0.x) * su;
+    let raw_cy = k0.y + (k1.y - k0.y) * su;
+    let raw_sc = (k0.scale + (k1.scale - k0.scale) * su).max(0.05);
+    let (cx, cy, sc) = if camera.lock_cel_to_zoom && (zoom - 1.0).abs() > 1e-4 {
+        let ax = out_w as f32 * camera.zoom_anchor_x;
+        let ay = out_h as f32 * camera.zoom_anchor_y;
+        (ax + (raw_cx - ax) * zoom, ay + (raw_cy - ay) * zoom, raw_sc * zoom)
+    } else {
+        (raw_cx, raw_cy, raw_sc)
+    };
     let rot = (k0.rotation_deg + (k1.rotation_deg - k0.rotation_deg) * su).to_radians();
     let op = (k0.opacity + (k1.opacity - k0.opacity) * u).clamp(0.0, 1.0);
     if op <= 0.01 {
@@ -1629,13 +1639,21 @@ fn composite_rotated_prop(
         return;
     };
 
-    // 可选地面投影（草帽飞高时影子自然变淡变宽，落地时变实！）
-    if let Some(gy) = prop.ground_shadow_y {
-        let height_above = (gy - cy).max(0.0);
-        let sh_op = (0.30 * (1.0 - height_above / 260.0)).clamp(0.0, 0.30) * op;
+    // 彩色地面投影：ground_shadow_y < 0 时自动紧贴角色/动物脚底随台阶上下移动；>= 0 时按指定地面高度（随缩放同步锁定！）
+    if let Some(raw_gy) = prop.ground_shadow_y {
+        let gy = if raw_gy < 0.0 {
+            cy + cel.height as f32 * sc * 0.45
+        } else if camera.lock_cel_to_zoom && (zoom - 1.0).abs() > 1e-4 {
+            let ay = out_h as f32 * camera.zoom_anchor_y;
+            ay + (raw_gy - ay) * zoom
+        } else {
+            raw_gy
+        };
+        let height_above = (gy - (cy + cel.height as f32 * sc * 0.42)).max(0.0);
+        let sh_op = (0.34 * (1.0 - height_above / 260.0)).clamp(0.0, 0.34) * op;
         if sh_op > 0.01 {
-            let rx = (cel.width as f32 * sc * 0.42 * (1.0 + height_above / 320.0)).max(6.0);
-            let ry = (rx * 0.20).max(2.0);
+            let rx = (cel.width as f32 * sc * 0.40 * (1.0 + height_above / 320.0)).max(6.0);
+            let ry = (rx * 0.22).max(2.0);
             let wi = out_w as i32;
             let hi = out_h as i32;
             let bx0 = (cx - rx).floor().max(0.0) as i32;
@@ -1648,11 +1666,12 @@ fn composite_rotated_prop(
                     let dx = (x as f32 - cx) / rx;
                     let d2 = dx * dx + dy * dy;
                     if d2 < 1.0 {
-                        let m = 1.0 - sh_op * (1.0 - d2) * (1.0 - d2);
+                        let w_sh = (sh_op * (1.0 - d2) * (1.0 - d2)).clamp(0.0, 0.80);
+                        let inv_sh = 1.0 - w_sh;
                         let i = ((y * wi + x) * 4) as usize;
-                        frame[i] = (frame[i] as f32 * m) as u8;
-                        frame[i + 1] = (frame[i + 1] as f32 * m) as u8;
-                        frame[i + 2] = (frame[i + 2] as f32 * m) as u8;
+                        frame[i] = (frame[i] as f32 * inv_sh + opts.shadow_tint_rgb[0] as f32 * w_sh).clamp(0.0, 255.0) as u8;
+                        frame[i + 1] = (frame[i + 1] as f32 * inv_sh + opts.shadow_tint_rgb[1] as f32 * w_sh).clamp(0.0, 255.0) as u8;
+                        frame[i + 2] = (frame[i + 2] as f32 * inv_sh + opts.shadow_tint_rgb[2] as f32 * w_sh).clamp(0.0, 255.0) as u8;
                     }
                 }
             }
@@ -2335,7 +2354,7 @@ pub fn render_multiplane_scene(
                     );
                     // 叠加独立 B 层赛璐珞道具（如空中翻滚草帽）
                     for prop in prop_tracks {
-                        composite_rotated_prop(&mut frame, out_w, out_h, prop, j.frame_idx as f32, opts, ambient);
+                        composite_rotated_prop(&mut frame, out_w, out_h, prop, j.frame_idx as f32, opts, ambient, zoom, camera);
                     }
                     // 叠加前景 BOOK 遮挡层（风吹草丛 / 门框建筑）
                     if let Some((book_rgba, bw, bh)) = fg_book {
