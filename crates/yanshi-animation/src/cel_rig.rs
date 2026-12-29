@@ -912,6 +912,123 @@ pub fn apply_box_dof_blur(rgba: &mut [u8], w: u32, h: u32, radius: usize) {
     }
 }
 
+
+/// 将任意 RGBA 精抠原画转换为带躯干重心定位销 (`pivot_x`, `pivot_y`) 的 `AlignedCel`，
+/// 便于直接接入 `synthesize_cel_inbetween` 双向金字塔光流补帧管线。
+pub fn to_aligned_cel(rgba: &[u8], w: u32, h: u32) -> crate::AlignedCel {
+    let ty0 = ((h as f32) * 0.22) as u32;
+    let ty1 = (((h as f32) * 0.72) as u32).max(ty0 + 1).min(h);
+    let mut sum_wx = 0.0f64;
+    let mut sum_w = 0.0f64;
+    for y in ty0..ty1 {
+        for x in 0..w {
+            let a = rgba[((y * w + x) * 4 + 3) as usize] as f64;
+            if a > 24.0 {
+                sum_wx += x as f64 * a;
+                sum_w += a;
+            }
+        }
+    }
+    let pivot_x = if sum_w > 1.0 { (sum_wx / sum_w) as f32 } else { w as f32 * 0.5 };
+    crate::AlignedCel {
+        rgba: rgba.to_vec(),
+        width: w,
+        height: h,
+        pivot_x,
+        pivot_y: h as f32,
+    }
+}
+
+/// 电影级 35mm 赛璐珞后期润色：高光暖色光学晕染（Halation）+ 柔和暗角（Vignette）+ 极细有机胶片颗粒。
+pub fn apply_cinema_grade(
+    rgba: &mut [u8],
+    w: u32,
+    h: u32,
+    halation_strength: f32,
+    vignette_strength: f32,
+    grain_strength: f32,
+    frame_seed: u32,
+) {
+    let wi = w as usize;
+    let hi = h as usize;
+    if wi < 8 || hi < 8 {
+        return;
+    }
+
+    // 1. 1/4 分辨率提取高光并做快速箱式扩散，模拟 35mm 赛璐珞实拍高光 Halation！
+    let hs = halation_strength.clamp(0.0, 0.45);
+    if hs > 0.005 {
+        let sw = (wi / 4).max(2);
+        let sh = (hi / 4).max(2);
+        let mut glow = vec![0u8; sw * sh * 4];
+        for sy in 0..sh {
+            let y = (sy * 4).min(hi - 1);
+            for sx in 0..sw {
+                let x = (sx * 4).min(wi - 1);
+                let p = (y * wi + x) * 4;
+                let r = rgba[p] as f32;
+                let g = rgba[p + 1] as f32;
+                let b = rgba[p + 2] as f32;
+                let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                let gp = (sy * sw + sx) * 4;
+                if lum > 195.0 {
+                    let k = ((lum - 195.0) / 60.0).clamp(0.0, 1.0);
+                    glow[gp] = (r * k).min(255.0) as u8;
+                    glow[gp + 1] = (g * k * 0.96).min(255.0) as u8;
+                    glow[gp + 2] = (b * k * 0.90).min(255.0) as u8;
+                }
+                glow[gp + 3] = 255;
+            }
+        }
+        apply_box_dof_blur(&mut glow, sw as u32, sh as u32, 4);
+        for y in 0..hi {
+            let sy = (y / 4).min(sh - 1);
+            for x in 0..wi {
+                let sx = (x / 4).min(sw - 1);
+                let gp = (sy * sw + sx) * 4;
+                let gr = glow[gp] as f32 * hs;
+                let gg = glow[gp + 1] as f32 * hs;
+                let gb = glow[gp + 2] as f32 * hs;
+                if gr + gg + gb > 0.5 {
+                    let p = (y * wi + x) * 4;
+                    rgba[p] = (rgba[p] as f32 + gr).min(255.0) as u8;
+                    rgba[p + 1] = (rgba[p + 1] as f32 + gg).min(255.0) as u8;
+                    rgba[p + 2] = (rgba[p + 2] as f32 + gb).min(255.0) as u8;
+                }
+            }
+        }
+    }
+
+    // 2. 柔和电影暗角 + 极细 35mm 有机颗粒
+    let vs = vignette_strength.clamp(0.0, 0.45);
+    let gs = grain_strength.clamp(0.0, 14.0);
+    if vs > 0.005 || gs > 0.1 {
+        let inv_hw = 2.0 / wi as f32;
+        let inv_hh = 2.0 / hi as f32;
+        let seed_base = frame_seed.wrapping_mul(747796405).wrapping_add(2891336453);
+        for y in 0..hi {
+            let ny = y as f32 * inv_hh - 1.0;
+            let ny2 = ny * ny;
+            for x in 0..wi {
+                let nx = x as f32 * inv_hw - 1.0;
+                let r2 = nx * nx + ny2;
+                let vig = (1.0 - vs * (r2 - 0.55).max(0.0) * 0.55).clamp(0.65, 1.0);
+                let g_off = if gs > 0.1 {
+                    let mut h = seed_base ^ ((x as u32).wrapping_mul(374761393)) ^ ((y as u32).wrapping_mul(668265263));
+                    h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+                    (((h >> 24) as f32 / 255.0) - 0.5) * 2.0 * gs
+                } else {
+                    0.0
+                };
+                let p = (y * wi + x) * 4;
+                rgba[p] = (rgba[p] as f32 * vig + g_off).clamp(0.0, 255.0) as u8;
+                rgba[p + 1] = (rgba[p + 1] as f32 * vig + g_off).clamp(0.0, 255.0) as u8;
+                rgba[p + 2] = (rgba[p + 2] as f32 * vig + g_off).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
