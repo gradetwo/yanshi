@@ -650,6 +650,107 @@ pub fn render_magenta_qa_sheet(
     (sw, sh, out)
 }
 
+/// 计算两帧同尺寸赛璐珞的剪影交并比（Silhouette IoU，`0.0..=1.0`），用于自动识别不适合 `Loop`/`PingPong` 的大跨度跳帧。
+pub fn silhouette_iou(a: &[u8], b: &[u8], w: u32, h: u32, alpha_thresh: u8) -> f32 {
+    let n = (w as usize) * (h as usize);
+    let mut inter = 0u64;
+    let mut union = 0u64;
+    for i in 0..n {
+        let ai = i * 4 + 3;
+        let oa = ai < a.len() && a[ai] > alpha_thresh;
+        let ob = ai < b.len() && b[ai] > alpha_thresh;
+        if oa && ob {
+            inter += 1;
+        }
+        if oa || ob {
+            union += 1;
+        }
+    }
+    if union == 0 {
+        1.0
+    } else {
+        inter as f32 / union as f32
+    }
+}
+
+/// 自动静态/像素级律表体检（Linter）：
+/// 1. 检出 `PingPong` / `Loop` 节拍内剪影 IoU 低于 `min_loop_iou` 的鬼畜大跳帧（如站↔蹲、举枪↔竖拇指）；
+/// 2. 检出相邻 `Once` 节拍在同序列上的非预期倒退重复（如开火后再退回开火帧形成“二次开火”）；
+/// 3. 检出跨序列切换（如 `portal_bloom` → `portal_vortex`）首尾包围盒高度突变超过 `max_height_jump_ratio`。
+pub fn audit_beat_continuity(
+    manifest: &CelLibraryManifest,
+    beats: &[CelExposureBeat],
+    loaded_frames: &std::collections::BTreeMap<String, Vec<(u32, u32, Vec<u8>)>>,
+    min_loop_iou: f32,
+    max_height_jump_ratio: f32,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for b in beats {
+        let Some(seq) = manifest.get(&b.clip_id) else {
+            warnings.push(format!("beat references unknown clip '{}'", b.clip_id));
+            continue;
+        };
+        if seq.is_empty() {
+            continue;
+        }
+        let max_i = seq.len() - 1;
+        let sf = b.start_frame.unwrap_or(0).min(max_i);
+        let ef = b.end_frame.unwrap_or(max_i).min(max_i);
+        if matches!(b.mode, CelPlaybackMode::Loop | CelPlaybackMode::PingPong) && ef > sf {
+            if let Some(frames) = loaded_frames.get(&b.clip_id) {
+                for idx in sf..ef {
+                    if let (Some((wa, ha, pa)), Some((wb, hb, pb))) = (frames.get(idx), frames.get(idx + 1)) {
+                        if wa == wb && ha == hb {
+                            let iou = silhouette_iou(pa, pb, *wa, *ha, 32);
+                            if iou < min_loop_iou {
+                                warnings.push(format!(
+                                    "strobe risk in {:?} beat '{}' [{}..={}] at {}<->{}: silhouette IoU={:.2} < {:.2}",
+                                    b.mode, b.clip_id, sf, ef, idx, idx + 1, iou, min_loop_iou
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for pair in beats.windows(2) {
+        let a = &pair[0];
+        let b = &pair[1];
+        let Some(sa) = manifest.get(&a.clip_id) else { continue };
+        let Some(sb) = manifest.get(&b.clip_id) else { continue };
+        if sa.is_empty() || sb.is_empty() { continue; }
+        let a_end = a.end_frame.unwrap_or(sa.len() - 1).min(sa.len() - 1);
+        let b_start = b.start_frame.unwrap_or(0).min(sb.len() - 1);
+        if a.clip_id == b.clip_id && matches!(a.mode, CelPlaybackMode::Once) && b_start < a_end {
+            warnings.push(format!(
+                "backward regression on '{}' from frame {} -> {} at t={:.2}s",
+                a.clip_id, a_end, b_start, b.start_sec
+            ));
+        } else if a.clip_id != b.clip_id {
+            if let (Some(fa), Some(fb)) = (loaded_frames.get(&a.clip_id), loaded_frames.get(&b.clip_id)) {
+                if let (Some((wa, ha, pa)), Some((wb, hb, pb))) = (fa.get(a_end), fb.get(b_start)) {
+                    let bba = alpha_bbox(pa, *wa, *ha, 32);
+                    let bbb = alpha_bbox(pb, *wb, *hb, 32);
+                    if let (Some((_, ay0, _, ay1)), Some((_, by0, _, by1))) = (bba, bbb) {
+                        let ah = (ay1 - ay0 + 1).max(1) as f32;
+                        let bh = (by1 - by0 + 1).max(1) as f32;
+                        let diff = ((bh - ah).abs() / ah).max(0.0);
+                        if diff > max_height_jump_ratio {
+                            warnings.push(format!(
+                                "cross-clip height pop '{}' [{}] ({}px) -> '{}' [{}] ({}px): {:.1}% > {:.1}%",
+                                a.clip_id, a_end, ah as u32, b.clip_id, b_start, bh as u32, diff * 100.0, max_height_jump_ratio * 100.0
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    warnings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -925,5 +1026,84 @@ mod tests {
         assert_eq!(issues.len(), 2);
         assert!(issues[0].contains("zero frames"));
         assert!(issues[1].contains("missing frame"));
+    }
+
+    #[test]
+    fn audit_catches_strobe_loop_and_backward_regression() {
+        let mut m = CelLibraryManifest::new("lint_test", "/tmp");
+        m.register(CelSequenceEntry {
+            id: "actor".into(),
+            category: "character".into(),
+            character: Some("rick".into()),
+            description: String::new(),
+            frame_paths: (0..4).map(|i| format!("a_{i}.png")).collect(),
+            native_fps: 12.0,
+            default_hold_frames: 2,
+            default_mode: CelPlaybackMode::Once,
+            pivot_x: 0.5,
+            pivot_y: 1.0,
+            tags: Vec::new(),
+            sockets: Vec::new(),
+        });
+        let make_rect = |x0: usize, x1: usize| {
+            let mut px = vec![0u8; 16 * 16 * 4];
+            for y in 2..14 {
+                for x in x0..x1 {
+                    px[(y * 16 + x) * 4 + 3] = 255;
+                }
+            }
+            (16u32, 16u32, px)
+        };
+        let mut loaded = std::collections::BTreeMap::new();
+        loaded.insert("actor".to_string(), vec![
+            make_rect(0, 6),   // 0
+            make_rect(10, 16), // 1 (IoU = 0.0 -> strobe!)
+            make_rect(10, 16), // 2
+            make_rect(10, 16), // 3
+        ]);
+        let beats = vec![
+            CelExposureBeat {
+                clip_id: "actor".into(),
+                start_sec: 0.0,
+                end_sec: 1.0,
+                hold_frames: 2,
+                mode: CelPlaybackMode::PingPong,
+                speed: 1.0,
+                reverse: false,
+                flip_x: false,
+                frame_offset: 0,
+                start_frame: Some(0),
+                end_frame: Some(1),
+            },
+            CelExposureBeat {
+                clip_id: "actor".into(),
+                start_sec: 1.0,
+                end_sec: 2.0,
+                hold_frames: 2,
+                mode: CelPlaybackMode::Once,
+                speed: 1.0,
+                reverse: false,
+                flip_x: false,
+                frame_offset: 0,
+                start_frame: Some(2),
+                end_frame: Some(3),
+            },
+            CelExposureBeat {
+                clip_id: "actor".into(),
+                start_sec: 2.0,
+                end_sec: 3.0,
+                hold_frames: 2,
+                mode: CelPlaybackMode::Once,
+                speed: 1.0,
+                reverse: false,
+                flip_x: false,
+                frame_offset: 0,
+                start_frame: Some(1), // backward regression from 3 -> 1!
+                end_frame: Some(2),
+            },
+        ];
+        let warnings = audit_beat_continuity(&m, &beats, &loaded, 0.72, 0.15);
+        assert!(warnings.iter().any(|w| w.contains("strobe risk")), "warnings={warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("backward regression")), "warnings={warnings:?}");
     }
 }

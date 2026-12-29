@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use yanshi_animation::{
-    alpha_bbox, apply_cinema_grade, analyze_wav_visemes, load_image_rgba, render_deformed_cel_puppet,
+    alpha_bbox, apply_cinema_grade, audit_beat_continuity, analyze_wav_visemes, load_image_rgba, render_deformed_cel_puppet,
     sample_bg_ambient_rgb, to_aligned_cel, AlignedCel, CelDrawBuf, CelExposureBeat,
     CelLibraryManifest, CelPlaybackMode, CelSocket, PuppetDeformParams, Viseme,
 };
@@ -24,7 +24,7 @@ const N_FRAMES: u32 = 240;
 const ASSET_DIR: &str =
     "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/intermediate/rm_64_v2";
 const OUT_MP4: &str =
-    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_garage_portal_tv_v5.mp4";
+    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_garage_portal_tv_v6.mp4";
 
 struct Img {
     w: u32,
@@ -187,27 +187,41 @@ fn main() {
     // Real exposure-sheet beats evaluated through `cel_library::CelLibraryManifest::evaluate_timesheet`:
     // - Rick actively cycles frames 14 <-> 15 during closing line (ZERO 3.2s freeze!)
     // - Portal gun fires at 3.45s -> beam hits air -> portal blooms at 3.55s -> seamless vortex loop at 4.22s!
+    // Clean monotonic studio exposure sheet (ZERO strobe PingPong, ZERO double-fire, lively opening!):
     let rick_beats = vec![
-        beat("rick", 0.00, 1.55, 0, 1, 3, CelPlaybackMode::PingPong),
-        beat("rick", 1.55, 2.50, 2, 5, 3, CelPlaybackMode::Once),
-        beat("rick", 2.50, 3.45, 6, 7, 2, CelPlaybackMode::Once),
-        beat("rick", 3.45, 4.30, 8, 11, 2, CelPlaybackMode::Once),
-        beat("rick", 4.30, 5.35, 10, 11, 2, CelPlaybackMode::PingPong),
-        beat("rick", 5.35, 6.90, 12, 14, 3, CelPlaybackMode::Once),
-        beat("rick", 6.90, 10.05, 14, 15, 3, CelPlaybackMode::PingPong),
+        beat("rick", 0.00, 1.90, 0, 4, 4, CelPlaybackMode::Once),   // Steady lively acting from idle -> raising gun!
+        beat("rick", 1.90, 2.60, 5, 6, 3, CelPlaybackMode::Once),   // Aiming forward
+        beat("rick", 2.60, 3.45, 6, 7, 3, CelPlaybackMode::Once),   // Charging bright green glow
+        beat("rick", 3.45, 4.20, 8, 10, 2, CelPlaybackMode::Once),  // Fire + blast + recoil (ONLY ONCE!)
+        beat("rick", 4.20, 5.40, 11, 13, 3, CelPlaybackMode::Once), // Recoil recovery + fading sparks
+        beat("rick", 5.40, 6.85, 14, 14, 3, CelPlaybackMode::Once), // Lowering gun smugly (hold)
+        beat("rick", 6.85, 10.05, 15, 15, 3, CelPlaybackMode::Once),// Final smug thumb-back payoff (hold + subtle talking bounce)
     ];
     let morty_beats = vec![
-        beat("morty", 0.00, 1.45, 0, 2, 3, CelPlaybackMode::PingPong),
-        beat("morty", 1.45, 2.70, 3, 5, 3, CelPlaybackMode::Once),
-        beat("morty", 2.70, 3.45, 6, 7, 2, CelPlaybackMode::Once),
-        beat("morty", 3.45, 4.25, 8, 11, 2, CelPlaybackMode::Once),
-        beat("morty", 4.25, 5.45, 12, 13, 2, CelPlaybackMode::Once),
-        beat("morty", 5.45, 10.05, 14, 15, 2, CelPlaybackMode::PingPong),
+        beat("morty", 0.00, 1.65, 0, 3, 4, CelPlaybackMode::Once),  // Nervous hands -> glances -> leans curiously
+        beat("morty", 1.65, 2.65, 4, 5, 4, CelPlaybackMode::Once),  // Squints nervously -> flinches
+        beat("morty", 2.65, 3.45, 6, 7, 3, CelPlaybackMode::Once),  // Wide-eyed panic crouch anticipation
+        beat("morty", 3.45, 4.25, 8, 11, 2, CelPlaybackMode::Once), // Mid-air jump back & braced landing
+        beat("morty", 4.25, 5.30, 12, 13, 3, CelPlaybackMode::Once),// Hands fly up clutching head
+        beat("morty", 5.30, 6.10, 14, 14, 3, CelPlaybackMode::Once),// Drops into hunch clutching head
+        beat("morty", 6.10, 10.05, 15, 15, 3, CelPlaybackMode::Once),// Crouched trembling hold (ZERO stand/crouch strobe!)
     ];
     let portal_beats = vec![
         beat("portal_bloom", 3.55, 4.22, 0, 15, 1, CelPlaybackMode::Once),
         beat("portal_vortex", 4.22, 10.05, 0, 15, 2, CelPlaybackMode::Loop),
     ];
+
+    // Run automated Yanshi exposure-sheet linter BEFORE rendering a single frame!
+    let mut loaded_map = std::collections::BTreeMap::new();
+    loaded_map.insert("rick".to_string(), rick_seq.iter().map(|c| (c.width, c.height, c.rgba.clone())).collect());
+    loaded_map.insert("morty".to_string(), morty_seq.iter().map(|c| (c.width, c.height, c.rgba.clone())).collect());
+    loaded_map.insert("portal_bloom".to_string(), p_bloom.iter().map(|c| (c.width, c.height, c.rgba.clone())).collect());
+    loaded_map.insert("portal_vortex".to_string(), p_vortex.iter().map(|c| (c.width, c.height, c.rgba.clone())).collect());
+    let mut lint = Vec::new();
+    lint.extend(audit_beat_continuity(&manifest, &rick_beats, &loaded_map, 0.72, 0.15));
+    lint.extend(audit_beat_continuity(&manifest, &morty_beats, &loaded_map, 0.72, 0.15));
+    lint.extend(audit_beat_continuity(&manifest, &portal_beats, &loaded_map, 0.65, 0.15));
+    println!("[yanshi-lint] Exposure sheet audit warnings ({}): {:?}", lint.len(), lint);
 
     let mut ff = Command::new("ffmpeg")
         .args([
@@ -467,11 +481,16 @@ fn main() {
                 } else {
                     &p_vortex[p_res.frame_index]
                 };
-                let p_sc = 1.24 * (1.0 + (t * 6.0).sin() * 0.015);
                 let bb_h = alpha_bbox(&p_cel.rgba, p_cel.width, p_cel.height, 32)
                     .map(|(_, y0, _, y1)| (y1 - y0 + 1) as f32)
                     .unwrap_or(446.0);
-                // Keep EVERY bloom & vortex frame locked around true center y = 689.5!
+                let base_sc = if p_res.clip_id == "portal_vortex" {
+                    // Exact match to portal_bloom[15] rendered height (446 * 1.24 = 553px) -> ZERO balloon/shrink pop!
+                    (446.0 * 1.24) / bb_h.max(1.0)
+                } else {
+                    1.24
+                };
+                let p_sc = base_sc * (1.0 + (t * 6.0).sin() * 0.012);
                 let p_foot_y = 689.5 + 0.5 * bb_h * p_sc;
                 let p_params = PuppetDeformParams {
                     foot_x: 1545.0,
