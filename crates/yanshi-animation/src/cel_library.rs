@@ -1,0 +1,563 @@
+//! 可复用赛璐珞素材库与律表引擎（Reusable Cel Library & Exposure Sheet / Timesheet Engine）。
+//!
+//! 为逐帧手绘/赛璐珞动画提供统一的资产清单（Manifest）、播放模式、律表拍数（一拍一/一拍二/一拍三）
+//! 与跨镜头复用能力，避免在每个渲染脚本里硬编码帧路径与采样逻辑：
+//! - [`CelLibraryManifest`]：持久化 JSON 资产清单，注册并索引所有手绘序列；
+//! - [`CelSequenceEntry`]：单个可复用序列元数据（帧路径、基准帧率、默认拍数、定位销锚点、标签）；
+//! - [`CelExposureBeat`]：律表节拍（时间窗、引用序列 ID、播放模式、倍速、倒放、水平镜像、子区间切片）；
+//! - [`resolve_clip_frame`]：纯函数律表帧解析器，支持 `Once` / `Loop` / `PingPong`、`reverse`、`flip_x`。
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// 赛璐珞序列播放模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CelPlaybackMode {
+    /// 单次播放，播完停在最后一帧（若 `reverse=true` 则停在第 0 帧）。
+    #[default]
+    Once,
+    /// 无缝循环播放。
+    Loop,
+    /// 往返循环播放（0 → N-1 → 0 → ...）。
+    PingPong,
+}
+
+/// 单个可复用赛璐珞原画序列条目。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CelSequenceEntry {
+    /// 唯一序列 ID（如 `"rick_portal_fire_16"`）。
+    pub id: String,
+    /// 资源分类（如 `"character"`, `"vfx"`, `"portal"`, `"prop"`）。
+    #[serde(default)]
+    pub category: String,
+    /// 可选关联角色/实体名。
+    #[serde(default)]
+    pub character: Option<String>,
+    /// 序列内容说明。
+    #[serde(default)]
+    pub description: String,
+    /// 按播放顺序排列的帧文件路径（相对于清单 `root_dir` 或绝对路径）。
+    pub frame_paths: Vec<String>,
+    /// 原画设计基准帧率（如一拍二为 12.0，一拍三为 8.0，一拍一为 24.0）。
+    #[serde(default = "default_native_fps")]
+    pub native_fps: f32,
+    /// 默认律表停留帧数（1=一拍一 On-1s，2=一拍二 On-2s，3=一拍三 On-3s）。
+    #[serde(default = "default_hold_frames")]
+    pub default_hold_frames: u32,
+    /// 默认播放模式。
+    #[serde(default)]
+    pub default_mode: CelPlaybackMode,
+    /// 归一化水平锚点（默认 0.5 居中）。
+    #[serde(default = "default_pivot_x")]
+    pub pivot_x: f32,
+    /// 归一化垂直锚点（默认 1.0 鞋底接地锁定）。
+    #[serde(default = "default_pivot_y")]
+    pub pivot_y: f32,
+    /// 检索标签。
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+fn default_native_fps() -> f32 {
+    12.0
+}
+
+fn default_hold_frames() -> u32 {
+    2
+}
+
+fn default_pivot_x() -> f32 {
+    0.5
+}
+
+fn default_pivot_y() -> f32 {
+    1.0
+}
+
+fn default_speed() -> f32 {
+    1.0
+}
+
+impl CelSequenceEntry {
+    /// 序列帧数。
+    pub fn len(&self) -> usize {
+        self.frame_paths.len()
+    }
+
+    /// 序列是否为空。
+    pub fn is_empty(&self) -> bool {
+        self.frame_paths.is_empty()
+    }
+
+    /// 将指定帧下标解析为完整文件路径。
+    pub fn resolve_path(&self, root_dir: &Path, frame_index: usize) -> Option<PathBuf> {
+        let rel = self.frame_paths.get(frame_index)?;
+        let p = Path::new(rel);
+        if p.is_absolute() {
+            Some(p.to_path_buf())
+        } else {
+            Some(root_dir.join(p))
+        }
+    }
+}
+
+/// 律表（Exposure Sheet / Timesheet）上的单个动作节拍。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CelExposureBeat {
+    /// 引用的素材序列 ID。
+    pub clip_id: String,
+    /// 节拍起始时间（秒）。
+    pub start_sec: f32,
+    /// 节拍结束时间（秒）。
+    pub end_sec: f32,
+    /// 本拍停留帧数（1=一拍一，2=一拍二，3=一拍三）。
+    #[serde(default = "default_hold_frames")]
+    pub hold_frames: u32,
+    /// 播放模式。
+    #[serde(default)]
+    pub mode: CelPlaybackMode,
+    /// 播放倍速（1.0 为原速，>1.0 加速，<1.0 慢放）。
+    #[serde(default = "default_speed")]
+    pub speed: f32,
+    /// 是否倒放。
+    #[serde(default)]
+    pub reverse: bool,
+    /// 是否水平镜像翻转（X 轴）。
+    #[serde(default)]
+    pub flip_x: bool,
+    /// 起始帧偏移（在子区间内生效）。
+    #[serde(default)]
+    pub frame_offset: usize,
+    /// 可选子区间起始帧（含，索引基于序列全长）。
+    #[serde(default)]
+    pub start_frame: Option<usize>,
+    /// 可选子区间结束帧（含，索引基于序列全长）。
+    #[serde(default)]
+    pub end_frame: Option<usize>,
+}
+
+impl CelExposureBeat {
+    /// 创建覆盖 `[start_sec, end_sec]` 的默认律表节拍。
+    pub fn new(clip_id: impl Into<String>, start_sec: f32, end_sec: f32) -> Self {
+        Self {
+            clip_id: clip_id.into(),
+            start_sec,
+            end_sec,
+            hold_frames: default_hold_frames(),
+            mode: CelPlaybackMode::Once,
+            speed: 1.0,
+            reverse: false,
+            flip_x: false,
+            frame_offset: 0,
+            start_frame: None,
+            end_frame: None,
+        }
+    }
+
+    /// 指定时间 `t_sec` 是否落在该节拍区间 `[start_sec, end_sec)` 内（若 `end_sec <= start_sec` 则不匹配）。
+    pub fn contains(&self, t_sec: f32) -> bool {
+        self.end_sec > self.start_sec && t_sec >= self.start_sec && t_sec < self.end_sec
+    }
+}
+
+/// 律表解析结果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedCelFrame {
+    /// 对应的序列 ID。
+    pub clip_id: String,
+    /// 最终应采样的原画帧下标（已映射回序列全长坐标系）。
+    pub frame_index: usize,
+    /// 当前在律表上推进的暴露步数（未取模前）。
+    pub exposure_step: usize,
+    /// 是否应水平镜像翻转。
+    pub flip_x: bool,
+    /// 对于 `Once` 模式，是否已播放到最后一帧并处于定格状态。
+    pub is_finished: bool,
+}
+
+/// 纯函数律表帧解析器。
+///
+/// 按输出时间轴帧率 `timeline_fps` 与本拍停留帧数 `hold_frames`（一拍一/二/三）推进原画下标，
+/// 支持 [`CelPlaybackMode::Once`]、[`CelPlaybackMode::Loop`]、[`CelPlaybackMode::PingPong`]、
+/// 倒放 `reverse` 与水平镜像 `flip_x`。
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_clip_frame(
+    clip_id: &str,
+    frame_count: usize,
+    local_time_sec: f32,
+    timeline_fps: u32,
+    hold_frames: u32,
+    mode: CelPlaybackMode,
+    speed: f32,
+    reverse: bool,
+    flip_x: bool,
+    frame_offset: usize,
+) -> Option<ResolvedCelFrame> {
+    if frame_count == 0 {
+        return None;
+    }
+
+    let fps = timeline_fps.max(1) as f32;
+    let hold = hold_frames.max(1) as f32;
+    let t = local_time_sec.max(0.0);
+    let spd = speed.max(0.0);
+
+    let tl_frame = (t * fps).floor();
+    let exposure_step = ((tl_frame * spd) / hold).floor() as usize;
+    let shifted = exposure_step.saturating_add(frame_offset);
+
+    let (raw_idx, is_finished) = match mode {
+        CelPlaybackMode::Once => {
+            if shifted >= frame_count {
+                (frame_count - 1, true)
+            } else {
+                (shifted, false)
+            }
+        }
+        CelPlaybackMode::Loop => (shifted % frame_count, false),
+        CelPlaybackMode::PingPong => {
+            if frame_count == 1 {
+                (0, false)
+            } else {
+                let period = 2 * (frame_count - 1);
+                let m = shifted % period;
+                let idx = if m < frame_count { m } else { period - m };
+                (idx, false)
+            }
+        }
+    };
+
+    let frame_index = if reverse {
+        (frame_count - 1) - raw_idx
+    } else {
+        raw_idx
+    };
+
+    Some(ResolvedCelFrame {
+        clip_id: clip_id.to_string(),
+        frame_index,
+        exposure_step,
+        flip_x,
+        is_finished,
+    })
+}
+
+/// 可复用赛璐珞素材库清单（可序列化为 JSON 跨镜头/跨项目共享）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CelLibraryManifest {
+    /// 清单格式版本号。
+    pub version: u32,
+    /// 素材库名称。
+    pub name: String,
+    /// 相对帧路径的根目录。
+    pub root_dir: String,
+    /// 所有注册的可复用原画序列。
+    pub sequences: Vec<CelSequenceEntry>,
+}
+
+impl CelLibraryManifest {
+    /// 创建一个新的空素材库清单。
+    pub fn new(name: impl Into<String>, root_dir: impl Into<String>) -> Self {
+        Self {
+            version: 1,
+            name: name.into(),
+            root_dir: root_dir.into(),
+            sequences: Vec::new(),
+        }
+    }
+
+    /// 注册或覆盖（按 `id` 匹配）一个赛璐珞序列。
+    pub fn register(&mut self, entry: CelSequenceEntry) {
+        if let Some(existing) = self.sequences.iter_mut().find(|s| s.id == entry.id) {
+            *existing = entry;
+        } else {
+            self.sequences.push(entry);
+        }
+    }
+
+    /// 按 `id` 查找序列元数据。
+    pub fn get(&self, id: &str) -> Option<&CelSequenceEntry> {
+        self.sequences.iter().find(|s| s.id == id)
+    }
+
+    /// 按标签筛选所有匹配的序列。
+    pub fn find_by_tag(&self, tag: &str) -> Vec<&CelSequenceEntry> {
+        self.sequences
+            .iter()
+            .filter(|s| s.tags.iter().any(|t| t == tag))
+            .collect()
+    }
+
+    /// 在指定时间 `t_sec` 解析单个律表节拍（自动处理子区间 `start_frame..=end_frame`）。
+    pub fn resolve_beat(
+        &self,
+        beat: &CelExposureBeat,
+        t_sec: f32,
+        timeline_fps: u32,
+    ) -> Option<ResolvedCelFrame> {
+        let entry = self.get(&beat.clip_id)?;
+        if entry.is_empty() {
+            return None;
+        }
+        let max_idx = entry.len() - 1;
+        let sub_start = beat.start_frame.unwrap_or(0).min(max_idx);
+        let sub_end = beat.end_frame.unwrap_or(max_idx).min(max_idx);
+        if sub_end < sub_start {
+            return None;
+        }
+        let sub_len = sub_end - sub_start + 1;
+        let local_t = (t_sec - beat.start_sec).max(0.0);
+
+        let mut resolved = resolve_clip_frame(
+            &beat.clip_id,
+            sub_len,
+            local_t,
+            timeline_fps,
+            beat.hold_frames,
+            beat.mode,
+            beat.speed,
+            beat.reverse,
+            beat.flip_x,
+            beat.frame_offset,
+        )?;
+        resolved.frame_index += sub_start;
+        Some(resolved)
+    }
+
+    /// 在一组律表节拍中查找 `t_sec` 命中的当前节拍并解析出原画帧。
+    pub fn evaluate_timesheet(
+        &self,
+        beats: &[CelExposureBeat],
+        t_sec: f32,
+        timeline_fps: u32,
+    ) -> Option<ResolvedCelFrame> {
+        let beat = beats.iter().find(|b| b.contains(t_sec))?;
+        self.resolve_beat(beat, t_sec, timeline_fps)
+    }
+
+    /// 将清单保存为格式化的 JSON 文件。
+    pub fn save_json(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("create manifest dir {}: {e}", parent.display()))?;
+            }
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("serialize cel library manifest: {e}"))?;
+        std::fs::write(path, json)
+            .map_err(|e| format!("write manifest {}: {e}", path.display()))
+    }
+
+    /// 从 JSON 文件读取清单。
+    pub fn load_json(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("read manifest {}: {e}", path.display()))?;
+        serde_json::from_str(&text)
+            .map_err(|e| format!("parse manifest {}: {e}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_manifest() -> CelLibraryManifest {
+        let mut m = CelLibraryManifest::new("rm_garage_64", "/tmp/rm_64");
+        m.register(CelSequenceEntry {
+            id: "rick_action".into(),
+            category: "character".into(),
+            character: Some("rick".into()),
+            description: "16-frame raise-charge-fire-recoil-recover".into(),
+            frame_paths: (0..16).map(|i| format!("rick_{i:02}.png")).collect(),
+            native_fps: 12.0,
+            default_hold_frames: 2,
+            default_mode: CelPlaybackMode::Once,
+            pivot_x: 0.5,
+            pivot_y: 1.0,
+            tags: vec!["rick".into(), "portal_gun".into()],
+        });
+        m.register(CelSequenceEntry {
+            id: "portal_vortex".into(),
+            category: "portal".into(),
+            character: None,
+            description: "16-frame seamless swirling vortex".into(),
+            frame_paths: (0..16).map(|i| format!("portal_vortex_{i:02}.png")).collect(),
+            native_fps: 12.0,
+            default_hold_frames: 2,
+            default_mode: CelPlaybackMode::Loop,
+            pivot_x: 0.5,
+            pivot_y: 1.0,
+            tags: vec!["vfx".into(), "loop".into()],
+        });
+        m
+    }
+
+    #[test]
+    fn once_mode_holds_last_frame_and_marks_finished() {
+        // 24fps, on-2s (hold=2): step advances every 2 frames (1/12s).
+        let f0 = resolve_clip_frame("c", 4, 0.0, 24, 2, CelPlaybackMode::Once, 1.0, false, false, 0).unwrap();
+        let f1 = resolve_clip_frame("c", 4, 1.0 / 24.0, 24, 2, CelPlaybackMode::Once, 1.0, false, false, 0).unwrap();
+        let f2 = resolve_clip_frame("c", 4, 2.0 / 24.0, 24, 2, CelPlaybackMode::Once, 1.0, false, false, 0).unwrap();
+        let f_end = resolve_clip_frame("c", 4, 1.0, 24, 2, CelPlaybackMode::Once, 1.0, false, false, 0).unwrap();
+        assert_eq!(f0.frame_index, 0);
+        assert_eq!(f1.frame_index, 0);
+        assert_eq!(f2.frame_index, 1);
+        assert!(!f2.is_finished);
+        assert_eq!(f_end.frame_index, 3);
+        assert!(f_end.is_finished);
+    }
+
+    #[test]
+    fn loop_mode_wraps_on_threes() {
+        // 24fps, on-3s (hold=3): 0..2 -> 0, 3..5 -> 1, 6..8 -> 2, 9..11 -> 3, 12..14 -> 0
+        let seq: Vec<usize> = [0, 2, 3, 5, 6, 9, 12, 15]
+            .iter()
+            .map(|&fr| {
+                resolve_clip_frame(
+                    "v",
+                    4,
+                    fr as f32 / 24.0,
+                    24,
+                    3,
+                    CelPlaybackMode::Loop,
+                    1.0,
+                    false,
+                    false,
+                    0,
+                )
+                .unwrap()
+                .frame_index
+            })
+            .collect();
+        assert_eq!(seq, vec![0, 0, 1, 1, 2, 3, 0, 1]);
+    }
+
+    #[test]
+    fn ping_pong_mode_bounces_smoothly() {
+        // 4 frames -> period = 6: 0, 1, 2, 3, 2, 1, 0, 1
+        let seq: Vec<usize> = (0..8)
+            .map(|step| {
+                resolve_clip_frame(
+                    "pp",
+                    4,
+                    step as f32 / 24.0,
+                    24,
+                    1,
+                    CelPlaybackMode::PingPong,
+                    1.0,
+                    false,
+                    false,
+                    0,
+                )
+                .unwrap()
+                .frame_index
+            })
+            .collect();
+        assert_eq!(seq, vec![0, 1, 2, 3, 2, 1, 0, 1]);
+    }
+
+    #[test]
+    fn reverse_and_flip_x_apply_correctly() {
+        let f0 = resolve_clip_frame(
+            "r",
+            4,
+            0.0,
+            24,
+            1,
+            CelPlaybackMode::Once,
+            1.0,
+            true,
+            true,
+            0,
+        )
+        .unwrap();
+        let f_end = resolve_clip_frame(
+            "r",
+            4,
+            1.0,
+            24,
+            1,
+            CelPlaybackMode::Once,
+            1.0,
+            true,
+            true,
+            0,
+        )
+        .unwrap();
+        assert_eq!(f0.frame_index, 3);
+        assert!(f0.flip_x);
+        assert!(!f0.is_finished);
+        assert_eq!(f_end.frame_index, 0);
+        assert!(f_end.flip_x);
+        assert!(f_end.is_finished);
+    }
+
+    #[test]
+    fn zero_frames_returns_none() {
+        assert!(resolve_clip_frame("empty", 0, 0.5, 24, 2, CelPlaybackMode::Loop, 1.0, false, false, 0).is_none());
+    }
+
+    #[test]
+    fn manifest_timesheet_and_subrange_slice() {
+        let manifest = sample_manifest();
+        let beats = vec![
+            CelExposureBeat {
+                clip_id: "rick_action".into(),
+                start_sec: 0.0,
+                end_sec: 1.0,
+                hold_frames: 2,
+                mode: CelPlaybackMode::Once,
+                speed: 1.0,
+                reverse: false,
+                flip_x: false,
+                frame_offset: 0,
+                start_frame: Some(4),
+                end_frame: Some(9),
+            },
+            CelExposureBeat {
+                clip_id: "portal_vortex".into(),
+                start_sec: 1.0,
+                end_sec: 3.0,
+                hold_frames: 2,
+                mode: CelPlaybackMode::Loop,
+                speed: 1.0,
+                reverse: false,
+                flip_x: true,
+                frame_offset: 0,
+                start_frame: None,
+                end_frame: None,
+            },
+        ];
+
+        // At t=0.0 -> subrange start 4
+        let a = manifest.evaluate_timesheet(&beats, 0.0, 24).unwrap();
+        assert_eq!(a.clip_id, "rick_action");
+        assert_eq!(a.frame_index, 4);
+        assert!(!a.flip_x);
+
+        // At t=0.5 (12 frames, step 6 >= sub_len 6) -> clamped to subrange end 9
+        let b = manifest.evaluate_timesheet(&beats, 0.5, 24).unwrap();
+        assert_eq!(b.frame_index, 9);
+        assert!(b.is_finished);
+
+        // At t=1.0 -> switches to portal_vortex with flip_x=true
+        let c = manifest.evaluate_timesheet(&beats, 1.0, 24).unwrap();
+        assert_eq!(c.clip_id, "portal_vortex");
+        assert_eq!(c.frame_index, 0);
+        assert!(c.flip_x);
+    }
+
+    #[test]
+    fn manifest_roundtrip_json() {
+        let manifest = sample_manifest();
+        let tmp = std::env::temp_dir().join("yanshi_cel_library_ut.json");
+        manifest.save_json(&tmp).unwrap();
+        let loaded = CelLibraryManifest::load_json(&tmp).unwrap();
+        assert_eq!(manifest, loaded);
+        assert_eq!(loaded.find_by_tag("portal_gun").len(), 1);
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
