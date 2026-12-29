@@ -3,7 +3,7 @@
 **这份文件是生成出来的**（`scripts/tool-examples-doc.mjs`）—— 内容取自运行中服务端的 `GET /api/tools`，
 所以它不会与实现漂移；`--check` 模式会在文档过期时失败。
 
-当前共 249 个工具带示例；**这些示例是否真能跑通，由 `scripts/tool-example-acceptance.mjs` 判定**（本文件只保证与工具目录一致）。
+当前共 254 个工具带示例；**这些示例是否真能跑通，由 `scripts/tool-example-acceptance.mjs` 判定**（本文件只保证与工具目录一致）。
 
 ## `abort_changeset`
 
@@ -811,6 +811,16 @@
 }
 ```
 
+## `export_replay_package`
+
+```json
+{
+  "path": "exports/demo.yanshi-replay",
+  "from_atom": 1,
+  "verify_pixel_exact": false
+}
+```
+
 ## `export_svg`
 
 ```json
@@ -1309,6 +1319,15 @@
 }
 ```
 
+## `inspect_replay_package`
+
+```json
+{
+  "path": "exports/demo.yanshi-replay",
+  "include_png": false
+}
+```
+
 ## `issue_token`
 
 ```json
@@ -1515,6 +1534,20 @@
 {}
 ```
 
+## `locate_dirty_atoms`
+
+```json
+{
+  "rect": {
+    "x": 0,
+    "y": 0,
+    "w": 256,
+    "h": 256
+  },
+  "from_atom": 1
+}
+```
+
 ## `lock_layer`
 
 ```json
@@ -1564,6 +1597,30 @@
 {
   "width": 1,
   "height": 1
+}
+```
+
+## `observe_dirty`
+
+```json
+{
+  "max_steps": 4,
+  "context_pad_px": 64,
+  "merge_recent": true
+}
+```
+
+## `observe_region`
+
+```json
+{
+  "rect": {
+    "x": 0,
+    "y": 0,
+    "w": 256,
+    "h": 256
+  },
+  "max_dim_px": 512
 }
 ```
 

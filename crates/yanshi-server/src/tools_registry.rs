@@ -33,7 +33,7 @@ const IMPORT_IMAGE_PARAMS: &[ParamSpec] = &[
     param!("raw_options", Object, false, "仅当 bitmap 是 RAW 源（mime image/x-yanshi-rawsrc）时可用：展开参数 {wb: as_shot|auto（缺省 as_shot）, demosaic: malvar|bilinear（缺省 malvar）, pre_exposure_ev: -4..4（缺省 0，不 clamp、越界报错）, lens_correction: off|auto（缺省 off，D5 定版；auto = 文件自带校正逐项优先 + Lensfun 库匹配）, lens_override: string|null（手动点名镜头库中的镜头，查无此镜报错）, highlight_recovery: chroma|floor（缺省 chroma 真色度恢复，floor = 第三包保底机制）, tone: off|standard（缺省 standard，显影期基调曲线；off = 现行零调整链）, tone_strength: 0..1（缺省 1.0，越界报错、不 clamp；tone=off 时忽略）}；给到非 RAW blob 报错"),
 ];
 
-/// 核心层 166 个 + 扩展组中已实现的工具（10.2）。
+/// 核心层 167 个 + 扩展组中已实现的工具（10.2）。
 pub const ALL_TOOLS: &[ToolSpec] = &[
     tool!("get_document", Core, false, "读取文档元信息与统计（尺寸、head、图层/对象数、渲染水位、文档级缩略图）。**缩略图是一份缓存**：落后于 head 时会**当场重建**再返回 —— 所以「要一张最新的文档缩略图」就用它（`wait_for_render=true` 不承诺缩略图是新的，只承诺这一笔的渲染完成了）。回执另带提示字段（只加信息，不改读哪个文档）：`session_doc_id` = 本次读的会话当前文档（即 `doc_id`）；`documents` / `documents_count` = 与 `list_documents` 同口径的全部文档清单（doc_id、宽高、层数、存活对象数，含磁盘上未打开的文档）—— 续画前先核对这份清单，别只凭缺省文档画", &[param!("preview_size", Any, false, "缩略图档位 64/128/256 或 false 跳过（缺省 256）")]),
     tool!("set_anchor", Core, true, "**★ 在文档里钉死一个命名锚点 ★**（真机报告 2026-10-15：解决跨会话「错位」✓）。起稿阶段把关键点定死（left_eye／right_eye／nose_tip／mouth_left…✓），之后**每个新会话**（以及**重启之后** ✓）都用 `get_anchors` 读回**同一组坐标** ✓，**不许重新估算** ✗ —— 那正是草稿层与彩色层对不齐的根因 ✓（用户已实测：MCP 坐标系本身没有问题 ✓）。**锚点存在文档里** ⇒ 随原子日志持久化 ✓ ⇒ 清 `/tmp`、换 session、重启服务都**不丢** ✓。同名再设 = **覆盖** ✓（改主意时直接覆盖，不必先删 ✓）。", &[
@@ -1714,7 +1714,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("import_layer_ids", Array, false, "可选：import_doc_layers=true 时仅导入指定图层 ID 列表"),
             param!("exclude_layer_ids", Array, false, "可选：import_doc_layers=true 时排除指定图层 ID 列表"),
             param!("project_path", String, false, "从受沙箱保护的本地路径直接加载已保存的 AnimationProject JSON 工程"),
-            param!("post_process", Any, false, "全局后期调色与电影特效 {vignette_strength, vignette_softness, contrast, saturation, warmth, shake_amplitude, shake_frequency, bloom_strength, bloom_threshold, bloom_radius, grain_strength, chromatic_aberration, filmic_tone_map, halftone_strength, halftone_scale, posterize_levels, exposure_flash, tint_rgba, selective_hue_deg, selective_hue_tolerance, selective_bg_saturation, radial_blur_strength, radial_blur_center, dust_specks_strength, letterbox_ratio, scanline_strength, riso_misalign_px}"),
+            param!("post_process", Any, false, "全局后期调色与电影特效 {vignette_strength, vignette_softness, contrast, saturation, warmth, shake_amplitude, shake_frequency, bloom_strength, bloom_threshold, bloom_radius, grain_strength, chromatic_aberration, filmic_tone_map, halftone_strength, halftone_scale, posterize_levels, exposure_flash, tint_rgba, selective_hue_deg, selective_hue_tolerance, selective_bg_saturation, radial_blur_strength, radial_blur_center, dust_specks_strength, letterbox_ratio, scanline_strength, riso_misalign_px, shadows_tint, highlights_tint, split_tone_strength, lut_preset: none|teal_orange|kodak_2383|ghibli_warm|ink_monochrome, lut_strength}"),
             param!("post_process_keyframes", Array, false, "按帧动态调色/闪白/震屏关键帧数组 [{frame, post_process: {...}, easing?}, ...]"),
             param!("tracks", Array, false, "一步建场模式：直接传入完整轨道数组（每项支持 add_animation_track 全部字段，含内联 keyframes/strokes/oscillate）"),
             param!("camera_preset", Any, false, "电影级摄影机预设：slow_push_in / dutch_tilt_drift / whip_zoom_beat / rack_focus_pull / handheld_breath（字符串或含参数对象）"),
@@ -1743,7 +1743,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("z_index", Integer, false, "图层排序（越大越靠前，默认 10）"),
             param!("depth", Number, false, "景深深度（负=远景，0=主平面，正=近景，配合摄影机自动散焦）"),
             param!("parallax_factor", Number, false, "多平面视差系数（0=锁屏，0.35=远景，1.0=主平面，1.35=前景）"),
-            param!("blend_mode", String, false, "混合模式：src_over / multiply / screen / add / overlay / soft_light"),
+            param!("blend_mode", String, false, "混合模式：src_over / multiply / screen / add / overlay / soft_light / darken / lighten / color_dodge / color_burn / hard_light / difference"),
             param!("exposure", Any, false, "曝光表拍数：on_ones / on_twos / on_threes 或自定义整数 hold"),
             param!("transform", Any, false, "初始 2D 变换对象 {tx, ty, sx, sy, rot_deg, pivot_x, pivot_y, opacity}"),
             param!("visible", Boolean, false, "是否可见（默认 true）"),
@@ -1807,6 +1807,11 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("matte_track_id", String, false, "After Effects 风格 Track Matte 轨道遮罩：用指定轨道（可设为 visible:false）的屏幕 Alpha 裁切当前轨道"),
             param!("matte_inverted", Boolean, false, "true ⇒ 反转 matte_track_id 遮罩（挖空遮罩区域）"),
             param!("matte_feather_px", Number, false, "Track Matte 遮罩边缘柔化羽化半径像素（0..48，默认 0=硬边）"),
+            param!("matte_mode", String, false, "Track Matte 遮罩通道模式：alpha（默认）或 luma（Rec.709 亮度蒙版）"),
+            param!("time_remap", Array, false, "轨道时间重映射关键帧数组（支持 [[out_frame, src_frame], ...] 或 [{frame, source_frame, easing?}, ...]），实现变速/定格/倒放"),
+            param!("gravity_y", Number, false, "kind=particles 粒子重力加速度（px/s²，正值向下，负值向上浮升）"),
+            param!("turbulence_amp", Number, false, "kind=particles 粒子湍流扰动振幅（px）"),
+            param!("turbulence_freq", Number, false, "kind=particles 粒子湍流频率（Hz）"),
             param!("max_width", Number, false, "kind=text 时的自动换行最大宽度像素（支持中英文混排断行）"),
             param!("stagger_mode", String, false, "kind=text 逐字动态入场模式：none / fade_up / pop_scale / slide_left / clip_slide_up / word_clip_slide_up"),
             param!("stagger_start_frame", Integer, false, "kind=text 逐字动态入场起始帧"),
@@ -1948,6 +1953,13 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("clear_shakes", Boolean, false, "target=camera 时清空已有冲击震动列表"),
             param!("handheld_amp_px", Number, false, "target=camera 时设置常驻手持微漂移振幅（像素，0 关闭）"),
             param!("handheld_freq_hz", Number, false, "target=camera 时设置常驻手持微漂移频率（Hz，默认 1.4）"),
+            param!("follow_track_id", String, false, "target=camera 时启用平滑目标轨道跟拍（传入 Track ID）"),
+            param!("follow_damping", Number, false, "follow_track_id 平滑阻尼 0..0.95（默认 0.65，0=严格锁死）"),
+            param!("follow_deadzone_px", Number, false, "follow_track_id 中心死区半径（像素，默认 0）"),
+            param!("follow_offset_x", Number, false, "follow_track_id 构图水平偏移（像素，默认 0）"),
+            param!("follow_offset_y", Number, false, "follow_track_id 构图垂直偏移（像素，默认 0）"),
+            param!("follow_weight", Number, false, "follow_track_id 跟随权重 0..1（默认 1.0）"),
+            param!("clear_follow", Boolean, false, "target=camera 时关闭目标跟拍"),
             param!("snap_to_bpm", Number, false, "传入 BPM（如 120）一键将全工程轨道与摄影机关键帧吸附到节拍网格"),
             param!("bpm_offset_sec", Number, false, "snap_to_bpm 起始节拍偏移（秒，默认 0.0）"),
             param!("bpm_subdivision", Number, false, "snap_to_bpm 吸附细分（1=整拍，2=半拍，4=十六分音符，默认 1.0）"),
@@ -2028,8 +2040,10 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("foley_ambience", String, false, "配合 auto_foley 的环境底噪类型：bamboo_wind / rain_ambience / harbor_bell / synth_pad / water_ripple 等"),
             param!("foley_cues", Array, false, "自定义程序化音效事件数组 [{kind: guqin_pluck|jade_chime|ink_splash|whoosh_transition|comic_pop|..., time_sec, duration_sec?, gain?, pitch?, pan?}]"),
             param!("audio_path", String, false, "可选外部 BGM/配音音频路径（WAV/MP3/AAC/FLAC/OGG，受沙箱保护；可配 audio_volume / audio_loop / audio_fade_in_sec / audio_fade_out_sec）"),
-            param!("audio_tracks", Array, false, "多条外部 BGM/配音音轨数组 [{path, start_sec?, trim_in_sec?, duration_sec?, volume?, fade_in_sec?, fade_out_sec?, loop_audio?, pan?, speed?, duck_on_dialogue?, is_dialogue?}]"),
+            param!("audio_tracks", Array, false, "多条外部 BGM/配音音轨数组 [{path, start_sec?, trim_in_sec?, duration_sec?, volume?, fade_in_sec?, fade_out_sec?, loop_audio?, pan?, speed?, duck_on_dialogue?, is_dialogue?, highpass_hz?, lowpass_hz?, reverb_mix?, pitch_semitones?}]"),
             param!("audio_target_lufs", Number, false, "可选 EBU R128 广播级响度归一化目标 LUFS（如 -14.0 流媒体标准，-16.0 播客标准）"),
+            param!("hw_encoder", String, false, "视频硬件编码器模式：software（默认）/ auto / nvenc / videotoolbox / vaapi / qsv（不可用时自动安全回退软件编码）"),
+            param!("video_bitrate_kbps", Integer, false, "可选目标视频码率（kbps，启用 -b:v + -maxrate/-bufsize 约束码率；缺省走 CRF 质量优先）"),
         ]),
     tool!("try_stroke", Core, false, "试一笔：算出这一笔的效果但**不写入文档**（不产生原子、不改 seq、不改文件）⇒ 看一眼满意再 commit", &[
             param!("layer_id", String, false, "落在哪个图层（只用于取该图的上下文，不写入）；无 `based_on` 时必填"),

@@ -58,6 +58,115 @@ impl ExportFormat {
     }
 }
 
+/// 视频硬件编码器选择模式（不支持时自动安全回退到软件 `libx264` / `libx265`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum HardwareEncoderMode {
+    /// 仅使用软件编码器（`libx264` / `libx265`，默认，画质最稳定可复现）。
+    #[default]
+    SoftwareOnly,
+    /// 自动探测本机 FFmpeg 可用硬件编码器（依次尝试 `videotoolbox` → `nvenc` → `qsv` → `vaapi`，均不可用时回退软件）。
+    Auto,
+    /// NVIDIA NVENC（`h264_nvenc` / `hevc_nvenc`）。
+    Nvenc,
+    /// Apple VideoToolbox（`h264_videotoolbox` / `hevc_videotoolbox`）。
+    VideoToolbox,
+    /// Linux VAAPI（`h264_vaapi` / `hevc_vaapi`）。
+    Vaapi,
+    /// Intel QuickSync（`h264_qsv` / `hevc_qsv`）。
+    Qsv,
+}
+
+static DETECTED_HW_ENCODERS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// 探测当前系统 `ffmpeg` 支持的硬件视频编码器列表（进程内仅探测一次并缓存）。
+#[must_use]
+pub fn detect_available_hw_encoders() -> &'static [String] {
+    DETECTED_HW_ENCODERS.get_or_init(|| {
+        let Ok(out) = Command::new("ffmpeg")
+            .args(["-hide_banner", "-encoders"])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let candidates = [
+            "h264_videotoolbox",
+            "hevc_videotoolbox",
+            "h264_nvenc",
+            "hevc_nvenc",
+            "h264_qsv",
+            "hevc_qsv",
+            "h264_vaapi",
+            "hevc_vaapi",
+        ];
+        candidates
+            .iter()
+            .filter(|name| text.contains(**name))
+            .map(|name| (*name).to_owned())
+            .collect()
+    })
+}
+
+/// 根据目标格式、硬件加速模式及可用编码器列表解析最终 FFmpeg 视频编码器名（始终可安全回退到软件编码器）。
+#[must_use]
+pub fn resolve_video_encoder_with_list(
+    format: ExportFormat,
+    mode: HardwareEncoderMode,
+    available: &[String],
+) -> &'static str {
+    let has = |enc: &str| available.iter().any(|s| s == enc);
+    match format {
+        ExportFormat::Mp4H264 => match mode {
+            HardwareEncoderMode::SoftwareOnly => "libx264",
+            HardwareEncoderMode::VideoToolbox if has("h264_videotoolbox") => "h264_videotoolbox",
+            HardwareEncoderMode::Nvenc if has("h264_nvenc") => "h264_nvenc",
+            HardwareEncoderMode::Qsv if has("h264_qsv") => "h264_qsv",
+            HardwareEncoderMode::Vaapi if has("h264_vaapi") => "h264_vaapi",
+            HardwareEncoderMode::Auto => {
+                for cand in ["h264_videotoolbox", "h264_nvenc", "h264_qsv", "h264_vaapi"] {
+                    if has(cand) {
+                        return cand;
+                    }
+                }
+                "libx264"
+            }
+            _ => "libx264",
+        },
+        ExportFormat::Mp4Hevc10Bit => match mode {
+            HardwareEncoderMode::SoftwareOnly => "libx265",
+            HardwareEncoderMode::VideoToolbox if has("hevc_videotoolbox") => "hevc_videotoolbox",
+            HardwareEncoderMode::Nvenc if has("hevc_nvenc") => "hevc_nvenc",
+            HardwareEncoderMode::Qsv if has("hevc_qsv") => "hevc_qsv",
+            HardwareEncoderMode::Vaapi if has("hevc_vaapi") => "hevc_vaapi",
+            HardwareEncoderMode::Auto => {
+                for cand in ["hevc_videotoolbox", "hevc_nvenc", "hevc_qsv", "hevc_vaapi"] {
+                    if has(cand) {
+                        return cand;
+                    }
+                }
+                "libx265"
+            }
+            _ => "libx265",
+        },
+        ExportFormat::WebmVp9Alpha => "libvpx-vp9",
+        ExportFormat::ProRes4444Alpha => "prores_ks",
+        ExportFormat::AnimatedWebp => "libwebp_anim",
+        _ => "libx264",
+    }
+}
+
+/// 解析本机最终使用的 FFmpeg 视频编码器名。
+#[must_use]
+pub fn resolve_video_encoder(format: ExportFormat, mode: HardwareEncoderMode) -> &'static str {
+    if mode == HardwareEncoderMode::SoftwareOnly {
+        return resolve_video_encoder_with_list(format, mode, &[]);
+    }
+    resolve_video_encoder_with_list(format, mode, detect_available_hw_encoders())
+}
+
 /// 音轨片段（支持 BGM 与多条 SFX 混音、裁剪、淡入淡出与循环封装进 MP4/WebM）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AudioClip {
@@ -96,6 +205,18 @@ pub struct AudioClip {
     /// 标记为人声/旁白/关键拟音轨，作为侧链闪避触发源。
     #[serde(default)]
     pub is_dialogue: bool,
+    /// 可选高通滤波截止频率（Hz，`20..=2000`，如 90Hz 切掉人声低频轰鸣）。
+    #[serde(default)]
+    pub highpass_hz: Option<f32>,
+    /// 可选低通滤波截止频率（Hz，`100..=20000`，如 1800Hz 模拟隔墙/电台/水下闷音）。
+    #[serde(default)]
+    pub lowpass_hz: Option<f32>,
+    /// 可选空间混响干湿比（`0.0..=1.0`，映射到 FFmpeg `aecho` 室内反射）。
+    #[serde(default)]
+    pub reverb_mix: Option<f32>,
+    /// 可选保时变调（半音数 `-12.0..=12.0`，不改变音频时长）。
+    #[serde(default)]
+    pub pitch_semitones: Option<f32>,
 }
 
 fn default_audio_vol() -> f32 { 1.0 }
@@ -116,6 +237,10 @@ impl Default for AudioClip {
             speed: 1.0,
             duck_on_dialogue: false,
             is_dialogue: false,
+            highpass_hz: None,
+            lowpass_hz: None,
+            reverb_mix: None,
+            pitch_semitones: None,
         }
     }
 }
@@ -139,9 +264,36 @@ pub(crate) fn build_ffmpeg_audio_filter_graph(
             .max(0.05);
         chain.push(format!("atrim=0:{max_dur:.3}"));
         chain.push("asetpts=PTS-STARTPTS".to_string());
-        let spd = if clip.speed > 0.01 { clip.speed.clamp(0.5, 2.0) } else { 1.0 };
-        if (spd - 1.0).abs() > 0.01 {
-            chain.push(format!("atempo={spd:.3}"));
+        if let Some(hp) = clip.highpass_hz.filter(|v| v.is_finite() && *v > 10.0) {
+            chain.push(format!("highpass=f={:.1}", hp.clamp(20.0, 2000.0)));
+        }
+        if let Some(lp) = clip.lowpass_hz.filter(|v| v.is_finite() && *v > 50.0) {
+            chain.push(format!("lowpass=f={:.1}", lp.clamp(100.0, 20000.0)));
+        }
+        let mut eff_tempo = if clip.speed > 0.01 { clip.speed.clamp(0.5, 2.0) } else { 1.0 };
+        if let Some(semi) = clip.pitch_semitones.filter(|v| v.is_finite() && v.abs() > 0.05) {
+            let ratio = 2.0_f32.powf(semi.clamp(-12.0, 12.0) / 12.0);
+            chain.push(format!("asetrate=48000*{ratio:.5}"));
+            chain.push("aresample=48000".to_string());
+            eff_tempo /= ratio;
+        }
+        // FFmpeg atempo 单级范围为 [0.5, 2.0]，超出时自动拆分为多级级联
+        while eff_tempo > 2.005 {
+            chain.push("atempo=2.000".to_string());
+            eff_tempo *= 0.5;
+        }
+        while eff_tempo < 0.495 {
+            chain.push("atempo=0.500".to_string());
+            eff_tempo *= 2.0;
+        }
+        if (eff_tempo - 1.0).abs() > 0.01 {
+            chain.push(format!("atempo={eff_tempo:.3}"));
+        }
+        if let Some(mix) = clip.reverb_mix.filter(|v| v.is_finite() && *v > 0.01) {
+            let m = mix.clamp(0.0, 1.0);
+            let d1 = (0.45 * m).clamp(0.05, 0.75);
+            let d2 = (0.25 * m).clamp(0.03, 0.55);
+            chain.push(format!("aecho=0.80:0.88:45|90:{d1:.2}|{d2:.2}"));
         }
         if (clip.volume - 1.0).abs() > 0.01 {
             chain.push(format!("volume={:.3}", clip.volume.clamp(0.0, 4.0)));
@@ -305,6 +457,10 @@ pub struct ExportOptions {
     pub end_frame: Option<u32>,
     /// 可选 EBU R128 响度归一化目标 LUFS（如 `-14.0` 流媒体标准，`-16.0` 播客标准；`None` 关闭）。
     pub target_lufs: Option<f32>,
+    /// 视频硬件编码器选择（默认 `SoftwareOnly`，可选 `Auto` / `Nvenc` / `VideoToolbox` / `Vaapi` / `Qsv`）。
+    pub hw_encoder: HardwareEncoderMode,
+    /// 可选目标视频码率（kbps，设置后启用 `-b:v` + `-maxrate`/`-bufsize` 约束码率；`None` 时走 CRF 质量优先）。
+    pub video_bitrate_kbps: Option<u32>,
 }
 
 impl Default for ExportOptions {
@@ -320,6 +476,8 @@ impl Default for ExportOptions {
             start_frame: None,
             end_frame: None,
             target_lufs: None,
+            hw_encoder: HardwareEncoderMode::SoftwareOnly,
+            video_bitrate_kbps: None,
         }
     }
 }
@@ -346,6 +504,158 @@ pub enum ExportError {
     FfmpegFailed(Option<i32>, String),
     #[error("无效画布尺寸或帧数")]
     InvalidDimensions,
+}
+
+/// 为 FFmpeg 命令附加视频编码器参数（支持硬件编码自动探测/回退与可选码率控制），返回最终选用的编码器名。
+pub(crate) fn append_ffmpeg_video_args(cmd: &mut Command, opts: ExportOptions) -> &'static str {
+    let enc = resolve_video_encoder(opts.format, opts.hw_encoder);
+    let crf = opts.crf.clamp(0, 51);
+    match opts.format {
+        ExportFormat::Mp4H264 => {
+            cmd.args(["-c:v", enc]);
+            if enc == "libx264" {
+                cmd.args(["-preset", "fast"]);
+                if let Some(kbps) = opts.video_bitrate_kbps.filter(|&b| b > 0) {
+                    let max_k = (kbps as f32 * 1.5).round() as u32;
+                    let buf_k = kbps.saturating_mul(2);
+                    cmd.args([
+                        "-b:v", &format!("{kbps}k"),
+                        "-maxrate", &format!("{max_k}k"),
+                        "-bufsize", &format!("{buf_k}k"),
+                    ]);
+                } else {
+                    cmd.args(["-crf", &crf.to_string()]);
+                }
+            } else if enc == "h264_nvenc" {
+                cmd.args(["-preset", "p4"]);
+                if let Some(kbps) = opts.video_bitrate_kbps.filter(|&b| b > 0) {
+                    cmd.args(["-b:v", &format!("{kbps}k")]);
+                } else {
+                    cmd.args(["-cq", &crf.to_string()]);
+                }
+            } else if let Some(kbps) = opts.video_bitrate_kbps.filter(|&b| b > 0) {
+                cmd.args(["-b:v", &format!("{kbps}k")]);
+            } else {
+                let q = (100u32.saturating_sub(crf * 2)).clamp(35, 90);
+                cmd.args(["-q:v", &q.to_string()]);
+            }
+            cmd.args([
+                "-pix_fmt",
+                "yuv420p",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_range",
+                "tv",
+                "-movflags",
+                "+faststart",
+            ]);
+        }
+        ExportFormat::Mp4Hevc10Bit => {
+            cmd.args(["-c:v", enc]);
+            if enc == "libx265" {
+                cmd.args(["-preset", "medium"]);
+                if let Some(kbps) = opts.video_bitrate_kbps.filter(|&b| b > 0) {
+                    let max_k = (kbps as f32 * 1.5).round() as u32;
+                    let buf_k = kbps.saturating_mul(2);
+                    cmd.args([
+                        "-b:v", &format!("{kbps}k"),
+                        "-maxrate", &format!("{max_k}k"),
+                        "-bufsize", &format!("{buf_k}k"),
+                    ]);
+                } else {
+                    cmd.args(["-crf", &crf.to_string()]);
+                }
+            } else if enc == "hevc_nvenc" {
+                cmd.args(["-preset", "p4"]);
+                if let Some(kbps) = opts.video_bitrate_kbps.filter(|&b| b > 0) {
+                    cmd.args(["-b:v", &format!("{kbps}k")]);
+                } else {
+                    cmd.args(["-cq", &crf.to_string()]);
+                }
+            } else if let Some(kbps) = opts.video_bitrate_kbps.filter(|&b| b > 0) {
+                cmd.args(["-b:v", &format!("{kbps}k")]);
+            } else {
+                let q = (100u32.saturating_sub(crf * 2)).clamp(35, 90);
+                cmd.args(["-q:v", &q.to_string()]);
+            }
+            cmd.args([
+                "-pix_fmt",
+                "yuv420p10le",
+                "-tag:v",
+                "hvc1",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_range",
+                "tv",
+                "-movflags",
+                "+faststart",
+            ]);
+        }
+        ExportFormat::WebmVp9Alpha => {
+            cmd.args([
+                "-c:v",
+                "libvpx-vp9",
+                "-crf",
+                &opts.crf.clamp(4, 63).to_string(),
+                "-b:v",
+                &opts
+                    .video_bitrate_kbps
+                    .filter(|&b| b > 0)
+                    .map(|b| format!("{b}k"))
+                    .unwrap_or_else(|| "0".to_string()),
+                "-pix_fmt",
+                "yuva420p",
+                "-auto-alt-ref",
+                "0",
+            ]);
+        }
+        ExportFormat::ProRes4444Alpha => {
+            cmd.args([
+                "-c:v",
+                "prores_ks",
+                "-profile:v",
+                "4444",
+                "-pix_fmt",
+                "yuva444p10le",
+            ]);
+        }
+        ExportFormat::Gif => {
+            cmd.args([
+                "-vf",
+                "split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3",
+                "-loop",
+                "0",
+            ]);
+        }
+        ExportFormat::AnimatedWebp => {
+            let q = (100u32.saturating_sub(opts.crf.min(51) * 2)).clamp(30, 95);
+            cmd.args([
+                "-c:v",
+                "libwebp_anim",
+                "-lossless",
+                "0",
+                "-q:v",
+                &q.to_string(),
+                "-loop",
+                "0",
+                "-pix_fmt",
+                "yuva420p",
+            ]);
+        }
+        ExportFormat::Apng => {
+            cmd.args(["-f", "apng", "-plays", "0"]);
+        }
+        ExportFormat::PngSequence | ExportFormat::OpenTimelineIo | ExportFormat::JianYingDraft => unreachable!(),
+    }
+    enc
 }
 
 /// 渲染并导出整个动画工程。
@@ -508,105 +818,7 @@ pub fn export_animation_with_audio(
     let total_dur_sec = frames_to_render as f32 / fps.max(1) as f32;
     let _has_audio = append_ffmpeg_audio_args(&mut cmd, audio_tracks, total_dur_sec, opts.format, opts.target_lufs);
 
-    match opts.format {
-        ExportFormat::Mp4H264 => {
-            cmd.args([
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                &opts.crf.clamp(0, 51).to_string(),
-                "-pix_fmt",
-                "yuv420p",
-                "-colorspace",
-                "bt709",
-                "-color_primaries",
-                "bt709",
-                "-color_trc",
-                "bt709",
-                "-color_range",
-                "tv",
-                "-movflags",
-                "+faststart",
-            ]);
-        }
-        ExportFormat::WebmVp9Alpha => {
-            cmd.args([
-                "-c:v",
-                "libvpx-vp9",
-                "-crf",
-                &opts.crf.clamp(4, 63).to_string(),
-                "-b:v",
-                "0",
-                "-pix_fmt",
-                "yuva420p",
-                "-auto-alt-ref",
-                "0",
-            ]);
-        }
-        ExportFormat::ProRes4444Alpha => {
-            cmd.args([
-                "-c:v",
-                "prores_ks",
-                "-profile:v",
-                "4444",
-                "-pix_fmt",
-                "yuva444p10le",
-            ]);
-        }
-        ExportFormat::Gif => {
-            cmd.args([
-                "-vf",
-                "split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3",
-                "-loop",
-                "0",
-            ]);
-        }
-        ExportFormat::Mp4Hevc10Bit => {
-            cmd.args([
-                "-c:v",
-                "libx265",
-                "-preset",
-                "medium",
-                "-crf",
-                &opts.crf.clamp(0, 51).to_string(),
-                "-pix_fmt",
-                "yuv420p10le",
-                "-tag:v",
-                "hvc1",
-                "-colorspace",
-                "bt709",
-                "-color_primaries",
-                "bt709",
-                "-color_trc",
-                "bt709",
-                "-color_range",
-                "tv",
-                "-movflags",
-                "+faststart",
-            ]);
-        }
-        ExportFormat::AnimatedWebp => {
-            let q = (100u32.saturating_sub(opts.crf.min(51) * 2)).clamp(30, 95);
-            cmd.args([
-                "-c:v",
-                "libwebp_anim",
-                "-lossless",
-                "0",
-                "-q:v",
-                &q.to_string(),
-                "-loop",
-                "0",
-                "-pix_fmt",
-                "yuva420p",
-            ]);
-        }
-        ExportFormat::Apng => {
-            cmd.args(["-f", "apng", "-plays", "0"]);
-        }
-        ExportFormat::PngSequence | ExportFormat::OpenTimelineIo | ExportFormat::JianYingDraft => unreachable!(),
-    }
+    let _enc = append_ffmpeg_video_args(&mut cmd, opts);
 
     cmd.arg(output_path);
     cmd.stdin(Stdio::piped())
@@ -1379,5 +1591,50 @@ mod audio_filter_tests {
         assert!(graph.contains("sidechaincompress="), "missing sidechaincompress in {graph}");
         assert!(graph.contains("asplit=2[sc_mix][sc_0]"), "missing asplit in {graph}");
         assert!(graph.contains("loudnorm=I=-14.0:TP=-1.5:LRA=11[anorm]"), "missing loudnorm in {graph}");
+    }
+
+    #[test]
+    fn audio_filter_graph_supports_eq_reverb_and_pitch_shift() {
+        let sfx = AudioClip {
+            path: "sfx.wav".to_owned(),
+            highpass_hz: Some(120.0),
+            lowpass_hz: Some(3200.0),
+            reverb_mix: Some(0.6),
+            pitch_semitones: Some(7.0),
+            ..Default::default()
+        };
+        let (graph, out) = build_ffmpeg_audio_filter_graph(&[&sfx], 4.0, None);
+        assert_eq!(out, "[a0]");
+        assert!(graph.contains("highpass=f=120.0"), "missing highpass in {graph}");
+        assert!(graph.contains("lowpass=f=3200.0"), "missing lowpass in {graph}");
+        assert!(graph.contains("asetrate=48000*"), "missing asetrate in {graph}");
+        assert!(graph.contains("aresample=48000"), "missing aresample in {graph}");
+        assert!(graph.contains("aecho=0.80:0.88:45|90:"), "missing aecho in {graph}");
+    }
+
+    #[test]
+    fn hw_encoder_resolution_falls_back_safely() {
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            resolve_video_encoder_with_list(ExportFormat::Mp4H264, HardwareEncoderMode::Auto, &none),
+            "libx264"
+        );
+        assert_eq!(
+            resolve_video_encoder_with_list(ExportFormat::Mp4Hevc10Bit, HardwareEncoderMode::Nvenc, &none),
+            "libx265"
+        );
+        let nv = vec!["h264_nvenc".to_owned(), "hevc_nvenc".to_owned()];
+        assert_eq!(
+            resolve_video_encoder_with_list(ExportFormat::Mp4H264, HardwareEncoderMode::Auto, &nv),
+            "h264_nvenc"
+        );
+        assert_eq!(
+            resolve_video_encoder_with_list(ExportFormat::Mp4Hevc10Bit, HardwareEncoderMode::Auto, &nv),
+            "hevc_nvenc"
+        );
+        assert_eq!(
+            resolve_video_encoder_with_list(ExportFormat::Mp4H264, HardwareEncoderMode::SoftwareOnly, &nv),
+            "libx264"
+        );
     }
 }

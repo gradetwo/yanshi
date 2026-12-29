@@ -65,6 +65,29 @@ pub enum BlendMode {
     Overlay,
     /// 柔光混合（柔和影棚补光与氛围色晕，不爆高光）。
     SoftLight,
+    /// 变暗（逐通道取最小，适合线稿叠加与暗部锁边）。
+    Darken,
+    /// 变亮（逐通道取最大，适合高光/星光通道合成）。
+    Lighten,
+    /// 颜色减淡（日漫强光晕、魔法火焰与逆光透射核心模式）。
+    ColorDodge,
+    /// 颜色加深（厚重暗部压色与焦墨烧灼感）。
+    ColorBurn,
+    /// 强光（高反差戏剧主光/轮廓光合成）。
+    HardLight,
+    /// 差值（反色标题动效、故障艺术与视觉差异对比）。
+    Difference,
+}
+
+/// 轨道蒙版（Track Matte）采样通道模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MatteMode {
+    /// 按蒙版轨道 Alpha 通道裁剪（默认）。
+    #[default]
+    Alpha,
+    /// 按蒙版轨道 Rec.709 亮度（`Luma * Alpha`）裁剪，适合灰度渐变、墨韵晕染与烧灼转场。
+    Luma,
 }
 
 /// 宣纸纹理空间锁定策略（解决水墨动画帧间纸纹闪烁问题）。
@@ -162,6 +185,17 @@ pub enum VectorShape {
         width_start: f32,
         width_end: f32,
         color: [u8; 4],
+    },
+    /// 抗锯齿等弧长虚线折线（支持地图路线、工程标注与流动蚂蚁线）。
+    DashedPolyline {
+        points: Vec<[f32; 2]>,
+        width_start: f32,
+        width_end: f32,
+        color: [u8; 4],
+        dash_length: f32,
+        dash_gap: f32,
+        #[serde(default)]
+        dash_offset: f32,
     },
     /// 抗锯齿圆角矩形（适合产品广告卡片、按钮与标签）。
     RoundedRect {
@@ -894,6 +928,15 @@ pub enum TrackKind {
         /// 贴图粒子自转角速度（度/秒）。
         #[serde(default = "default_spin_dps")]
         spin_deg_per_sec: f32,
+        /// 重力加速度（像素/秒²，正值向下抛物线坠落，如火星/水滴/落叶，默认 0）。
+        #[serde(default)]
+        gravity_y: f32,
+        /// 涡流/湍流扰动振幅（像素，默认 0）。
+        #[serde(default)]
+        turbulence_amp: f32,
+        /// 涡流/湍流频率（Hz，默认 1.5）。
+        #[serde(default)]
+        turbulence_freq: f32,
     },
     /// 程序化线性/径向渐变背景与聚光灯层（启动时预烘焙至静态缓存，零拷贝合成）。
     Gradient {
@@ -1102,6 +1145,12 @@ pub enum RevealKind {
     IrisCircle,
     /// 从画幅中线向左右对称展开（水墨手卷 / 广告卡片居中揭幕）。
     ScrollUnroll,
+    /// 12 点钟方向顺时针扇形扫描揭幕（表盘/雷达/转场）。
+    ClockWipe,
+    /// 45° 对角线斜切扫屏揭幕。
+    DiagonalWipe,
+    /// 水平百叶窗多条同步展开（8 条百叶）。
+    BlindsHorizontal,
 }
 
 /// 轨道动画揭示遮罩配置。
@@ -1196,10 +1245,32 @@ pub struct Track {
     /// 可选轨道蒙版边缘软羽化半径（像素，0=硬边，>0.5 启用可分离羽化模糊）。
     #[serde(default)]
     pub matte_feather_px: f32,
+    /// 轨道蒙版采样模式（`Alpha` 或 `Luma`，默认 `Alpha`）。
+    #[serde(default)]
+    pub matte_mode: MatteMode,
+    /// 可选轨道级非线性时间重映射（输入时间轴帧 → 轨道内部采样帧，支持单轨变速坡道、定格与倒放）。
+    #[serde(default)]
+    pub time_remap: Option<AnimTrack<f32>>,
     /// 可选逐像素流体风场形变（让手绘原画中的围巾、发丝、芦苇、水面与云雾柔顺飘动）。
     #[serde(default)]
     pub wind_warp: Option<WindWarp>,
     pub content: TrackKind,
+}
+
+impl Track {
+    /// 计算轨道在全局时间轴 `frame_f` 下的实际采样帧（先应用 `time_remap`，再按 `exposure` 拍数采样）。
+    #[must_use]
+    pub fn effective_frame(&self, frame_f: f32) -> f32 {
+        let mapped = self
+            .time_remap
+            .as_ref()
+            .map(|tr| tr.sample(frame_f).max(0.0))
+            .unwrap_or(frame_f);
+        match self.exposure {
+            ExposureMode::OnOnes => mapped,
+            other => other.quantize_frame(mapped.max(0.0).round() as u32) as f32,
+        }
+    }
 }
 
 impl Default for Track {
@@ -1225,6 +1296,8 @@ impl Default for Track {
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: MatteMode::Alpha,
+            time_remap: None,
             wind_warp: None,
             content: TrackKind::Group,
         }
@@ -1322,6 +1395,208 @@ impl Oscillate2D {
             freq *= 2.03;
         }
         if norm > 1e-6 { sum / norm } else { 0.0 }
+    }
+}
+
+/// 内置电影级 3D LUT 调色预设（`Copy` 枚举，便于零分配参与 `PostProcess` 关键帧插值）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorLutPreset {
+    #[default]
+    None,
+    /// 好莱坞青橙调色（暗部偏冷青，高光偏暖橙）。
+    TealOrange,
+    /// 柯达 2383 胶片印片（柔和 S 曲线 + 温润肤色 + 略带青绿暗部）。
+    Kodak2383,
+    /// 吉卜力暖阳手绘感（明快暖黄绿与通透天空）。
+    GhibliWarm,
+    /// 高反差水墨宣纸单色调。
+    InkMonochrome,
+}
+
+impl ColorLutPreset {
+    /// 从字符串别名解析内置 3D LUT 预设。
+    #[must_use]
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "teal_orange" | "teal-orange" | "cinema_teal_orange" => Self::TealOrange,
+            "kodak_2383" | "kodak2383" | "film_2383" => Self::Kodak2383,
+            "ghibli_warm" | "ghibli" | "anime_warm" => Self::GhibliWarm,
+            "ink_monochrome" | "ink_bw" | "monochrome" => Self::InkMonochrome,
+            _ => Self::None,
+        }
+    }
+
+    /// 构造对应的 `ColorLut3D`（`None` 时返回 `None`）。
+    #[must_use]
+    pub fn build_lut(self) -> Option<ColorLut3D> {
+        match self {
+            Self::None => None,
+            Self::TealOrange => Some(ColorLut3D::preset_teal_orange()),
+            Self::Kodak2383 => Some(ColorLut3D::preset_kodak_2383()),
+            Self::GhibliWarm => Some(ColorLut3D::preset_ghibli_warm()),
+            Self::InkMonochrome => Some(ColorLut3D::preset_ink_monochrome()),
+        }
+    }
+}
+
+/// 3D 电影色彩查找表（支持标准 Adobe / DaVinci `.cube` 解析与三线性插值）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorLut3D {
+    /// 立方体边长 `N`（常见 9 / 17 / 33）。
+    pub size: usize,
+    /// 按 `R` 最内层、`G` 中层、`B` 最外层排列的 `N^3` RGB 浮点条目（`0.0..=1.0`）。
+    pub table: Vec<[f32; 3]>,
+}
+
+impl ColorLut3D {
+    /// 解析标准 `.cube` 3D LUT 文本（支持 `TITLE`、`LUT_3D_SIZE`、`DOMAIN_MIN`/`DOMAIN_MAX` 与 `#` 注释）。
+    pub fn from_cube_str(cube_text: &str) -> Result<Self, String> {
+        let mut size: usize = 0;
+        let mut table: Vec<[f32; 3]> = Vec::new();
+        for raw in cube_text.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("LUT_3D_SIZE") {
+                size = rest
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| format!("无效 LUT_3D_SIZE: {line}"))?;
+                if !(2..=65).contains(&size) {
+                    return Err(format!("LUT_3D_SIZE 超出合理范围 2..=65: {size}"));
+                }
+                table.reserve(size * size * size);
+                continue;
+            }
+            if line.starts_with("TITLE")
+                || line.starts_with("DOMAIN_MIN")
+                || line.starts_with("DOMAIN_MAX")
+                || line.starts_with("LUT_1D_SIZE")
+            {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            if let (Some(rs), Some(gs), Some(bs)) = (parts.next(), parts.next(), parts.next()) {
+                if let (Ok(r), Ok(g), Ok(b)) = (rs.parse::<f32>(), gs.parse::<f32>(), bs.parse::<f32>()) {
+                    table.push([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]);
+                }
+            }
+        }
+        if size == 0 {
+            return Err("缺少 LUT_3D_SIZE 声明".into());
+        }
+        let expected = size * size * size;
+        if table.len() != expected {
+            return Err(format!("LUT 条目数不匹配: 期望 {expected}，实际 {}", table.len()));
+        }
+        Ok(Self { size, table })
+    }
+
+    /// 按函数生成边长为 `size` 的程序化 3D LUT。
+    #[must_use]
+    pub fn from_fn(size: usize, f: impl Fn(f32, f32, f32) -> [f32; 3]) -> Self {
+        let n = size.clamp(2, 33);
+        let denom = (n - 1) as f32;
+        let mut table = Vec::with_capacity(n * n * n);
+        for bi in 0..n {
+            let b = bi as f32 / denom;
+            for gi in 0..n {
+                let g = gi as f32 / denom;
+                for ri in 0..n {
+                    let r = ri as f32 / denom;
+                    let [or, og, ob] = f(r, g, b);
+                    table.push([or.clamp(0.0, 1.0), og.clamp(0.0, 1.0), ob.clamp(0.0, 1.0)]);
+                }
+            }
+        }
+        Self { size: n, table }
+    }
+
+    /// 内置电影青橙调色 LUT（Teal & Orange）。
+    #[must_use]
+    pub fn preset_teal_orange() -> Self {
+        Self::from_fn(9, |r, g, b| {
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let sh = (1.0 - luma).powi(2);
+            let hi = luma.powi(2);
+            let nr = (r + hi * 0.14 - sh * 0.08).clamp(0.0, 1.0);
+            let ng = (g + hi * 0.04 + sh * 0.03).clamp(0.0, 1.0);
+            let nb = (b - hi * 0.10 + sh * 0.14).clamp(0.0, 1.0);
+            [nr, ng, nb]
+        })
+    }
+
+    /// 内置柯达 2383 胶片印片 LUT（柔和 S 曲线 + 温润肤色 + 略带青绿暗部）。
+    #[must_use]
+    pub fn preset_kodak_2383() -> Self {
+        Self::from_fn(9, |r, g, b| {
+            let s_curve = |x: f32| {
+                let c = x.clamp(0.0, 1.0);
+                (c * c * (3.0 - 2.0 * c)) * 0.45 + c * 0.55
+            };
+            let sr = s_curve(r);
+            let sg = s_curve(g);
+            let sb = s_curve(b);
+            [
+                (sr * 1.04 + 0.01).clamp(0.0, 1.0),
+                (sg * 1.00 + 0.005).clamp(0.0, 1.0),
+                (sb * 0.94 + 0.025).clamp(0.0, 1.0),
+            ]
+        })
+    }
+
+    /// 内置吉卜力暖阳手绘感 LUT（明快黄绿与柔和天青）。
+    #[must_use]
+    pub fn preset_ghibli_warm() -> Self {
+        Self::from_fn(9, |r, g, b| {
+            [
+                (r * 1.05 + 0.02).clamp(0.0, 1.0),
+                (g * 1.04 + 0.015).clamp(0.0, 1.0),
+                (b * 0.96 + 0.01).clamp(0.0, 1.0),
+            ]
+        })
+    }
+
+    /// 内置高反差水墨单色宣纸 LUT。
+    #[must_use]
+    pub fn preset_ink_monochrome() -> Self {
+        Self::from_fn(9, |r, g, b| {
+            let y = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
+            let c = ((y - 0.5) * 1.18 + 0.5).clamp(0.0, 1.0);
+            [(c * 1.02).clamp(0.0, 1.0), (c * 1.00).clamp(0.0, 1.0), (c * 0.94).clamp(0.0, 1.0)]
+        })
+    }
+
+    /// 三线性插值采样 3D LUT（输入输出均为 `0.0..=1.0`）。
+    #[must_use]
+    pub fn sample_trilinear(&self, r: f32, g: f32, b: f32) -> [f32; 3] {
+        let n = self.size;
+        if n < 2 || self.table.len() != n * n * n {
+            return [r, g, b];
+        }
+        let max_f = (n - 1) as f32;
+        let rf = r.clamp(0.0, 1.0) * max_f;
+        let gf = g.clamp(0.0, 1.0) * max_f;
+        let bf = b.clamp(0.0, 1.0) * max_f;
+        let r0 = (rf.floor() as usize).min(n - 2);
+        let g0 = (gf.floor() as usize).min(n - 2);
+        let b0 = (bf.floor() as usize).min(n - 2);
+        let dr = rf - r0 as f32;
+        let dg = gf - g0 as f32;
+        let db = bf - b0 as f32;
+        let at = |ri: usize, gi: usize, bi: usize| -> [f32; 3] { self.table[(bi * n + gi) * n + ri] };
+        let lerp3 = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+        };
+        let c00 = lerp3(at(r0, g0, b0), at(r0 + 1, g0, b0), dr);
+        let c10 = lerp3(at(r0, g0 + 1, b0), at(r0 + 1, g0 + 1, b0), dr);
+        let c01 = lerp3(at(r0, g0, b0 + 1), at(r0 + 1, g0, b0 + 1), dr);
+        let c11 = lerp3(at(r0, g0 + 1, b0 + 1), at(r0 + 1, g0 + 1, b0 + 1), dr);
+        let c0 = lerp3(c00, c10, dg);
+        let c1 = lerp3(c01, c11, dg);
+        lerp3(c0, c1, db)
     }
 }
 
@@ -1433,6 +1708,12 @@ pub struct PostProcess {
     /// 分离色调融合强度（0.0..=1.0，默认 0.0 关闭；推荐 0.15..=0.45）。
     #[serde(default)]
     pub split_tone_strength: f32,
+    /// 内置 3D LUT 调色预设（默认 `ColorLutPreset::None`）。
+    #[serde(default)]
+    pub lut_preset: ColorLutPreset,
+    /// 3D LUT 调色混合强度（`0.0..=1.0`，默认 `0.0` 关闭）。
+    #[serde(default)]
+    pub lut_strength: f32,
 }
 
 fn default_step_print_angle() -> f32 { -7.0 }
@@ -1514,6 +1795,8 @@ impl Default for PostProcess {
             shadows_tint: None,
             highlights_tint: None,
             split_tone_strength: 0.0,
+            lut_preset: ColorLutPreset::None,
+            lut_strength: 0.0,
         }
     }
 }
@@ -1541,6 +1824,7 @@ impl PostProcess {
             || self.riso_misalign_px > 0.1
             || self.step_print_smear > 0.005
             || (self.split_tone_strength > 0.002 && (self.shadows_tint.is_some() || self.highlights_tint.is_some()))
+            || (self.lut_strength > 0.002 && self.lut_preset != ColorLutPreset::None)
     }
 
     /// 在指定帧 `frame` 采样后处理状态（若 `keyframes` 为空则直接返回静态 `self`）。
@@ -1631,6 +1915,8 @@ impl PostProcess {
                         (None, None) => None,
                     },
                     split_tone_strength: lerp(va.split_tone_strength, vb.split_tone_strength),
+                    lut_preset: if t < 0.5 { va.lut_preset } else { vb.lut_preset },
+                    lut_strength: lerp(va.lut_strength, vb.lut_strength),
                 };
             }
         }
@@ -1899,6 +2185,86 @@ impl AnimationProject {
     /// 克隆指定轨道（完整复制其内容、样式与关键帧，并支持可选时间偏移与变速重映射）。
     /// 将工程内所有轨道与摄影机关键帧一键吸附到指定 BPM 节拍网格，并可选自动生成小节/节拍标记。
     /// 返回被对齐调整的关键帧总数。
+    /// 非破坏性裁切整个工程的时间范围到 `[start_frame, end_frame]`（含端点），
+    /// 自动平移轨道关键帧、入出点、摄影机、转场、后期关键帧与标记。
+    pub fn trim_range(&mut self, start_frame: u32, end_frame: u32) {
+        let s = start_frame.min(self.total_frames.saturating_sub(1));
+        let e = end_frame.max(s).min(self.total_frames.saturating_sub(1));
+        let shift = -(s as f32);
+        let new_total = (e - s + 1).max(1);
+        for t in &mut self.tracks {
+            t.transform.shift_frames(shift);
+            if let Some(tr) = &mut t.time_remap {
+                tr.shift_frames(shift);
+            }
+            if let Some(mp) = &mut t.motion_path {
+                mp.start_frame = (mp.start_frame + shift).max(0.0);
+                mp.end_frame = (mp.end_frame + shift).max(0.0);
+            }
+            if let Some(rm) = &mut t.reveal_mask {
+                rm.progress.shift_frames(shift);
+            }
+            t.in_frame = t.in_frame.map(|v| v.saturating_sub(s));
+            t.out_frame = t.out_frame.map(|v| v.saturating_sub(s).min(new_total - 1));
+        }
+        self.camera.x.shift_frames(shift);
+        self.camera.y.shift_frames(shift);
+        self.camera.zoom.shift_frames(shift);
+        self.camera.rotation_deg.shift_frames(shift);
+        self.camera.focus_depth.shift_frames(shift);
+        for tr in &mut self.transitions {
+            tr.start_frame += shift;
+            tr.end_frame += shift;
+        }
+        self.transitions.retain(|tr| tr.end_frame >= 0.0 && tr.start_frame <= new_total as f32);
+        for ppk in &mut self.post_process_keyframes {
+            ppk.frame += shift;
+        }
+        self.post_process_keyframes.retain(|p| p.frame >= 0.0 && p.frame <= new_total as f32);
+        for m in &mut self.markers {
+            m.frame = m.frame.saturating_sub(s);
+        }
+        self.markers.retain(|m| m.frame < new_total);
+        self.total_frames = new_total;
+    }
+
+    /// 全局工程变速重定时：`speed_factor > 1.0` 整体加速缩短时长，`0 < speed_factor < 1.0` 整体慢放拉长时长。
+    pub fn time_scale(&mut self, speed_factor: f32) {
+        let sf = speed_factor.clamp(0.1, 10.0);
+        let stretch = 1.0 / sf;
+        for t in &mut self.tracks {
+            t.transform.time_stretch(stretch, 0.0);
+            if let Some(tr) = &mut t.time_remap {
+                tr.time_stretch(stretch, 0.0);
+            }
+            if let Some(mp) = &mut t.motion_path {
+                mp.start_frame *= stretch;
+                mp.end_frame *= stretch;
+            }
+            if let Some(rm) = &mut t.reveal_mask {
+                rm.progress.time_stretch(stretch, 0.0);
+            }
+            t.in_frame = t.in_frame.map(|v| (v as f32 * stretch).round() as u32);
+            t.out_frame = t.out_frame.map(|v| (v as f32 * stretch).round() as u32);
+        }
+        self.camera.x.time_stretch(stretch, 0.0);
+        self.camera.y.time_stretch(stretch, 0.0);
+        self.camera.zoom.time_stretch(stretch, 0.0);
+        self.camera.rotation_deg.time_stretch(stretch, 0.0);
+        self.camera.focus_depth.time_stretch(stretch, 0.0);
+        for tr in &mut self.transitions {
+            tr.start_frame *= stretch;
+            tr.end_frame *= stretch;
+        }
+        for ppk in &mut self.post_process_keyframes {
+            ppk.frame *= stretch;
+        }
+        for m in &mut self.markers {
+            m.frame = (m.frame as f32 * stretch).round() as u32;
+        }
+        self.total_frames = ((self.total_frames as f32) * stretch).round().max(1.0) as u32;
+    }
+
     pub fn snap_keyframes_to_beat_grid(
         &mut self,
         bpm: f32,
@@ -2044,6 +2410,9 @@ pub struct ParticleTrackBuilder {
     region: Option<[f32; 4]>,
     blend_mode: BlendMode,
     depth: f32,
+    gravity_y: f32,
+    turbulence_amp: f32,
+    turbulence_freq: f32,
 }
 
 impl ParticleTrackBuilder {
@@ -2064,6 +2433,9 @@ impl ParticleTrackBuilder {
             region: None,
             blend_mode: BlendMode::Add,
             depth: 0.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 1.5,
         }
     }
 
@@ -2082,6 +2454,14 @@ impl ParticleTrackBuilder {
     pub fn region(mut self, rect: [f32; 4]) -> Self { self.region = Some(rect); self }
     pub fn blend_mode(mut self, mode: BlendMode) -> Self { self.blend_mode = mode; self }
     pub fn depth(mut self, depth: f32) -> Self { self.depth = depth; self }
+    /// 设置粒子重力加速度（像素/秒²，正值向下抛物线加速坠落）。
+    pub fn gravity_y(mut self, g: f32) -> Self { self.gravity_y = g; self }
+    /// 设置粒子涡流/湍流风场扰动（振幅像素与频率 Hz）。
+    pub fn turbulence(mut self, amp_px: f32, freq_hz: f32) -> Self {
+        self.turbulence_amp = amp_px.max(0.0);
+        self.turbulence_freq = freq_hz.max(0.05);
+        self
+    }
 
     pub fn build(self, id: impl Into<String>, name: impl Into<String>, z_index: i32) -> Track {
         Track {
@@ -2107,6 +2487,9 @@ impl ParticleTrackBuilder {
                 sprite_path: None,
                 sprite_b64: None,
                 spin_deg_per_sec: 0.0,
+                gravity_y: self.gravity_y,
+                turbulence_amp: self.turbulence_amp,
+                turbulence_freq: self.turbulence_freq,
             },
             ..Track::default()
         }
@@ -3771,6 +4154,88 @@ pub fn morph_rocket(cx: f32, cy: f32, scale: f32) -> Vec<[f32; 2]> {
     raw.iter().map(|[x, y]| [cx + x * scale, cy + y * scale]).collect()
 }
 
+
+/// 将任意折线/闭合多边形按等弧长均匀重采样为 `target_count` 个顶点，消除不同顶点数形状形变时的顶点堆积。
+#[must_use]
+pub fn morph_resample_polygon(points: &[[f32; 2]], target_count: usize, closed: bool) -> Vec<[f32; 2]> {
+    let n = points.len();
+    let count = target_count.max(2);
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![points[0]; count];
+    }
+    let segs = if closed { n } else { n - 1 };
+    let mut cum = Vec::with_capacity(segs + 1);
+    cum.push(0.0_f32);
+    let mut total = 0.0_f32;
+    for i in 0..segs {
+        let a = points[i];
+        let b = points[(i + 1) % n];
+        let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        total += len;
+        cum.push(total);
+    }
+    if total <= 1e-6 {
+        return vec![points[0]; count];
+    }
+    let mut out = Vec::with_capacity(count);
+    let denom = if closed { count as f32 } else { (count - 1).max(1) as f32 };
+    let mut seg_idx = 0usize;
+    for k in 0..count {
+        let target_d = (k as f32 / denom) * total;
+        while seg_idx + 1 < segs && cum[seg_idx + 1] < target_d {
+            seg_idx += 1;
+        }
+        let d0 = cum[seg_idx];
+        let d1 = cum[seg_idx + 1];
+        let t = if (d1 - d0) > 1e-6 { ((target_d - d0) / (d1 - d0)).clamp(0.0, 1.0) } else { 0.0 };
+        let a = points[seg_idx];
+        let b = points[(seg_idx + 1) % n];
+        out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+    out
+}
+
+/// 在保持闭合多边形几何不变的前提下，搜索最优循环起始索引与绕向（顺/逆时针），
+/// 使 `candidate` 到 `reference` 的逐点总位移平方和最小，彻底消除形变过程中的“拧麻花”翻转伪影。
+#[must_use]
+pub fn morph_align_phase(reference: &[[f32; 2]], candidate: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let n = reference.len();
+    if n == 0 || candidate.len() != n {
+        return candidate.to_vec();
+    }
+    let mut best_cost = f32::INFINITY;
+    let mut best_shift = 0usize;
+    let mut best_rev = false;
+    for rev in [false, true] {
+        for shift in 0..n {
+            let mut cost = 0.0_f32;
+            for i in 0..n {
+                let ci = if rev { (n + shift - i) % n } else { (i + shift) % n };
+                let dx = reference[i][0] - candidate[ci][0];
+                let dy = reference[i][1] - candidate[ci][1];
+                cost += dx * dx + dy * dy;
+                if cost >= best_cost {
+                    break;
+                }
+            }
+            if cost < best_cost {
+                best_cost = cost;
+                best_shift = shift;
+                best_rev = rev;
+            }
+        }
+    }
+    (0..n)
+        .map(|i| {
+            let ci = if best_rev { (n + best_shift - i) % n } else { (i + best_shift) % n };
+            candidate[ci]
+        })
+        .collect()
+}
+
 /// 矢量形状平滑形变（`TrackKind::VectorMorph`）流式构建器。
 #[derive(Debug, Clone)]
 pub struct VectorMorphBuilder {
@@ -3841,6 +4306,22 @@ impl VectorMorphBuilder {
         self
     }
 
+    /// 统一将所有关键帧多边形等弧长重采样为 `target_vertices` 个顶点，并按时间顺序做最优相位/绕向对齐，消除形变扭曲。
+    pub fn normalize_keyframes(mut self, target_vertices: usize) -> Self {
+        self.keyframes.sort_by(|a, b| a.frame.partial_cmp(&b.frame).unwrap_or(std::cmp::Ordering::Equal));
+        let count = target_vertices.max(3);
+        for kf in &mut self.keyframes {
+            kf.points = morph_resample_polygon(&kf.points, count, self.closed);
+        }
+        if self.closed && self.keyframes.len() >= 2 {
+            for i in 1..self.keyframes.len() {
+                let prev = self.keyframes[i - 1].points.clone();
+                self.keyframes[i].points = morph_align_phase(&prev, &self.keyframes[i].points);
+            }
+        }
+        self
+    }
+
     pub fn build(mut self, id: impl Into<String>, name: impl Into<String>, z_index: i32) -> Track {
         self.keyframes.sort_by(|a, b| a.frame.partial_cmp(&b.frame).unwrap_or(std::cmp::Ordering::Equal));
         let mut effects = LayerEffects::default();
@@ -3889,6 +4370,107 @@ impl MotionPath {
             auto_orient,
             orient_offset_deg: 0.0,
             loop_path: true,
+        }
+    }
+
+    /// 快捷生成三次贝塞尔平滑运动路径（标准 AE/SVG 曲线控制点）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn cubic_bezier(
+        p0: [f32; 2],
+        p1: [f32; 2],
+        p2: [f32; 2],
+        p3: [f32; 2],
+        samples: usize,
+        start_frame: f32,
+        end_frame: f32,
+        auto_orient: bool,
+    ) -> Self {
+        let n = samples.max(8);
+        let points = (0..=n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                let u = 1.0 - t;
+                let b0 = u * u * u;
+                let b1 = 3.0 * u * u * t;
+                let b2 = 3.0 * u * t * t;
+                let b3 = t * t * t;
+                [
+                    b0 * p0[0] + b1 * p1[0] + b2 * p2[0] + b3 * p3[0],
+                    b0 * p0[1] + b1 * p1[1] + b2 * p2[1] + b3 * p3[1],
+                ]
+            })
+            .collect();
+        Self {
+            points,
+            start_frame,
+            end_frame,
+            easing: Easing::EaseInOutCubic,
+            auto_orient,
+            orient_offset_deg: 0.0,
+            loop_path: false,
+        }
+    }
+
+    /// 快捷生成 8 字形（Lissajous / ∞）循环飘浮路径（适合萤火虫、蝴蝶、花灯与灵动悬浮）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn figure_eight(
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        samples: usize,
+        start_frame: f32,
+        end_frame: f32,
+        auto_orient: bool,
+    ) -> Self {
+        let n = samples.max(16);
+        let points = (0..=n)
+            .map(|i| {
+                let a = std::f32::consts::TAU * (i as f32) / (n as f32);
+                [cx + rx * a.sin(), cy + ry * (2.0 * a).sin() * 0.5]
+            })
+            .collect();
+        Self {
+            points,
+            start_frame,
+            end_frame,
+            easing: Easing::Linear,
+            auto_orient,
+            orient_offset_deg: 0.0,
+            loop_path: true,
+        }
+    }
+
+    /// 快捷生成任意起止角度圆弧/椭圆弧路径（适合飞鸟俯冲、抛物弧线与扇形绕飞）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc(
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        start_deg: f32,
+        sweep_deg: f32,
+        samples: usize,
+        start_frame: f32,
+        end_frame: f32,
+        auto_orient: bool,
+    ) -> Self {
+        let n = samples.max(8);
+        let points = (0..=n)
+            .map(|i| {
+                let deg = start_deg + sweep_deg * (i as f32 / n as f32);
+                let rad = deg.to_radians();
+                [cx + rx * rad.cos(), cy + ry * rad.sin()]
+            })
+            .collect();
+        Self {
+            points,
+            start_frame,
+            end_frame,
+            easing: Easing::EaseInOutSine,
+            auto_orient,
+            orient_offset_deg: 0.0,
+            loop_path: false,
         }
     }
 
@@ -4065,5 +4647,94 @@ mod wiggle_tests {
         assert!((proj.camera.x.keyframes[0].frame - 12.0).abs() < 1e-4);
         assert!((proj.camera.x.keyframes[1].frame - 24.0).abs() < 1e-4);
         assert!(!proj.markers.is_empty(), "beat markers should be generated");
+    }
+
+    #[test]
+    fn morph_resample_and_phase_align_prevent_twist() {
+        let circle = morph_circle(100.0, 100.0, 50.0, 24);
+        let star = morph_star(100.0, 100.0, 60.0, 25.0, 5);
+        assert_ne!(circle.len(), star.len());
+        let resampled_star = morph_resample_polygon(&star, 24, true);
+        assert_eq!(resampled_star.len(), 24);
+        // Reverse & shift circle to simulate opposite winding
+        let mut twisted = circle.clone();
+        twisted.reverse();
+        twisted.rotate_left(9);
+        let aligned = morph_align_phase(&circle, &twisted);
+        let cost_before: f32 = circle.iter().zip(&twisted).map(|(a, b)| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sum();
+        let cost_after: f32 = circle.iter().zip(&aligned).map(|(a, b)| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sum();
+        assert!(cost_after < 1e-2 && cost_after < cost_before * 0.01, "expected twist eliminated: before={cost_before}, after={cost_after}");
+    }
+
+    #[test]
+    fn color_lut_3d_parses_cube_and_interpolates_trilinearly() {
+        let cube = "TITLE \"Test Identity\"\nLUT_3D_SIZE 2\n0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n0.0 0.0 1.0\n1.0 0.0 1.0\n0.0 1.0 1.0\n1.0 1.0 1.0\n";
+        let lut = ColorLut3D::from_cube_str(cube).expect("parse cube");
+        assert_eq!(lut.size, 2);
+        let mid = lut.sample_trilinear(0.25, 0.5, 0.75);
+        assert!((mid[0] - 0.25).abs() < 1e-4);
+        assert!((mid[1] - 0.50).abs() < 1e-4);
+        assert!((mid[2] - 0.75).abs() < 1e-4);
+
+        let to = ColorLutPreset::from_name("teal_orange").build_lut().expect("teal_orange preset");
+        let sh = to.sample_trilinear(0.1, 0.1, 0.1);
+        let hi = to.sample_trilinear(0.9, 0.9, 0.9);
+        assert!(sh[2] > sh[0], "teal_orange shadows should lean cool blue/teal: {sh:?}");
+        assert!(hi[0] > hi[2], "teal_orange highlights should lean warm orange: {hi:?}");
+    }
+
+    #[test]
+    fn track_time_remap_supports_speed_ramp_and_reverse() {
+        let mut tr = Track::default();
+        tr.time_remap = Some(AnimTrack::from_keyframes(
+            0.0,
+            vec![
+                crate::keyframe::Keyframe::new(0.0, 20.0, Easing::Linear),
+                crate::keyframe::Keyframe::new(10.0, 0.0, Easing::Linear),
+            ],
+        ));
+        assert!((tr.effective_frame(0.0) - 20.0).abs() < 1e-3);
+        assert!((tr.effective_frame(5.0) - 10.0).abs() < 1e-3);
+        assert!((tr.effective_frame(10.0) - 0.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn analytical_motion_paths_sample_expected_endpoints() {
+        let bez = MotionPath::cubic_bezier([0.0, 0.0], [30.0, 90.0], [70.0, 90.0], [100.0, 0.0], 24, 0.0, 24.0, true);
+        let (x0, y0, _) = bez.sample(0.0).unwrap();
+        let (x1, y1, _) = bez.sample(24.0).unwrap();
+        assert!((x0 - 0.0).abs() < 1e-2 && (y0 - 0.0).abs() < 1e-2);
+        assert!((x1 - 100.0).abs() < 1e-2 && (y1 - 0.0).abs() < 1e-2);
+
+        let f8 = MotionPath::figure_eight(50.0, 50.0, 40.0, 30.0, 32, 0.0, 32.0, false);
+        let (fx0, fy0, _) = f8.sample(0.0).unwrap();
+        let (fxm, fym, _) = f8.sample(16.0).unwrap();
+        assert!((fx0 - 50.0).abs() < 1e-2 && (fy0 - 50.0).abs() < 1e-2);
+        assert!((fxm - 50.0).abs() < 1.5 && (fym - 50.0).abs() < 1.5);
+
+        let arc = MotionPath::arc(0.0, 0.0, 100.0, 100.0, 0.0, 90.0, 16, 0.0, 10.0, false);
+        let (ax0, ay0, _) = arc.sample(0.0).unwrap();
+        let (ax1, ay1, _) = arc.sample(10.0).unwrap();
+        assert!((ax0 - 100.0).abs() < 1e-2 && ay0.abs() < 1e-2);
+        assert!(ax1.abs() < 1e-2 && (ay1 - 100.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn project_trim_range_and_time_scale_retime_cleanly() {
+        let mut proj = AnimationProject::new("nle", 320, 180, 24, 100);
+        proj.camera.zoom.set_keyframe(10.0, 1.0, Easing::Linear);
+        proj.camera.zoom.set_keyframe(50.0, 2.0, Easing::Linear);
+        proj.markers.push(TimelineMarker { frame: 30, label: "mid".to_owned(), kind: "beat".to_owned() });
+
+        proj.trim_range(10, 59);
+        assert_eq!(proj.total_frames, 50);
+        assert!((proj.camera.sample(0.0).zoom - 1.0).abs() < 1e-3);
+        assert!((proj.camera.sample(40.0).zoom - 2.0).abs() < 1e-3);
+        assert_eq!(proj.markers[0].frame, 20);
+
+        proj.time_scale(2.0);
+        assert_eq!(proj.total_frames, 25);
+        assert!((proj.camera.sample(20.0).zoom - 2.0).abs() < 1e-3);
+        assert_eq!(proj.markers[0].frame, 10);
     }
 }

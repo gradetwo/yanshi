@@ -162,6 +162,9 @@ fn main() {
             sprite_path: None,
             sprite_b64: None,
             spin_deg_per_sec: 0.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 0.0,
         },
         ..Track::default()
     });
@@ -217,6 +220,9 @@ fn main() {
             sprite_path: None,
             sprite_b64: None,
             spin_deg_per_sec: 0.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 0.0,
         },
         ..Track::default()
     });
@@ -266,6 +272,9 @@ fn main() {
             sprite_path: None,
             sprite_b64: None,
             spin_deg_per_sec: 0.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 0.0,
         },
         ..Track::default()
     });

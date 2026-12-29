@@ -64,6 +64,8 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::StaticShapes {
             canvas_w: width,
@@ -138,6 +140,8 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::InkPhysics {
             canvas_w: width,
@@ -277,6 +281,8 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::VectorMorph {
             canvas_w: width,
@@ -385,6 +391,8 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::Group,
     });
@@ -434,6 +442,7 @@ pub fn tadpoles_looking_for_mama(
             target_x: leg_target_x,
             target_y: AnimTrack::constant(228.0 * sy),
             bend_dir: -1.0,
+            weight: AnimTrack::constant(1.0),
         }],
         fabrik_constraints: Vec::new(),
         foot_locks: Vec::new(),
@@ -506,6 +515,8 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::Rigged {
             canvas_w: width,
@@ -536,6 +547,8 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::CelSequence {
             canvas_w: width,
@@ -662,6 +675,8 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::Group,
     });
@@ -726,6 +741,8 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::Rigged {
                 canvas_w: width,
@@ -757,6 +774,8 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::StaticShapes {
             canvas_w: width,
@@ -808,6 +827,8 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::Particles {
             canvas_w: width,
@@ -825,6 +846,9 @@ pub fn tadpoles_looking_for_mama(
             sprite_path: None,
             sprite_b64: None,
             spin_deg_per_sec: 140.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 0.0,
             region: Some([60.0, 160.0, w - 120.0, h - 200.0]),
         },
     });
@@ -851,6 +875,8 @@ pub fn tadpoles_looking_for_mama(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::Text {
             canvas_w: width,
@@ -1185,6 +1211,8 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::InkPhysics {
                 canvas_w: width,
@@ -1238,6 +1266,8 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::Group,
         },
@@ -1262,6 +1292,8 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::StaticShapes {
                 canvas_w: width,
@@ -1308,6 +1340,8 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::Group,
         },
@@ -1333,6 +1367,8 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::StaticShapes {
                 canvas_w: width,
@@ -1421,6 +1457,8 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::Particles {
             canvas_w: width,
@@ -1439,6 +1477,9 @@ pub fn product_ad_showcase(
                         sprite_path: None,
                         sprite_b64: None,
                         spin_deg_per_sec: 140.0,
+                        gravity_y: 0.0,
+                        turbulence_amp: 0.0,
+                        turbulence_freq: 0.0,
         },
     });
 
@@ -1463,6 +1504,8 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::Particles {
             canvas_w: width,
@@ -1480,6 +1523,9 @@ pub fn product_ad_showcase(
             sprite_path: None,
             sprite_b64: None,
             spin_deg_per_sec: 140.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 0.0,
             region: Some([60.0, 40.0, w - 120.0, h - 80.0]),
         },
     });
@@ -1532,6 +1578,8 @@ pub fn product_ad_showcase(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::Text {
             canvas_w: width,
@@ -1650,6 +1698,7 @@ pub fn cartoon_rig_bounce(
             target_x: AnimTrack::constant(292.0 * sx),
             target_y: hand_y,
             bend_dir: 1.0,
+            weight: AnimTrack::constant(1.0),
         }],
         fabrik_constraints: Vec::new(),
         foot_locks: Vec::new(),
@@ -1722,6 +1771,8 @@ pub fn cartoon_rig_bounce(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::Rigged {
                 canvas_w: width,
@@ -1750,6 +1801,8 @@ pub fn cartoon_rig_bounce(
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
                     wind_warp: None,
         content: TrackKind::VectorMorph {
                 canvas_w: width,

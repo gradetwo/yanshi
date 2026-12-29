@@ -370,8 +370,20 @@ PLIST
   mkdir -p "${dmg_stage}"
   ditto "${app}" "${dmg_stage}/Yanshi.app"
   ln -s /Applications "${dmg_stage}/Applications"
-  hdiutil create -volname "Yanshi ${version}" -srcfolder "${dmg_stage}" \
-    -ov -format UDZO "${outfile}" >/dev/null
+  local attempt=1
+  while true; do
+    rm -f "${outfile}"
+    if hdiutil create -volname "Yanshi ${version}" -srcfolder "${dmg_stage}" \
+      -ov -format UDZO "${outfile}" >/dev/null; then
+      break
+    fi
+    if [ "${attempt}" -ge 5 ]; then
+      die "hdiutil create 重试 ${attempt} 次仍失败"
+    fi
+    echo "    ⓘ hdiutil create 暂时繁忙（第 ${attempt}/5 次），3 秒后重试..." >&2
+    attempt=$((attempt + 1))
+    sleep 3
+  done
   hdiutil verify "${outfile}" >/dev/null
   echo "    ✓ .dmg 已生成并通过 hdiutil verify"
 }

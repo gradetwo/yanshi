@@ -223,7 +223,7 @@ fn main() -> ExitCode {
             shutter_angle_deg: 180.0,
             start_frame: from_frame,
             end_frame: to_frame,
-            target_lufs: None,
+            ..Default::default()
         };
         let t0 = Instant::now();
         eprintln!(
@@ -350,7 +350,7 @@ fn main() -> ExitCode {
         shutter_angle_deg: 180.0,
         start_frame: from_frame,
         end_frame: to_frame,
-        target_lufs: None,
+        ..Default::default()
     };
 
     let t0 = Instant::now();

@@ -524,4 +524,24 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         "evaluate_stroke_candidates",
         r#"{"reference_image_path":"ref.png","region":{"x":0,"y":0,"w":128,"h":128},"candidates":[{"brush":"maobi-jianhao","size":16,"points":[[20,60],[100,60]]}]}"#,
     ),
+    (
+        "observe_dirty",
+        r#"{"max_steps":4,"context_pad_px":64,"merge_recent":true}"#,
+    ),
+    (
+        "observe_region",
+        r#"{"rect":{"x":0,"y":0,"w":256,"h":256},"max_dim_px":512}"#,
+    ),
+    (
+        "locate_dirty_atoms",
+        r#"{"rect":{"x":0,"y":0,"w":256,"h":256},"from_atom":1}"#,
+    ),
+    (
+        "export_replay_package",
+        r#"{"path":"exports/demo.yanshi-replay","from_atom":1,"verify_pixel_exact":false}"#,
+    ),
+    (
+        "inspect_replay_package",
+        r#"{"path":"exports/demo.yanshi-replay","include_png":false}"#,
+    ),
 ];

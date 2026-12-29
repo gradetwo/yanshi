@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 
 use crate::compositor::{apply_transitions_slice_in_place, AnimationEngine};
-use crate::export::{append_ffmpeg_audio_args, AudioClip, ExportError, ExportFormat, ExportOptions};
+use crate::export::{append_ffmpeg_audio_args, append_ffmpeg_video_args, AudioClip, ExportError, ExportFormat, ExportOptions};
 use crate::media::{load_subtitles, SubtitleCue};
 use crate::text_and_fx::rasterize_subtitle_rgba;
 use crate::timeline::{AnimationProject, TransitionClip};
@@ -39,6 +39,14 @@ pub enum CrossTransitionKind {
     PushRight,
     /// 宣纸水墨渗化叠化（按有机水墨噪点阈值逐层显现下一镜头）。
     InkWashDissolve,
+    /// 动感推进缩放叠化（旧镜头向中心放大冲出，新镜头由广角回落定格）。
+    ZoomIn,
+    /// 卡片覆盖滑入（新镜头自右侧滑盖在静止旧镜头之上）。
+    SlideOverLeft,
+    /// 亮度驱动溶解（暗部先显现新镜头、亮部滞后溶出，电影感 Luma Matte 转场）。
+    LumaFade,
+    /// 故障扫描线错位瞬切（RGB 水平撕裂抖动切换，适合赛博/PV 强节奏剪辑）。
+    GlitchCut,
 }
 
 /// 镜头间 A/B 重叠转场配置。
@@ -469,77 +477,7 @@ pub fn export_shot_sequence(
             ]);
             let total_dur_sec = total_frames as f32 / fps.max(1) as f32;
             let _has_audio = append_ffmpeg_audio_args(&mut cmd, &seq.audio_tracks, total_dur_sec, opts.format, opts.target_lufs);
-            match opts.format {
-                ExportFormat::Mp4H264 => {
-                    cmd.args([
-                        "-c:v",
-                        "libx264",
-                        "-preset",
-                        "medium",
-                        "-crf",
-                        &opts.crf.clamp(10, 32).to_string(),
-                        "-pix_fmt",
-                        "yuv420p",
-                        "-movflags",
-                        "+faststart",
-                    ]);
-                }
-                ExportFormat::WebmVp9Alpha => {
-                    cmd.args([
-                        "-c:v",
-                        "libvpx-vp9",
-                        "-pix_fmt",
-                        "yuva420p",
-                        "-b:v",
-                        "0",
-                        "-crf",
-                        &opts.crf.clamp(12, 40).to_string(),
-                    ]);
-                }
-                ExportFormat::Mp4Hevc10Bit => {
-                    cmd.args([
-                        "-c:v",
-                        "libx265",
-                        "-preset",
-                        "medium",
-                        "-crf",
-                        &opts.crf.clamp(0, 51).to_string(),
-                        "-pix_fmt",
-                        "yuv420p10le",
-                        "-tag:v",
-                        "hvc1",
-                        "-colorspace",
-                        "bt709",
-                        "-color_primaries",
-                        "bt709",
-                        "-color_trc",
-                        "bt709",
-                        "-color_range",
-                        "tv",
-                        "-movflags",
-                        "+faststart",
-                    ]);
-                }
-                ExportFormat::AnimatedWebp => {
-                    let q = (100u32.saturating_sub(opts.crf.min(51) * 2)).clamp(30, 95);
-                    cmd.args([
-                        "-c:v",
-                        "libwebp_anim",
-                        "-lossless",
-                        "0",
-                        "-q:v",
-                        &q.to_string(),
-                        "-loop",
-                        "0",
-                        "-pix_fmt",
-                        "yuva420p",
-                    ]);
-                }
-                ExportFormat::ProRes4444Alpha => {
-                    cmd.args(["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le"]);
-                }
-                _ => unreachable!(),
-            }
+            let _enc = append_ffmpeg_video_args(&mut cmd, opts);
             cmd.arg(output_path)
                 .stdin(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -840,6 +778,85 @@ pub fn blend_cross_transition_in_place(
                 }
             }
         }
+        CrossTransitionKind::ZoomIn => {
+            let snap_a = frame_a.to_vec();
+            let scale_a = 1.0 + 0.55 * t;
+            let scale_b = 1.35 - 0.35 * t;
+            let cx = wi as f32 * 0.5;
+            let cy = hi as f32 * 0.5;
+            let w_b = t * t * (3.0 - 2.0 * t);
+            let w_a = 1.0 - w_b;
+            let sample_nn = |buf: &[u8], fx: f32, fy: f32| -> [f32; 4] {
+                let sx = (fx.round() as isize).clamp(0, wi as isize - 1) as usize;
+                let sy = (fy.round() as isize).clamp(0, hi as isize - 1) as usize;
+                let o = (sy * wi + sx) * 4;
+                [buf[o] as f32, buf[o + 1] as f32, buf[o + 2] as f32, buf[o + 3] as f32]
+            };
+            for y in 0..hi {
+                let dy = y as f32 - cy;
+                for x in 0..wi {
+                    let dx = x as f32 - cx;
+                    let pa = sample_nn(&snap_a, cx + dx / scale_a, cy + dy / scale_a);
+                    let pb = sample_nn(frame_b, cx + dx / scale_b, cy + dy / scale_b);
+                    let o = (y * wi + x) * 4;
+                    for c in 0..4 {
+                        frame_a[o + c] = (pa[c] * w_a + pb[c] * w_b).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+        CrossTransitionKind::SlideOverLeft => {
+            let split = ((1.0 - t) * wi as f32).round() as usize;
+            let split = split.min(wi);
+            let copy_w = wi - split;
+            if copy_w > 0 {
+                for y in 0..hi {
+                    let row_off = y * wi * 4;
+                    frame_a[row_off + split * 4..row_off + wi * 4]
+                        .copy_from_slice(&frame_b[row_off..row_off + copy_w * 4]);
+                }
+            }
+        }
+        CrossTransitionKind::LumaFade => {
+            let feather = (softness_px / 180.0).clamp(0.06, 0.40);
+            let t_adj = t * (1.0 + feather);
+            for (pa, pb) in frame_a.chunks_exact_mut(4).zip(frame_b.chunks_exact(4)) {
+                let luma = (0.2126 * pa[0] as f32 + 0.7152 * pa[1] as f32 + 0.0722 * pa[2] as f32) / 255.0;
+                let m = ((t_adj - luma) / feather).clamp(0.0, 1.0);
+                let luma_w = m * m * (3.0 - 2.0 * m);
+                let w_b = luma_w * 0.75 + t * 0.25;
+                let w_a = 1.0 - w_b;
+                for c in 0..4 {
+                    pa[c] = (pa[c] as f32 * w_a + pb[c] as f32 * w_b).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        CrossTransitionKind::GlitchCut => {
+            let snap_a = frame_a.to_vec();
+            let intensity = 1.0 - (2.0 * t - 1.0).abs();
+            let max_shift = (wi as f32 * 0.08 * intensity).round() as isize;
+            let band_h = (hi / 16).max(2);
+            let seed_step = (t * 12.0).floor() as u32;
+            for y in 0..hi {
+                let band = (y / band_h) as u32;
+                let mut h = band.wrapping_mul(2_654_435_761) ^ seed_step.wrapping_mul(374_761_393);
+                h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+                let r_norm = (h & 0xFFFF) as f32 / 65535.0;
+                let use_b = r_norm < t;
+                let shift = ((r_norm * 2.0 - 1.0) * max_shift as f32).round() as isize;
+                let src = if use_b { frame_b } else { snap_a.as_slice() };
+                for x in 0..wi {
+                    let sx_r = (x as isize + shift).clamp(0, wi as isize - 1) as usize;
+                    let sx_g = x;
+                    let sx_b = (x as isize - shift).clamp(0, wi as isize - 1) as usize;
+                    let o = (y * wi + x) * 4;
+                    frame_a[o] = src[(y * wi + sx_r) * 4];
+                    frame_a[o + 1] = src[(y * wi + sx_g) * 4 + 1];
+                    frame_a[o + 2] = src[(y * wi + sx_b) * 4 + 2];
+                    frame_a[o + 3] = src[(y * wi + sx_g) * 4 + 3];
+                }
+            }
+        }
     }
 }
 
@@ -859,6 +876,10 @@ mod cross_transition_tests {
             CrossTransitionKind::WipeRight,
             CrossTransitionKind::PushLeft,
             CrossTransitionKind::InkWashDissolve,
+            CrossTransitionKind::ZoomIn,
+            CrossTransitionKind::SlideOverLeft,
+            CrossTransitionKind::LumaFade,
+            CrossTransitionKind::GlitchCut,
         ] {
             let mut buf = black.clone();
             blend_cross_transition_in_place(&mut buf, &white, w, h, kind, 0.5, 4.0);

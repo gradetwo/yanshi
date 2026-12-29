@@ -708,6 +708,57 @@ impl AnimationEngine {
         let h = self.project.height;
         let fps = self.project.fps.max(1) as f32;
         let mut cam = self.project.camera.sample(frame_f);
+        let track_map_for_follow: Option<BTreeMap<&str, &Track>> = self.project.camera.follow.as_ref().map(|_| {
+            self.project
+                .tracks
+                .iter()
+                .map(|t| (t.id.as_str(), t))
+                .collect()
+        });
+        if let (Some(follow_cfg), Some(tmap)) = (self.project.camera.follow.as_ref(), track_map_for_follow.as_ref()) {
+            if tmap.contains_key(follow_cfg.target_track_id.as_str()) {
+                let damp = follow_cfg.damping.clamp(0.0, 0.95);
+                let (fx, fy) = if damp <= 0.01 {
+                    let mut tmp_cache = BTreeMap::new();
+                    let (aff, _, _) = eval_track_hierarchy(
+                        follow_cfg.target_track_id.as_str(),
+                        frame_f,
+                        fps,
+                        tmap,
+                        &mut tmp_cache,
+                        0,
+                    );
+                    (aff.tx, aff.ty)
+                } else {
+                    // 确定性指数滑动平均（向过去回溯最多 16 帧），无状态且并行安全
+                    let mut sum_x = 0.0_f32;
+                    let mut sum_y = 0.0_f32;
+                    let mut w_sum = 0.0_f32;
+                    let mut w_cur = 1.0_f32;
+                    for k in 0..16u32 {
+                        let sf = (frame_f - k as f32).max(0.0);
+                        let mut tmp_cache = BTreeMap::new();
+                        let (aff, _, _) = eval_track_hierarchy(
+                            follow_cfg.target_track_id.as_str(),
+                            sf,
+                            fps,
+                            tmap,
+                            &mut tmp_cache,
+                            0,
+                        );
+                        sum_x += aff.tx * w_cur;
+                        sum_y += aff.ty * w_cur;
+                        w_sum += w_cur;
+                        w_cur *= damp;
+                        if sf <= 0.0 || w_cur < 1e-3 {
+                            break;
+                        }
+                    }
+                    if w_sum > 1e-6 { (sum_x / w_sum, sum_y / w_sum) } else { (cam.x, cam.y) }
+                };
+                cam.apply_follow_target(fx, fy, follow_cfg);
+            }
+        }
         let active_pp = self
             .project
             .post_process
@@ -809,8 +860,8 @@ impl AnimationEngine {
                 continue;
             }
 
-            let q_frame = track.exposure.quantize_frame(frame);
-            let q_frame_f = q_frame as f32;
+            let q_frame_f = track.effective_frame(frame_f);
+            let q_frame = q_frame_f.max(0.0).round() as u32;
             let cam_affine = if track.screen_space { Affine2D::identity() } else { cam.world_to_screen(w, h, track.parallax_factor) };
 
             // 屏幕空间直绘快路径：PointLight 无额外层特效/变形/遮罩/景深时直接按世界变换后屏幕中心光栅化，
@@ -1103,6 +1154,9 @@ impl AnimationEngine {
                     sprite_path,
                     sprite_b64,
                     spin_deg_per_sec,
+                    gravity_y,
+                    turbulence_amp,
+                    turbulence_freq,
                 } => {
                     prepare_scratch_buf(&mut scratch_buf, &mut scratch_dirty, *canvas_w, *canvas_h);
                     if *particle_kind == ParticleKind::CustomSprite {
@@ -1146,6 +1200,9 @@ impl AnimationEngine {
                                 speed_px_per_sec: *speed_px_per_sec,
                                 drift_x: *drift_x,
                                 drift_y: *drift_y,
+                                gravity_y: *gravity_y,
+                                turbulence_amp: *turbulence_amp,
+                                turbulence_freq: *turbulence_freq,
                                 region: *region,
                                 frame: q_frame_f,
                                 fps: self.project.fps,
@@ -1855,7 +1912,7 @@ impl AnimationEngine {
 
             // 若配置了轨道 Alpha 蒙版（Track Matte），在屏幕空间按蒙版轨 Alpha 裁剪后再合成
             if let Some(matte_id) = track.matte_track_id.as_deref() {
-                if let Some(mut matte_alpha) = self.eval_matte_screen_alpha(matte_id, frame_f, &cam, w, h) {
+                if let Some(mut matte_alpha) = self.eval_matte_screen_alpha(matte_id, track.matte_mode, frame_f, &cam, w, h) {
                     if track.matte_feather_px >= 0.5 {
                         let r = track.matte_feather_px.clamp(0.5, 48.0).round() as usize;
                         running_sum_blur_f32::<1>(&mut matte_alpha, w as usize, h as usize, r, 2);
@@ -2164,16 +2221,14 @@ impl AnimationEngine {
     fn eval_matte_screen_alpha(
         &self,
         matte_id: &str,
+        matte_mode: crate::timeline::MatteMode,
         frame_f: f32,
         cam: &crate::camera::CameraSample,
         w: u32,
         h: u32,
     ) -> Option<Vec<f32>> {
         let track = self.project.tracks.iter().find(|t| t.id == matte_id)?;
-        let q_frame_f = match track.exposure {
-            crate::timeline::ExposureMode::OnOnes => frame_f,
-            _ => track.exposure.quantize_frame(frame_f.floor().max(0.0) as u32) as f32,
-        };
+        let q_frame_f = track.effective_frame(frame_f);
         let track_map: BTreeMap<&str, &Track> = self
             .project
             .tracks
@@ -2279,7 +2334,23 @@ impl AnimationEngine {
             eff_opacity.max(1e-4),
             BlendMode::SrcOver,
         );
-        Some(screen.chunks_exact(4).map(|p| p[3] as f32 / 255.0).collect())
+        match matte_mode {
+            crate::timeline::MatteMode::Alpha => {
+                Some(screen.chunks_exact(4).map(|p| p[3] as f32 / 255.0).collect())
+            }
+            crate::timeline::MatteMode::Luma => Some(
+                screen
+                    .chunks_exact(4)
+                    .map(|p| {
+                        let luma = (0.2126 * p[0] as f32
+                            + 0.7152 * p[1] as f32
+                            + 0.0722 * p[2] as f32)
+                            / 255.0;
+                        (luma * (p[3] as f32 / 255.0)).clamp(0.0, 1.0)
+                    })
+                    .collect(),
+            ),
+        }
     }
 
     /// 带洋葱皮叠加渲染（前帧偏青蓝、后帧偏暖红，便于逐帧原画校对）。
@@ -2516,10 +2587,7 @@ fn eval_track_hierarchy(
     let frame_u = frame_f.max(0.0).round() as u32;
     let in_range = track.in_frame.is_none_or(|start| frame_u >= start)
         && track.out_frame.is_none_or(|end| frame_u <= end);
-    let q_f = match track.exposure {
-        crate::timeline::ExposureMode::OnOnes => frame_f,
-        other => other.quantize_frame(frame_u) as f32,
-    };
+    let q_f = track.effective_frame(frame_f);
     let mut tf = if track.effects.perceptual_scale {
         track.transform.eval_perceptual_scale(q_f)
     } else {
@@ -3465,6 +3533,26 @@ fn rasterize_shape(buf: &mut [u8], w: u32, h: u32, shape: &VectorShape) {
             width_end,
             color,
         } => rasterize_polyline(buf, w, h, points, *width_start, *width_end, *color),
+        VectorShape::DashedPolyline {
+            points,
+            width_start,
+            width_end,
+            color,
+            dash_length,
+            dash_gap,
+            dash_offset,
+        } => rasterize_dashed_polyline(
+            buf,
+            w,
+            h,
+            points,
+            *width_start,
+            *width_end,
+            *color,
+            *dash_length,
+            *dash_gap,
+            *dash_offset,
+        ),
         VectorShape::RoundedRect {
             x,
             y,
@@ -4061,6 +4149,77 @@ fn rasterize_capsule(
     }
 }
 
+fn rasterize_dashed_polyline(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    points: &[[f32; 2]],
+    width_start: f32,
+    width_end: f32,
+    color: [u8; 4],
+    dash_length: f32,
+    dash_gap: f32,
+    dash_offset: f32,
+) {
+    if points.len() < 2 || color[3] == 0 {
+        return;
+    }
+    let dash = dash_length.max(1.0);
+    let gap = dash_gap.max(0.0);
+    if gap <= 1e-3 {
+        rasterize_polyline(buf, w, h, points, width_start, width_end, color);
+        return;
+    }
+    let cycle = dash + gap;
+    let mut cum = Vec::with_capacity(points.len());
+    cum.push(0.0f32);
+    let mut total = 0.0f32;
+    for i in 1..points.len() {
+        total += (points[i][0] - points[i - 1][0]).hypot(points[i][1] - points[i - 1][1]);
+        cum.push(total);
+    }
+    if total <= 1e-4 {
+        return;
+    }
+    let sample_at_s = |s: f32| -> [f32; 2] {
+        let s = s.clamp(0.0, total);
+        let idx = cum.partition_point(|&c| c < s);
+        if idx == 0 {
+            return points[0];
+        }
+        if idx >= points.len() {
+            return *points.last().unwrap();
+        }
+        let seg_len = (cum[idx] - cum[idx - 1]).max(1e-5);
+        let f = ((s - cum[idx - 1]) / seg_len).clamp(0.0, 1.0);
+        [
+            points[idx - 1][0] + (points[idx][0] - points[idx - 1][0]) * f,
+            points[idx - 1][1] + (points[idx][1] - points[idx - 1][1]) * f,
+        ]
+    };
+
+    let phase = dash_offset.rem_euclid(cycle);
+    let mut start_s = -phase;
+    while start_s < total {
+        let d0 = start_s.max(0.0);
+        let d1 = (start_s + dash).min(total);
+        if d1 - d0 > 0.25 {
+            let mut seg_pts = Vec::with_capacity(4);
+            seg_pts.push(sample_at_s(d0));
+            for i in 1..points.len() {
+                if cum[i] > d0 + 1e-3 && cum[i] < d1 - 1e-3 {
+                    seg_pts.push(points[i]);
+                }
+            }
+            seg_pts.push(sample_at_s(d1));
+            let w0 = width_start + (width_end - width_start) * (d0 / total);
+            let w1 = width_start + (width_end - width_start) * (d1 / total);
+            rasterize_polyline(buf, w, h, &seg_pts, w0, w1, color);
+        }
+        start_s += cycle;
+    }
+}
+
 fn rasterize_polyline(
     buf: &mut [u8],
     w: u32,
@@ -4436,6 +4595,30 @@ fn blend_channel_mode(mode: BlendMode, sc: f32, dc: f32) -> f32 {
             let res = (1.0 - 2.0 * s) * d * d + 2.0 * s * d;
             (res * 255.0).clamp(0.0, 255.0)
         }
+        BlendMode::Darken => sc.min(dc),
+        BlendMode::Lighten => sc.max(dc),
+        BlendMode::ColorDodge => {
+            if sc >= 254.5 {
+                255.0
+            } else {
+                ((dc * 255.0) / (255.0 - sc).max(1.0)).min(255.0)
+            }
+        }
+        BlendMode::ColorBurn => {
+            if sc <= 0.5 {
+                0.0
+            } else {
+                (255.0 - ((255.0 - dc) * 255.0) / sc.max(1.0)).max(0.0)
+            }
+        }
+        BlendMode::HardLight => {
+            if sc < 127.5 {
+                (2.0 * sc * dc / 255.0).min(255.0)
+            } else {
+                255.0 - (2.0 * (255.0 - sc) * (255.0 - dc) / 255.0)
+            }
+        }
+        BlendMode::Difference => (dc - sc).abs(),
     }
 }
 
@@ -4569,6 +4752,27 @@ fn apply_reveal_mask_in_place(buf: &mut [u8], w: u32, h: u32, mask: &RevealMask,
                     let dist = (xf - cx).abs();
                     let half = p * (cx + feather) - feather * 0.5;
                     smoothstep(half + feather * 0.5, half - feather * 0.5, dist)
+                }
+                RevealKind::ClockWipe => {
+                    let ang = (xf - cx).atan2(-(yf - cy)).rem_euclid(std::f32::consts::TAU)
+                        / std::f32::consts::TAU;
+                    let f_ang = (feather / (max_r.max(1.0) * std::f32::consts::TAU)).clamp(0.002, 0.2);
+                    let edge = p * (1.0 + f_ang) - f_ang * 0.5;
+                    smoothstep(edge + f_ang * 0.5, edge - f_ang * 0.5, ang)
+                }
+                RevealKind::DiagonalWipe => {
+                    let diag = (xf + yf) * 0.70710677;
+                    let max_d = (wf + hf) * 0.70710677;
+                    let edge = p * (max_d + feather) - feather * 0.5;
+                    smoothstep(edge + feather * 0.5, edge - feather * 0.5, diag)
+                }
+                RevealKind::BlindsHorizontal => {
+                    let slats = 8.0f32;
+                    let slat_h = (hf / slats).max(1.0);
+                    let local_y = yf.rem_euclid(slat_h);
+                    let f_local = feather.min(slat_h * 0.45);
+                    let edge = p * (slat_h + f_local) - f_local * 0.5;
+                    smoothstep(edge + f_local * 0.5, edge - f_local * 0.5, local_y)
                 }
             };
             let cov = if mask.invert { 1.0 - raw_cov } else { raw_cov };
@@ -4980,6 +5184,13 @@ fn apply_post_process_in_place(
     let soft = pp.vignette_softness.clamp(0.1, 1.0);
     let grain = pp.grain_strength.clamp(0.0, 0.25);
     let filmic = pp.filmic_tone_map;
+    let lut_str = pp.lut_strength.clamp(0.0, 1.0);
+    let active_lut = if lut_str > 0.002 {
+        pp.lut_preset.build_lut()
+    } else {
+        None
+    };
+    let active_lut_ref = active_lut.as_ref();
     let seed_mix = (frame_seed.wrapping_mul(747_796_405)).wrapping_add(2_891_336_453);
 
     if active_y0 < active_y1 {
@@ -5059,6 +5270,12 @@ fn apply_post_process_in_place(
                     g = g * (1.0 - w_hi) + (f32::from(hi_c[1]) / 255.0) * w_hi;
                     b = b * (1.0 - w_hi) + (f32::from(hi_c[2]) / 255.0) * w_hi;
                 }
+            }
+            if let Some(lut) = active_lut_ref {
+                let [lr, lg, lb] = lut.sample_trilinear(r, g, b);
+                r = r * (1.0 - lut_str) + lr * lut_str;
+                g = g * (1.0 - lut_str) + lg * lut_str;
+                b = b * (1.0 - lut_str) + lb * lut_str;
             }
             if filmic {
                 // 适度保留原色明度，仅柔和滚降高光区，避免过暗
@@ -5760,6 +5977,58 @@ fn trim_vector_shape(shape: &VectorShape, progress: f32) -> Option<VectorShape> 
                 width_start: *width_start,
                 width_end: *width_start + (*width_end - *width_start) * t,
                 color: *color,
+            })
+        }
+        VectorShape::DashedPolyline {
+            points,
+            width_start,
+            width_end,
+            color,
+            dash_length,
+            dash_gap,
+            dash_offset,
+        } => {
+            if points.len() < 2 {
+                return None;
+            }
+            let mut cum = Vec::with_capacity(points.len());
+            cum.push(0.0f32);
+            let mut total = 0.0f32;
+            for i in 1..points.len() {
+                total += (points[i][0] - points[i - 1][0]).hypot(points[i][1] - points[i - 1][1]);
+                cum.push(total);
+            }
+            if total <= 1e-4 {
+                return None;
+            }
+            let target = total * t;
+            let mut out_pts = Vec::with_capacity(points.len());
+            out_pts.push(points[0]);
+            for i in 1..points.len() {
+                if cum[i] <= target {
+                    out_pts.push(points[i]);
+                } else {
+                    let prev = cum[i - 1];
+                    let seg_len = (cum[i] - prev).max(1e-5);
+                    let frac = ((target - prev) / seg_len).clamp(0.0, 1.0);
+                    out_pts.push([
+                        points[i - 1][0] + (points[i][0] - points[i - 1][0]) * frac,
+                        points[i - 1][1] + (points[i][1] - points[i - 1][1]) * frac,
+                    ]);
+                    break;
+                }
+            }
+            if out_pts.len() < 2 {
+                return None;
+            }
+            Some(VectorShape::DashedPolyline {
+                points: out_pts,
+                width_start: *width_start,
+                width_end: *width_start + (*width_end - *width_start) * t,
+                color: *color,
+                dash_length: *dash_length,
+                dash_gap: *dash_gap,
+                dash_offset: *dash_offset,
             })
         }
         VectorShape::Ring {
@@ -6617,4 +6886,199 @@ pub fn audit_project_visual_collisions(project: &AnimationProject) -> Vec<String
         }
     }
     warnings
+}
+
+#[cfg(test)]
+mod batch_feature_tests {
+    use super::*;
+    use crate::keyframe::{AnimTrack, Easing, Transform2D};
+    use crate::timeline::{AnimationProject, ColorLutPreset, MatteMode, Track, TrackKind, VectorShape};
+
+    fn make_vec_track(id: &str, z_index: i32, w: u32, h: u32, shapes: Vec<VectorShape>) -> Track {
+        Track {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            parent_id: None,
+            z_index,
+            depth: 0.0,
+            parallax_factor: 1.0,
+            blend_mode: crate::timeline::BlendMode::SrcOver,
+            exposure: crate::timeline::ExposureMode::OnOnes,
+            transform: AnimTrack::constant(Transform2D::default()),
+            visible: true,
+            in_frame: None,
+            out_frame: None,
+            motion_path: None,
+            reveal_mask: None,
+            effects: crate::text_and_fx::LayerEffects::default(),
+            oscillate: None,
+            matte_track_id: None,
+            matte_inverted: false,
+            matte_feather_px: 0.0,
+            matte_mode: MatteMode::Alpha,
+            time_remap: None,
+            screen_space: false,
+            wind_warp: None,
+            content: TrackKind::StaticShapes {
+                canvas_w: w,
+                canvas_h: h,
+                shapes,
+            },
+        }
+    }
+
+    #[test]
+    fn dashed_polyline_renders_distinct_dashes_and_gaps() {
+        let mut buf = vec![0u8; 120 * 24 * 4];
+        rasterize_dashed_polyline(
+            &mut buf,
+            120,
+            24,
+            &[[10.0, 12.0], [110.0, 12.0]],
+            4.0,
+            4.0,
+            [255, 0, 0, 255],
+            12.0,
+            12.0,
+            0.0,
+        );
+        let a_dash1 = buf[(12 * 120 + 16) * 4 + 3];
+        let a_gap1 = buf[(12 * 120 + 28) * 4 + 3];
+        let a_dash2 = buf[(12 * 120 + 40) * 4 + 3];
+        assert!(a_dash1 > 200, "first dash should be opaque, got {a_dash1}");
+        assert_eq!(a_gap1, 0, "gap should be transparent, got {a_gap1}");
+        assert!(a_dash2 > 200, "second dash should be opaque, got {a_dash2}");
+    }
+
+    #[test]
+    fn luma_matte_uses_luminance_instead_of_alpha_only() {
+        let mut proj = AnimationProject::new("luma_test", 64, 64, 24, 4);
+        proj.background_rgba = [0, 0, 0, 0];
+        let mut matte_track = make_vec_track(
+            "matte",
+            0,
+            64,
+            64,
+            vec![
+                VectorShape::RoundedRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 32.0,
+                    h: 64.0,
+                    rx: 0.0,
+                    fill: [0, 0, 0, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                },
+                VectorShape::RoundedRect {
+                    x: 32.0,
+                    y: 0.0,
+                    w: 32.0,
+                    h: 64.0,
+                    rx: 0.0,
+                    fill: [255, 255, 255, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                },
+            ],
+        );
+        matte_track.visible = false;
+        let mut fg = make_vec_track(
+            "fg",
+            1,
+            64,
+            64,
+            vec![VectorShape::RoundedRect {
+                x: 0.0,
+                y: 0.0,
+                w: 64.0,
+                h: 64.0,
+                rx: 0.0,
+                fill: [255, 80, 40, 255],
+                stroke: None,
+                stroke_width: 0.0,
+            }],
+        );
+        fg.matte_track_id = Some("matte".to_owned());
+        fg.matte_mode = MatteMode::Luma;
+        proj.tracks.push(matte_track);
+        proj.tracks.push(fg);
+
+        let mut engine = AnimationEngine::new(proj);
+        let rgba = engine.render_frame(0);
+        let left_alpha = rgba[(32 * 64 + 16) * 4 + 3];
+        let right_alpha = rgba[(32 * 64 + 48) * 4 + 3];
+        assert!(left_alpha < 10, "dark luma matte side should clip alpha, got {left_alpha}");
+        assert!(right_alpha > 240, "bright luma matte side should keep alpha, got {right_alpha}");
+    }
+
+    #[test]
+    fn post_process_lut_preset_alters_rendered_colors() {
+        let mut proj = AnimationProject::new("lut_test", 32, 32, 24, 2);
+        proj.background_rgba = [140, 120, 100, 255];
+        let mut eng_plain = AnimationEngine::new(proj.clone());
+        let plain = eng_plain.render_frame(0);
+
+        proj.post_process.lut_preset = ColorLutPreset::InkMonochrome;
+        proj.post_process.lut_strength = 1.0;
+        let mut eng_lut = AnimationEngine::new(proj);
+        let graded = eng_lut.render_frame(0);
+        assert_ne!(plain, graded, "3D LUT preset should grade rendered pixels");
+    }
+
+    #[test]
+    fn track_time_remap_reverses_animation_in_compositor() {
+        let mut proj = AnimationProject::new("remap_test", 64, 64, 24, 12);
+        proj.background_rgba = [0, 0, 0, 255];
+        let mut track = make_vec_track(
+            "dot",
+            1,
+            64,
+            64,
+            vec![VectorShape::Circle {
+                cx: 8.0,
+                cy: 32.0,
+                radius: 6.0,
+                fill: [255, 255, 255, 255],
+                stroke: None,
+                stroke_width: 0.0,
+            }],
+        );
+        let mut tf = AnimTrack::constant(Transform2D::default());
+        tf.set_keyframe(0.0, Transform2D { tx: 0.0, ..Default::default() }, Easing::Linear);
+        tf.set_keyframe(10.0, Transform2D { tx: 40.0, ..Default::default() }, Easing::Linear);
+        track.transform = tf;
+
+        let mut tr = AnimTrack::constant(10.0f32);
+        tr.keyframes.clear();
+        tr.set_keyframe(0.0, 10.0, Easing::Linear);
+        tr.set_keyframe(10.0, 0.0, Easing::Linear);
+        track.time_remap = Some(tr);
+        proj.tracks.push(track);
+
+        let mut engine = AnimationEngine::new(proj);
+        let f0 = engine.render_frame(0);
+        assert!(f0[(32 * 64 + 48) * 4] > 200, "dot should be at x=48 on reversed frame 0");
+        assert!(f0[(32 * 64 + 8) * 4] < 20, "dot should not be at x=8 on reversed frame 0");
+    }
+
+    #[test]
+    fn extended_blend_modes_and_new_reveal_masks_work() {
+        assert!((blend_channel_mode(BlendMode::Darken, 80.0, 200.0) - 80.0).abs() < 1e-3);
+        assert!((blend_channel_mode(BlendMode::Lighten, 80.0, 200.0) - 200.0).abs() < 1e-3);
+        assert!((blend_channel_mode(BlendMode::Difference, 80.0, 200.0) - 120.0).abs() < 1e-3);
+        assert!(blend_channel_mode(BlendMode::ColorDodge, 128.0, 128.0) > 250.0);
+        assert!(blend_channel_mode(BlendMode::ColorBurn, 128.0, 100.0) < 10.0);
+        assert!((blend_channel_mode(BlendMode::HardLight, 200.0, 100.0) - 187.84).abs() < 1.0);
+
+        let mut buf = vec![255u8; 64 * 64 * 4];
+        let mask = crate::timeline::RevealMask::new(
+            crate::timeline::RevealKind::ClockWipe,
+            AnimTrack::constant(0.5),
+            2.0,
+        );
+        apply_reveal_mask_in_place(&mut buf, 64, 64, &mask, 0.0);
+        assert!(buf[(32 * 64 + 56) * 4 + 3] > 200);
+        assert!(buf[(32 * 64 + 8) * 4 + 3] < 20);
+    }
 }

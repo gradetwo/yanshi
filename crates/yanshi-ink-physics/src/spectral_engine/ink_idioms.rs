@@ -154,7 +154,7 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
             let mut rng = *seed ^ 0x51A7_1001;
             let bw = brush_width_mm.max(1.5);
             // 行距约 0.55 * bw：行间仍重叠无白缝，但之字行迹与退墨梯度读得出来（旧 0.34 压成死黑拱形）
-            let row_pitch = (bw * 0.46).max(0.8);
+            let row_pitch = (bw * 0.43).max(0.8);
             let rows = ((*slope_depth_mm / row_pitch).ceil() as usize).clamp(4, 24);
             let cols = 18usize;
 

@@ -371,6 +371,14 @@ fn parse_easing(val: Option<&Value>) -> Result<Easing> {
             "ease_out_back" | "back_out" | "overshoot" => Ok(Easing::EaseOutBack),
             "ease_in_out_back" | "back_in_out" => Ok(Easing::EaseInOutBack),
             "ease_out_elastic" | "elastic_out" | "elastic" => Ok(Easing::EaseOutElastic),
+            "ease_in_out_bounce" | "bounce_in_out" => Ok(Easing::EaseInOutBounce),
+            s if s.starts_with("steps:") => {
+                let rest = &s["steps:".len()..];
+                let mut parts = rest.split(':');
+                let cnt = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(4).max(1);
+                let jump_start = parts.next().is_some_and(|v| v == "start" || v == "jump_start");
+                Ok(Easing::Steps { count: cnt, jump_start })
+            }
             "spring" => Ok(Easing::PerceptualSpring { bounce: 0.25 }),
             "spring_snappy" => Ok(Easing::PerceptualSpring { bounce: 0.15 }),
             "spring_bouncy" => Ok(Easing::PerceptualSpring { bounce: 0.45 }),
@@ -421,6 +429,12 @@ fn parse_blend_mode(s: Option<&str>) -> BlendMode {
         Some("add" | "linear_dodge" | "plus") => BlendMode::Add,
         Some("overlay") => BlendMode::Overlay,
         Some("soft_light" | "softlight") => BlendMode::SoftLight,
+        Some("darken") => BlendMode::Darken,
+        Some("lighten") => BlendMode::Lighten,
+        Some("color_dodge" | "colordodge" | "dodge") => BlendMode::ColorDodge,
+        Some("color_burn" | "colorburn" | "burn") => BlendMode::ColorBurn,
+        Some("hard_light" | "hardlight") => BlendMode::HardLight,
+        Some("difference" | "diff") => BlendMode::Difference,
         _ => BlendMode::SrcOver,
     }
 }
@@ -513,6 +527,7 @@ fn normalize_shape_tag(raw: &str) -> String {
         "taperedstroke" | "tapered_stroke" => "tapered_stroke".to_owned(),
         "polygon" => "polygon".to_owned(),
         "polyline" | "line" => "polyline".to_owned(),
+        "dashed_polyline" | "dashedpolyline" | "dashed_line" | "dashed" => "dashed_polyline".to_owned(),
         "ring" | "arc" => "ring".to_owned(),
         other => other.to_owned(),
     }
@@ -591,7 +606,7 @@ fn normalize_shape_value(val: &Value) -> Value {
     }
     if matches!(
         shape_tag.as_str(),
-        "capsule" | "polyline" | "brush_stroke" | "tapered_stroke"
+        "capsule" | "polyline" | "dashed_polyline" | "brush_stroke" | "tapered_stroke"
     ) && !normalized.contains_key("color")
     {
         if let Some(s) = normalized.get("stroke").cloned() {
@@ -622,7 +637,7 @@ fn normalize_shape_value(val: &Value) -> Value {
             }
         }
     }
-    if shape_tag == "polyline" {
+    if shape_tag == "polyline" || shape_tag == "dashed_polyline" {
         let default_w = normalized
             .get("width_start")
             .or_else(|| normalized.get("start_width"))
@@ -721,10 +736,65 @@ fn parse_motion_path(val: Option<&Value>, fps: u32, total_frames: u32) -> Result
     let Some(obj) = v.as_object() else {
         return Err(err_detail!(InvalidArgument, "motion_path 必须是 JSON 对象"));
     };
+    let start_frame_pre = parse_frame_flexible(obj.get("start_frame"), fps, total_frames)?.unwrap_or(0.0);
+    let end_frame_pre = parse_frame_flexible(obj.get("end_frame"), fps, total_frames)?
+        .unwrap_or(total_frames.saturating_sub(1).max(1) as f32);
+    let auto_orient_pre = obj.get("auto_orient").and_then(Value::as_bool).unwrap_or(false);
+    if let Some(preset) = obj.get("preset").and_then(Value::as_str) {
+        let samples = obj.get("samples").and_then(Value::as_u64).unwrap_or(24) as usize;
+        let cx = obj.get("cx").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let cy = obj.get("cy").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let rx = obj.get("rx").and_then(Value::as_f64).unwrap_or(120.0) as f32;
+        let ry = obj.get("ry").and_then(Value::as_f64).unwrap_or(rx as f64) as f32;
+        let mut mp = match preset.trim().to_ascii_lowercase().as_str() {
+            "orbit" | "ellipse" => MotionPath::orbit_ellipse(cx, cy, rx, ry, samples, start_frame_pre, end_frame_pre, auto_orient_pre),
+            "figure_eight" | "infinity" | "lissajous" => MotionPath::figure_eight(cx, cy, rx, ry, samples, start_frame_pre, end_frame_pre, auto_orient_pre),
+            "arc" => {
+                let start_deg = obj.get("start_deg").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let sweep_deg = obj.get("sweep_deg").and_then(Value::as_f64).unwrap_or(180.0) as f32;
+                MotionPath::arc(cx, cy, rx, ry, start_deg, sweep_deg, samples, start_frame_pre, end_frame_pre, auto_orient_pre)
+            }
+            "cubic_bezier" | "bezier" => {
+                let pt = |k: &str, def: [f32; 2]| -> [f32; 2] {
+                    obj.get(k)
+                        .and_then(Value::as_array)
+                        .filter(|a| a.len() >= 2)
+                        .map(|a| [a[0].as_f64().unwrap_or(def[0] as f64) as f32, a[1].as_f64().unwrap_or(def[1] as f64) as f32])
+                        .unwrap_or(def)
+                };
+                MotionPath::cubic_bezier(
+                    pt("p0", [0.0, 0.0]),
+                    pt("p1", [60.0, -80.0]),
+                    pt("p2", [140.0, -80.0]),
+                    pt("p3", [200.0, 0.0]),
+                    samples,
+                    start_frame_pre,
+                    end_frame_pre,
+                    auto_orient_pre,
+                )
+            }
+            other => {
+                return Err(err_detail!(
+                    InvalidArgument,
+                    format!("未知 motion_path.preset `{other}`（支持 orbit / figure_eight / arc / cubic_bezier）")
+                ));
+            }
+        };
+        if obj.contains_key("easing") {
+            mp.easing = parse_easing(obj.get("easing"))?;
+        }
+        if let Some(off) = obj.get("orient_offset_deg").and_then(Value::as_f64) {
+            mp.orient_offset_deg = off as f32;
+        }
+        if let Some(lp) = obj.get("loop_path").and_then(Value::as_bool) {
+            mp.loop_path = lp;
+        }
+        return Ok(Some(mp));
+    }
     let pts_arr = obj.get("points").and_then(Value::as_array).ok_or_else(|| {
         err_detail!(
             InvalidArgument,
-            "motion_path.points 必须是二维点数组 [[x,y], ...]"
+            "motion_path 需提供 points 二维点数组 [[x,y], ...] 或 preset（orbit/figure_eight/arc/cubic_bezier）"
         )
     })?;
     let mut points = Vec::with_capacity(pts_arr.len());
@@ -793,6 +863,9 @@ fn parse_reveal_mask(val: Option<&Value>, fps: u32, total_frames: u32) -> Result
         "wipe_up" => RevealKind::WipeUp,
         "iris_circle" | "iris" => RevealKind::IrisCircle,
         "scroll_unroll" | "scroll" => RevealKind::ScrollUnroll,
+        "clock_wipe" | "clock" | "radial_wipe" => RevealKind::ClockWipe,
+        "diagonal_wipe" | "diagonal" => RevealKind::DiagonalWipe,
+        "blinds_horizontal" | "blinds" | "venetian" => RevealKind::BlindsHorizontal,
         other => {
             return Err(err_detail!(
                 InvalidArgument,
@@ -1037,6 +1110,20 @@ fn parse_layer_effects(val: Option<&Value>, fps: u32, total_frames: u32) -> Resu
             .and_then(Value::as_f64)
             .unwrap_or(8.0)
             .clamp(1.0, 64.0) as f32,
+        rgb_split_px: obj
+            .get("rgb_split_px")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 64.0) as f32,
+        rgb_split_angle_deg: obj
+            .get("rgb_split_angle_deg")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as f32,
+        pixelate_px: obj
+            .get("pixelate_px")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 128.0) as f32,
     })
 }
 
@@ -1253,6 +1340,12 @@ fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
             [c[0], c[1], c[2]]
         }),
         split_tone_strength: f("split_tone_strength", 0.0).clamp(0.0, 1.0),
+        lut_preset: obj
+            .get("lut_preset")
+            .and_then(Value::as_str)
+            .map(yanshi_animation::ColorLutPreset::from_name)
+            .unwrap_or_default(),
+        lut_strength: f("lut_strength", 0.0).clamp(0.0, 1.0),
     })
 }
 
@@ -1641,6 +1734,12 @@ fn map_doc_blend_mode(raw: &str) -> BlendMode {
         "add" | "linear_dodge" | "plus" => BlendMode::Add,
         "overlay" => BlendMode::Overlay,
         "soft_light" | "softlight" => BlendMode::SoftLight,
+        "darken" => BlendMode::Darken,
+        "lighten" => BlendMode::Lighten,
+        "color_dodge" | "colordodge" | "dodge" => BlendMode::ColorDodge,
+        "color_burn" | "colorburn" | "burn" => BlendMode::ColorBurn,
+        "hard_light" | "hardlight" => BlendMode::HardLight,
+        "difference" | "diff" => BlendMode::Difference,
         _ => BlendMode::SrcOver,
     }
 }
@@ -1715,6 +1814,10 @@ fn parse_foley_kind(raw: &str) -> Option<FoleyKind> {
         "jade_chime" | "jadechime" | "chime" => Some(FoleyKind::JadeChime),
         "peking_gong" | "pekinggong" | "gong" => Some(FoleyKind::PekingGong),
         "clapper_wood" | "clapperwood" | "clapper" => Some(FoleyKind::ClapperWood),
+        "camera_shutter" | "shutter" | "camera_click" => Some(FoleyKind::CameraShutter),
+        "heartbeat" | "heart_beat" | "pulse" => Some(FoleyKind::Heartbeat),
+        "footstep_single" | "step" | "walk_step" => Some(FoleyKind::Footstep),
+        "bell_chime" | "wind_chime" => Some(FoleyKind::BellChime),
         _ => None,
     }
 }
@@ -1826,6 +1929,22 @@ fn parse_camera_preset_arg(val: &Value) -> Result<PvCameraPreset> {
     }
 }
 
+fn parse_hw_encoder_arg(args: &Map<String, Value>) -> yanshi_animation::HardwareEncoderMode {
+    match args
+        .get("hw_encoder")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("auto") => yanshi_animation::HardwareEncoderMode::Auto,
+        Some("nvenc" | "nvidia") => yanshi_animation::HardwareEncoderMode::Nvenc,
+        Some("videotoolbox" | "vt" | "apple") => yanshi_animation::HardwareEncoderMode::VideoToolbox,
+        Some("vaapi") => yanshi_animation::HardwareEncoderMode::Vaapi,
+        Some("qsv" | "quicksync") => yanshi_animation::HardwareEncoderMode::Qsv,
+        _ => yanshi_animation::HardwareEncoderMode::SoftwareOnly,
+    }
+}
+
 /// 从 MCP 参数解析外部 BGM / 配音音轨（支持 `audio_path` 简写与 `audio_tracks` 数组）。
 fn parse_audio_tracks_arg(ctx: &ToolContext<'_>, args: &Map<String, Value>) -> Result<Vec<AudioClip>> {
     let mut clips = Vec::new();
@@ -1886,6 +2005,10 @@ fn parse_audio_tracks_arg(ctx: &ToolContext<'_>, args: &Map<String, Value>) -> R
                 speed: obj.get("speed").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.5, 2.0) as f32,
                 duck_on_dialogue: obj.get("duck_on_dialogue").and_then(Value::as_bool).unwrap_or(false),
                 is_dialogue: obj.get("is_dialogue").and_then(Value::as_bool).unwrap_or(false),
+                highpass_hz: obj.get("highpass_hz").and_then(Value::as_f64).map(|v| v as f32),
+                lowpass_hz: obj.get("lowpass_hz").and_then(Value::as_f64).map(|v| v as f32),
+                reverb_mix: obj.get("reverb_mix").and_then(Value::as_f64).map(|v| v as f32),
+                pitch_semitones: obj.get("pitch_semitones").and_then(Value::as_f64).map(|v| v as f32),
             });
         }
     }
@@ -2325,6 +2448,8 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                     matte_inverted: false,
                     screen_space: false,
                     matte_feather_px: 0.0,
+                    matte_mode: yanshi_animation::MatteMode::Alpha,
+                    time_remap: None,
                     wind_warp: None,
                     content: TrackKind::BitmapRgba {
                         width: rw,
@@ -4309,6 +4434,8 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     "rain" | "rain_streaks" => ParticleKind::Rain,
                     "snow" | "ash" => ParticleKind::Snow,
                     "comic_impact" | "impact_lines" => ParticleKind::ComicImpact,
+                    "ember" | "embers" | "sparks" | "fire_sparks" => ParticleKind::Ember,
+                    "confetti" | "party" => ParticleKind::Confetti,
                     other => {
                         return Err(err_detail!(
                             InvalidArgument,
@@ -4363,6 +4490,18 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                         .get("spin_deg_per_sec")
                         .and_then(Value::as_f64)
                         .unwrap_or(140.0) as f32,
+                    gravity_y: args
+                        .get("gravity_y")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32,
+                    turbulence_amp: args
+                        .get("turbulence_amp")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32,
+                    turbulence_freq: args
+                        .get("turbulence_freq")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32,
                 }
             }
             "gradient" => {
@@ -4451,6 +4590,43 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(0.0, 48.0) as f32;
+    let matte_mode = match args
+        .get("matte_mode")
+        .and_then(Value::as_str)
+        .unwrap_or("alpha")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "luma" | "luminance" => yanshi_animation::MatteMode::Luma,
+        _ => yanshi_animation::MatteMode::Alpha,
+    };
+    let time_remap: Option<AnimTrack<f32>> = args.get("time_remap").and_then(|v| {
+        let arr = v.as_array()?;
+        let mut tr = AnimTrack::constant(0.0f32);
+        tr.keyframes.clear();
+        for item in arr {
+            if let Some(pair) = item.as_array() {
+                if pair.len() >= 2 {
+                    let out_f = pair[0].as_f64()? as f32;
+                    let src_f = pair[1].as_f64()? as f32;
+                    tr.set_keyframe(out_f, src_f, Easing::Linear);
+                }
+            } else if let Some(obj) = item.as_object() {
+                let out_f = obj.get("frame").and_then(Value::as_f64)? as f32;
+                let src_f = obj
+                    .get("source_frame")
+                    .or_else(|| obj.get("value"))
+                    .and_then(Value::as_f64)? as f32;
+                let easing = parse_easing(obj.get("easing")).unwrap_or(Easing::Linear);
+                tr.set_keyframe(out_f, src_f, easing);
+            }
+        }
+        if tr.keyframes.is_empty() {
+            None
+        } else {
+            Some(tr)
+        }
+    });
 
     let preserve_keyframes = args
         .get("preserve_keyframes")
@@ -4514,6 +4690,12 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 if args.contains_key("matte_feather_px") {
                     existing.matte_feather_px = matte_feather_px;
                 }
+                if args.contains_key("matte_mode") {
+                    existing.matte_mode = matte_mode;
+                }
+                if args.contains_key("time_remap") {
+                    existing.time_remap = time_remap;
+                }
                 if args.contains_key("wind_warp") {
                     existing.wind_warp = wind_warp;
                 }
@@ -4567,6 +4749,8 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             matte_track_id,
             matte_inverted,
             matte_feather_px,
+            matte_mode,
+            time_remap,
             screen_space: args
                 .get("screen_space")
                 .and_then(Value::as_bool)
@@ -4797,7 +4981,9 @@ pub(super) fn write_set_animation_keyframe(
         let has_shake_or_handheld = args.get("add_shake").is_some()
             || args.get("clear_shakes").and_then(Value::as_bool).unwrap_or(false)
             || args.get("handheld_amp_px").is_some()
-            || args.get("handheld_freq_hz").is_some();
+            || args.get("handheld_freq_hz").is_some()
+            || args.get("follow_track_id").is_some()
+            || args.get("clear_follow").and_then(Value::as_bool).unwrap_or(false);
         if let Some(cp_val) = args.get("camera_preset").filter(|v| !v.is_null()) {
             let preset = parse_camera_preset_arg(cp_val)?;
             return store_with_project_mut(&doc_key, |proj| {
@@ -4841,6 +5027,28 @@ pub(super) fn write_set_animation_keyframe(
                 if let Some(freq) = args.get("handheld_freq_hz").and_then(Value::as_f64) {
                     proj.camera.handheld_freq_hz = freq.max(0.0) as f32;
                 }
+                if args.get("clear_follow").and_then(Value::as_bool).unwrap_or(false) {
+                    proj.camera.follow = None;
+                }
+                if let Some(tid) = args
+                    .get("follow_track_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    let offset_x = args.get("follow_offset_x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let offset_y = args.get("follow_offset_y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let damping = args.get("follow_damping").and_then(Value::as_f64).unwrap_or(0.65).clamp(0.0, 0.95) as f32;
+                    let deadzone_px = args.get("follow_deadzone_px").and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as f32;
+                    let weight = args.get("follow_weight").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 1.0) as f32;
+                    proj.camera.follow = Some(yanshi_animation::CameraFollowConfig {
+                        target_track_id: tid.to_owned(),
+                        offset_x,
+                        offset_y,
+                        damping,
+                        deadzone_px,
+                        weight,
+                    });
+                }
                 Ok(json!({
                     "ok": true,
                     "doc_id": doc_key,
@@ -4848,6 +5056,7 @@ pub(super) fn write_set_animation_keyframe(
                     "shakes_count": proj.camera.shakes.len(),
                     "handheld_amp_px": proj.camera.handheld_amp_px,
                     "handheld_freq_hz": proj.camera.handheld_freq_hz,
+                    "follow_track_id": proj.camera.follow.as_ref().map(|f| f.target_track_id.as_str()),
                 }))
             });
         }
@@ -5492,6 +5701,9 @@ pub(super) fn write_export_animation_video(
                 format,
                 scale,
                 crf,
+                target_lufs: args.get("audio_target_lufs").and_then(Value::as_f64).map(|v| v as f32),
+                hw_encoder: parse_hw_encoder_arg(args),
+                video_bitrate_kbps: args.get("video_bitrate_kbps").and_then(Value::as_u64).map(|v| v as u32),
                 ..Default::default()
             },
             Some(&cache_dir),
@@ -5664,6 +5876,8 @@ pub(super) fn write_export_animation_video(
             start_frame,
             end_frame,
             target_lufs: args.get("audio_target_lufs").and_then(Value::as_f64).map(|v| v as f32),
+            hw_encoder: parse_hw_encoder_arg(args),
+            video_bitrate_kbps: args.get("video_bitrate_kbps").and_then(Value::as_u64).map(|v| v as u32),
         };
         if audio_tracks.is_empty() {
             export_animation(engine, &guarded, opts)
@@ -6831,5 +7045,22 @@ mod tests {
         assert_eq!(snap["ok"], json!(true), "snap_to_bpm failed: {snap}");
         assert!(snap["snapped_keyframes"].as_u64().unwrap_or(0) >= 1);
         assert!(snap["markers_count"].as_u64().unwrap_or(0) >= 1);
+
+        // Camera follow_track_id & clear_follow 验证
+        let flw = reg.call(&mut ctx1_b, "set_animation_keyframe", &json!({
+            "target": "camera",
+            "follow_track_id": "lead_cloud",
+            "follow_damping": 0.7,
+            "follow_deadzone_px": 24.0,
+            "follow_offset_x": 15.0
+        }));
+        assert_eq!(flw["ok"], json!(true), "camera follow failed: {flw}");
+        assert_eq!(flw["follow_track_id"], json!("lead_cloud"));
+        let clr = reg.call(&mut ctx1_b, "set_animation_keyframe", &json!({
+            "target": "camera",
+            "clear_follow": true
+        }));
+        assert_eq!(clr["ok"], json!(true), "camera clear_follow failed: {clr}");
+        assert!(clr["follow_track_id"].is_null());
     }
 }
