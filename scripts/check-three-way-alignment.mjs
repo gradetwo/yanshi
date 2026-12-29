@@ -15,7 +15,7 @@ const ALIGN_DOC = "docs/three-way-alignment.md";
 const SPEC_BEGIN = "// <gen:tool-specs>";
 const SPEC_END = "// </gen:tool-specs>";
 
-const MISSING_CEILING = 73; // +7 server-only animation/video MCP tools (create_animation, add_animation_track, set_animation_keyframe, add_animation_ink_stroke, get_animation_state, render_animation_frame, export_animation_video)
+const MISSING_CEILING = 78; // +7 server-only animation/video MCP tools + 5 server-only dirty-observation/replay-package tools
 const DEAD_PARAMS_CEILING = 76; // +24 params of the 4 server-only ink-planning tools above (no local route)
 
 const failures = [];
