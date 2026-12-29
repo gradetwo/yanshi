@@ -31,11 +31,12 @@ crate-type = ["cdylib", "rlib"]
 #       ⇒ **∴ 守住**「**内核产物 ≤ 6 MiB**」** ✓
 #         ⇒ **∴ 若**开了 gpu 后**超限**✗ ⇒ **∴ 那**就要**重新评估** ✓ ★**** ✓✓
 [features]
-default = []
+default = ["ink-physics"]
+ink-physics = ["dep:yanshi-ink-physics"]
 # **∴ 只**委托**渲染层**的 `gpu`**✗（**∴ 不在本 crate 里**重复一份 ✓）
 gpu = [
     "yanshi-render/gpu",
-    "yanshi-ink-physics/gpu",
+    "yanshi-ink-physics?/gpu",
     "dep:yanshi-gpu",
     # **∴ 异步导出的展开**要它**✗（**第 480 轮实测 ✓）
     "dep:wasm-bindgen-futures",
@@ -44,7 +45,7 @@ gpu = [
 [dependencies]
 yanshi-core = { path = "../yanshi-core", version = "0.3.0" }
 yanshi-render = { path = "../yanshi-render", version = "0.3.0" }
-yanshi-ink-physics = { path = "../yanshi-ink-physics", version = "0.3.0", default-features = false }
+yanshi-ink-physics = { path = "../yanshi-ink-physics", version = "0.3.0", default-features = false, optional = true }
 hokusai = "0.3"
 # **两端同源的数学** ✓（第 821 轮 ✓）：这一层里也曾有 `.ln(` 与 `.powi(2)` ✗
 # ⇒ 它们与服务端的 glibc 结果差最后一位 ⇒ **浏览器算出的笔触与服务端不同** ✗。

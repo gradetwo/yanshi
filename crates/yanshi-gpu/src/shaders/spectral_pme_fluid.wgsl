@@ -343,7 +343,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 * (0.20 + 0.80 * wet_suspend)
                 * (0.18 + 0.82 * dense_smooth);
             let valley_boost = 1.0 + valley_amp * (1.0 - sub_c.w);
-            let sigma_eff = spec.settling_rate_s * valley_boost * wet_suspend / (1.0 + speed * 0.08);
+            var sigma_eff = spec.settling_rate_s * valley_boost * wet_suspend / (1.0 + speed * 0.08);
+            if ((u.sim_mode_flags & 2u) != 0u) {
+                let age_s = age_ds * 0.01;
+                if (age_s > 0.0) {
+                    sigma_eff *= 1.0 + 0.55 * (age_s / (0.6 + age_s));
+                }
+                if (h_new < 0.005 && th_new > 0.01 && th_new < 0.36) {
+                    let rim_dry = 1.0 - h_new * 200.0;
+                    let d_th = (th_new - 0.13) * (1.0 / 0.075);
+                    let dry_band = rim_dry * exp(-min(d_th * d_th, 10.0));
+                    sigma_eff += (2.6 + 3.2 * min(spec.settling_rate_s, 1.5)) * dry_band;
+                }
+            }
             let settle_amt = mob * (1.0 - exp(-min(sigma_eff * dt, 10.0)));
             mob -= settle_amt;
             pin += settle_amt;

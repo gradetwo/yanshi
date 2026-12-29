@@ -1172,6 +1172,7 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
             Ok(pair) => pair,
             Err(error) => return Response::from_error(&error),
         };
+        drop(workspace);
         return Response::json(
             200,
             &json!({"ok": true, "doc_id": doc_id, "token": token.as_str(),
@@ -1526,27 +1527,56 @@ fn diagnostics_route(state: &ServerState, request: &Request) -> Response {
         Ok(principal) => principal,
         Err(response) => return response,
     };
-    let Ok(mut workspace) = state.workspace.write() else {
-        return internal("工作区锁中毒");
-    };
-    if workspace.document(&doc_id).is_none() {
-        let spec = NewDocument::new(doc_id.clone(), state.options.width, state.options.height);
-        if let Err(error) = workspace.open_or_create(spec, "local:http", "session:http") {
-            return Response::from_error(&error);
+    let bundle = {
+        let maybe_read = if let Ok(workspace) = state.workspace.read() {
+            if workspace.document(&doc_id).is_some() {
+                let facts = web_diagnostics_facts(state, request, &principal, workspace.len());
+                Some(yanshi_server::diagnostics::collect(
+                    &workspace,
+                    &yanshi_server::DiagnosticsRequest {
+                        doc_id: doc_id.clone(),
+                        facts,
+                        limits: yanshi_server::Limits::default(),
+                        include_other_docs: matches!(principal.role, yanshi_server::Role::Owner),
+                    },
+                ))
+            } else {
+                None
+            }
+        } else {
+            return internal("工作区锁中毒");
+        };
+        let collected = match maybe_read {
+            Some(res) => res,
+            None => {
+                let Ok(mut workspace) = state.workspace.write() else {
+                    return internal("工作区锁中毒");
+                };
+                if workspace.document(&doc_id).is_none() {
+                    let spec =
+                        NewDocument::new(doc_id.clone(), state.options.width, state.options.height);
+                    if let Err(error) =
+                        workspace.open_or_create(spec, "local:http", "session:http")
+                    {
+                        return Response::from_error(&error);
+                    }
+                }
+                let facts = web_diagnostics_facts(state, request, &principal, workspace.len());
+                yanshi_server::diagnostics::collect(
+                    &workspace,
+                    &yanshi_server::DiagnosticsRequest {
+                        doc_id: doc_id.clone(),
+                        facts,
+                        limits: yanshi_server::Limits::default(),
+                        include_other_docs: matches!(principal.role, yanshi_server::Role::Owner),
+                    },
+                )
+            }
+        };
+        match collected {
+            Ok(bundle) => bundle,
+            Err(error) => return Response::from_error(&error),
         }
-    }
-    let facts = web_diagnostics_facts(state, request, &principal, workspace.len());
-    let bundle = match yanshi_server::diagnostics::collect(
-        &workspace,
-        &yanshi_server::DiagnosticsRequest {
-            doc_id: doc_id.clone(),
-            facts,
-            limits: yanshi_server::Limits::default(),
-            include_other_docs: matches!(principal.role, yanshi_server::Role::Owner),
-        },
-    ) {
-        Ok(bundle) => bundle,
-        Err(error) => return Response::from_error(&error),
     };
     let zip = match bundle.zip() {
         Ok(zip) => zip,
@@ -1651,6 +1681,7 @@ fn close_document(state: &ServerState, request: &Request, doc_id: &str) -> Respo
         .list_documents()
         .map(|documents| documents.iter().any(|summary| summary.doc_id == doc_id))
         .unwrap_or(false);
+    drop(workspace);
     Response::json(
         200,
         &json!({
@@ -1694,7 +1725,9 @@ fn delete_document(state: &ServerState, request: &Request, doc_id: &str) -> Resp
     let Ok(mut workspace) = state.workspace.write() else {
         return internal("工作区锁中毒");
     };
-    match workspace.delete_document(doc_id) {
+    let deleted = workspace.delete_document(doc_id);
+    drop(workspace);
+    match deleted {
         Ok(value) => Response::json(200, &value),
         Err(error) => Response::from_error(&error),
     }

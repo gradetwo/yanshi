@@ -1155,10 +1155,8 @@ impl SpectralInkWorld {
             }
             self.bake_missing_substrates(&needed_subs);
 
-            // 若走 GPU 路径且未被干湿带钉扎旁路，先按槽位对齐方式预分配即将渗入的边界邻瓦片，再单次提交多步 GPU 驻留演进
-            if !matches!(self.backend_preference, ComputeBackendPreference::ForceCpu)
-                && !uniforms.is_dry_band_pinning()
-            {
+            // 若走 GPU 路径，先按槽位对齐方式预分配即将渗入的边界邻瓦片，再单次提交多步 GPU 驻留演进（干湿带钉扎已同步至 WGSL）
+            if !matches!(self.backend_preference, ComputeBackendPreference::ForceCpu) {
                 for &(nc, slots) in &border_spawns {
                     if !self.fluids.contains_key(&nc) {
                         let ft = self.ensure_fluid_tile(nc);
@@ -1206,18 +1204,16 @@ impl SpectralInkWorld {
                 });
                 let max_batch = if all_active_neighbors_present { 128 } else { 8 };
                 let chunk = remaining.min(max_batch);
-                if !uniforms.is_dry_band_pinning() {
-                    if let Some(backend) = gpu_backend::try_step_pme_fluid_gpu(
-                        self.backend_preference,
-                        &mut self.fluids,
-                        &self.substrates,
-                        uniforms,
-                        chunk,
-                    ) {
-                        self.last_backend.set(backend);
-                        remaining -= chunk;
-                        continue;
-                    }
+                if let Some(backend) = gpu_backend::try_step_pme_fluid_gpu(
+                    self.backend_preference,
+                    &mut self.fluids,
+                    &self.substrates,
+                    uniforms,
+                    chunk,
+                ) {
+                    self.last_backend.set(backend);
+                    remaining -= chunk;
+                    continue;
                 }
             }
 
