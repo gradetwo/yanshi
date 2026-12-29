@@ -656,51 +656,61 @@ pub fn apply_light_sweep_in_place(
     }
     let half_w = (sweep.width_px * 0.5).max(4.0);
     let band_center = (p_min - half_w * 1.4) + progress * ((p_max - p_min) + half_w * 2.8);
-    let col_a = sweep.color[3] as f32 / 255.0;
+    const INV_255: f32 = 1.0 / 255.0;
+    let col_a = sweep.color[3] as f32 * INV_255;
+    let base_gain = intensity * col_a;
     let sr = sweep.color[0] as f32;
     let sg = sweep.color[1] as f32;
     let sb = sweep.color[2] as f32;
+    let use_luma = sweep.luma_threshold > 0.001;
+    let luma_lo = sweep.luma_threshold.clamp(0.0, 0.95);
+    let inv_luma_span = 1.0 / ((luma_lo + 0.26).min(1.0) - luma_lo).max(0.01);
+
+    // 预计算 256 槽 1D 扫光剖面查找表，消除内循环逐像素 cos() 与 powi(6)
+    const SPEC_LUT_N: usize = 256;
+    let mut spec_lut = [0.0f32; SPEC_LUT_N];
+    for (i, slot) in spec_lut.iter_mut().enumerate() {
+        let u = i as f32 / (SPEC_LUT_N - 1) as f32;
+        let sm = 0.5 * (1.0 + (std::f32::consts::PI * u).cos());
+        let sm2 = sm * sm;
+        *slot = (sm2 * 0.68 + sm2 * sm2 * sm2 * 0.32) * base_gain;
+    }
+    let u_scale = (SPEC_LUT_N - 1) as f32 / half_w;
+    let x_start_f = min_x as f32 + 0.5;
 
     for y in min_y..max_y {
-        let row = (y * w) as usize * 4;
+        let row = (y as usize) * (w as usize) * 4;
         let fy = y as f32 + 0.5;
+        let mut proj = x_start_f * nx + fy * ny - band_center;
         for x in min_x..max_x {
-            let off = row + (x as usize) * 4;
-            let a = buf[off + 3];
-            if a < 4 {
-                continue;
-            }
-            let fx = x as f32 + 0.5;
-            let dist = ((fx * nx + fy * ny) - band_center).abs();
+            let dist = proj.abs();
+            proj += nx;
             if dist >= half_w {
                 continue;
             }
-            let u = dist / half_w;
-            // 余弦平滑核心 + 尖锐高光脊
+            let off = row + (x as usize) * 4;
+            let a = buf[off + 3];
             // 仅照亮不透明主体核心，避免扫光溢出到图层外围柔和投影/外发光的半透明区
-            let mut alpha_core = ((a as f32 / 255.0 - 0.58) / 0.42).clamp(0.0, 1.0);
+            if a <= 148 {
+                continue;
+            }
+            let mut alpha_core = ((a as f32 * INV_255 - 0.58) * (1.0 / 0.42)).clamp(0.0, 1.0);
             if alpha_core <= 0.002 {
                 continue;
             }
-            if sweep.luma_threshold > 0.001 {
+            if use_luma {
                 let luma = (0.299 * buf[off] as f32
                     + 0.587 * buf[off + 1] as f32
                     + 0.114 * buf[off + 2] as f32)
-                    / 255.0;
-                let lo = sweep.luma_threshold.clamp(0.0, 0.95);
-                let hi = (lo + 0.26).min(1.0);
-                let t = ((luma - lo) / (hi - lo).max(0.01)).clamp(0.0, 1.0);
-                let smooth = t * t * (3.0 - 2.0 * t);
-                alpha_core *= smooth;
+                    * INV_255;
+                let t = ((luma - luma_lo) * inv_luma_span).clamp(0.0, 1.0);
+                alpha_core *= t * t * (3.0 - 2.0 * t);
                 if alpha_core <= 0.002 {
                     continue;
                 }
             }
-            let smooth = 0.5 * (1.0 + (std::f32::consts::PI * u).cos());
-            let spec = (smooth * smooth * 0.68 + smooth.powi(6) * 0.32)
-                * intensity
-                * col_a
-                * alpha_core;
+            let li = (dist * u_scale) as usize;
+            let spec = spec_lut[li.min(SPEC_LUT_N - 1)] * alpha_core;
             if spec <= 0.002 {
                 continue;
             }

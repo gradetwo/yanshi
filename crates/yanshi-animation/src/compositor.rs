@@ -4034,19 +4034,30 @@ fn rasterize_circle(
     let y0 = ((cy - outer).floor() as i32).clamp(0, h as i32) as u32;
     let y1 = ((cy + outer).ceil() as i32).clamp(0, h as i32) as u32;
 
+    let outer_sq = outer * outer;
+    let half_sw_pad = stroke_width * 0.5 + 0.5;
+    let do_fill = fill[3] > 0;
+    let do_stroke = stroke.is_some_and(|sc| stroke_width > 0.0 && sc[3] > 0);
     for y in y0..y1 {
         let dy = y as f32 + 0.5 - cy;
+        let dy2 = dy * dy;
         for x in x0..x1 {
             let dx = x as f32 + 0.5 - cx;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let cov = (radius + 0.5 - dist).clamp(0.0, 1.0);
-            if cov > 0.0 && fill[3] > 0 {
-                blend_pixel_src_over(buf, w, x, y, fill, cov);
+            let d2 = dx * dx + dy2;
+            if d2 >= outer_sq {
+                continue;
             }
-            if let Some(sc) = stroke {
-                if stroke_width > 0.0 && sc[3] > 0 {
+            let dist = d2.sqrt();
+            if do_fill {
+                let cov = (radius + 0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    blend_pixel_src_over(buf, w, x, y, fill, cov);
+                }
+            }
+            if do_stroke {
+                if let Some(sc) = stroke {
                     let ring_dist = (dist - radius).abs();
-                    let s_cov = (stroke_width * 0.5 + 0.5 - ring_dist).clamp(0.0, 1.0);
+                    let s_cov = (half_sw_pad - ring_dist).clamp(0.0, 1.0);
                     if s_cov > 0.0 {
                         blend_pixel_src_over(buf, w, x, y, sc, s_cov);
                     }
@@ -4082,21 +4093,30 @@ fn rasterize_ellipse(
     let sin = libm::sinf(rad);
     let avg_r = (rx + ry) * 0.5;
 
+    let inv_rx = 1.0 / rx;
+    let inv_ry = 1.0 / ry;
+    let half_sw_pad = stroke_width * 0.5 + 0.5;
+    let do_fill = fill[3] > 0;
+    let do_stroke = stroke.is_some_and(|sc| stroke_width > 0.0 && sc[3] > 0);
     for y in y0..y1 {
         let dy = y as f32 + 0.5 - cy;
+        let dy_sin = -dy * sin;
+        let dy_cos = dy * cos;
         for x in x0..x1 {
             let dx = x as f32 + 0.5 - cx;
-            let lx = dx * cos - dy * sin;
-            let ly = dx * sin + dy * cos;
-            let norm = ((lx / rx) * (lx / rx) + (ly / ry) * (ly / ry)).sqrt();
+            let lx = (dx * cos + dy_sin) * inv_rx;
+            let ly = (dx * sin + dy_cos) * inv_ry;
+            let norm = (lx * lx + ly * ly).sqrt();
             let signed_px = (norm - 1.0) * avg_r;
-            let cov = (0.5 - signed_px).clamp(0.0, 1.0);
-            if cov > 0.0 && fill[3] > 0 {
-                blend_pixel_src_over(buf, w, x, y, fill, cov);
+            if do_fill {
+                let cov = (0.5 - signed_px).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    blend_pixel_src_over(buf, w, x, y, fill, cov);
+                }
             }
-            if let Some(sc) = stroke {
-                if stroke_width > 0.0 && sc[3] > 0 {
-                    let s_cov = (stroke_width * 0.5 + 0.5 - signed_px.abs()).clamp(0.0, 1.0);
+            if do_stroke {
+                if let Some(sc) = stroke {
+                    let s_cov = (half_sw_pad - signed_px.abs()).clamp(0.0, 1.0);
                     if s_cov > 0.0 {
                         blend_pixel_src_over(buf, w, x, y, sc, s_cov);
                     }
@@ -4808,7 +4828,12 @@ fn apply_reveal_mask_in_place(buf: &mut [u8], w: u32, h: u32, mask: &RevealMask,
 
     for y in 0..h {
         let yf = y as f32 + 0.5;
+        let row = (y as usize) * (w as usize) * 4;
         for x in 0..w {
+            let off = row + (x as usize) * 4;
+            if buf[off + 3] == 0 {
+                continue;
+            }
             let xf = x as f32 + 0.5;
             let raw_cov = match mask.kind {
                 RevealKind::WipeRight => {
@@ -4861,7 +4886,6 @@ fn apply_reveal_mask_in_place(buf: &mut [u8], w: u32, h: u32, mask: &RevealMask,
             };
             let cov = if mask.invert { 1.0 - raw_cov } else { raw_cov };
             if cov < 0.999 {
-                let off = ((y * w + x) as usize) * 4;
                 buf[off + 3] = ((buf[off + 3] as f32) * cov).round().clamp(0.0, 255.0) as u8;
             }
         }
