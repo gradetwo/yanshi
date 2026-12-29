@@ -318,9 +318,7 @@ impl Server {
                     "protocolVersion": negotiated,
                     "capabilities": {
                         "tools": {"listChanged": false},
-                        "resources": {"listChanged": false},
-                        "prompts": {"listChanged": false},
-                        "logging": {}
+                        "resources": {"listChanged": false}
                     },
                     "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                     "instructions": "偃师 Yanshi 无头绘画引擎。用 get_document/get_state 看状态，\
@@ -344,10 +342,24 @@ impl Server {
             "resources/read" => {
                 let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
                 if uri == "yanshi://document/current" {
+                    let doc_summary = self
+                        .workspace
+                        .document(&self.options.doc_id)
+                        .map(|doc| {
+                            let state = doc.state();
+                            json!({
+                                "width": state.width,
+                                "height": state.height,
+                                "head_seq": doc.head_seq(),
+                                "layers": state.layers.len(),
+                                "objects": state.objects.len(),
+                            })
+                        });
                     let text = json!({
                         "doc_id": self.options.doc_id,
                         "server": SERVER_NAME,
                         "version": SERVER_VERSION,
+                        "document": doc_summary,
                     })
                     .to_string();
                     Ok(json!({
@@ -396,7 +408,12 @@ impl Server {
                 "tools/call 的 arguments 必须是对象".to_owned(),
             ));
         }
-        if self.registry.get(name).is_none() {
+        let resolved_name = match name {
+            "undo" => "undo_last",
+            "redo" => "redo_last",
+            other => other,
+        };
+        if self.registry.get(resolved_name).is_none() {
             return Err((
                 error_code::INVALID_PARAMS,
                 format!(
@@ -482,7 +499,7 @@ impl Server {
         .with_wait_for_render(self.options.wait_for_render, self.options.wait_budget_ms)
         .with_diagnostics_facts(facts);
 
-        let mut result = self.registry.call(&mut context, name, &arguments);
+        let mut result = self.registry.call(&mut context, resolved_name, &arguments);
         if name == "new_document" && result.get("ok") == Some(&json!(true)) {
             let switched = result
                 .get("doc_id")

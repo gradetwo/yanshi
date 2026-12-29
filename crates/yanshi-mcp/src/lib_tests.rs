@@ -627,8 +627,8 @@ fn ux04_protocol_negotiation_and_capabilities() {
     let reply: Value = serde_json::from_str(&reply_str).expect("parse init reply");
     assert_eq!(reply["result"]["protocolVersion"], "2025-03-26");
     assert!(reply["result"]["capabilities"]["resources"].is_object());
-    assert!(reply["result"]["capabilities"]["prompts"].is_object());
-    assert!(reply["result"]["capabilities"]["logging"].is_object());
+    assert!(reply["result"]["capabilities"]["prompts"].is_null());
+    assert!(reply["result"]["capabilities"]["logging"].is_null());
     let res_str = server
         .handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#)
         .expect("resources/list");

@@ -361,8 +361,15 @@ fn map_blend(mode: ag_psd::psd::BlendMode) -> Option<&'static str> {
         M::Difference => "difference",
         M::LinearDodge => "linear_dodge",
         M::LinearBurn => "subtract", // **∴ 本仓最近的等价物 ✓**（如实：不是逐位等价 ✓）
+        M::ColorBurn => "color_burn",
+        M::HardLight => "hard_light",
         M::SoftLight => "soft_light",
         M::LinearLight => "linear_light",
+        M::Exclusion => "exclusion",
+        M::Hue => "hue",
+        M::Saturation => "saturation",
+        M::Color => "color",
+        M::Luminosity => "luminosity",
         M::PassThrough => "normal", // **∴ 组用 ✓**（本仓没有 pass-through ✓）
         _ => return None,
     })
@@ -454,7 +461,14 @@ fn to_ag_blend(name: &str) -> ag_psd::psd::BlendMode {
         "difference" => M::Difference,
         "soft_light" => M::SoftLight,
         "linear_light" => M::LinearLight,
-        "linear_dodge" => M::LinearDodge,
+        "add" | "linear_dodge" => M::LinearDodge,
+        "color_burn" => M::ColorBurn,
+        "hard_light" => M::HardLight,
+        "exclusion" => M::Exclusion,
+        "hue" => M::Hue,
+        "saturation" => M::Saturation,
+        "color" => M::Color,
+        "luminosity" => M::Luminosity,
         "subtract" => M::LinearBurn,
         _ => M::Normal,
     }

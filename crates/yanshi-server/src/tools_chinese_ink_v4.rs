@@ -101,9 +101,10 @@ fn active_v4_fingerprint(ctx: &ToolContext<'_>) -> u64 {
             && atom
                 .payload
                 .get("source")
-                .and_then(|st| st.get("v4_physics_reservoir_slot"))
-                .and_then(Value::as_str)
-                .is_some()
+                .is_some_and(|st| {
+                    st.get("v4_physics_reservoir_slot").is_some()
+                        || st.get("v4_physics_stroke").is_some()
+                })
         {
             fp ^= atom.seq.wrapping_mul(0x94D0_49BB_1331_11EB);
             fp = fp.rotate_left(7).wrapping_add(3);
@@ -138,9 +139,10 @@ fn active_v4_atoms(ctx: &ToolContext<'_>) -> (u64, Vec<(u64, AtomKind, Value)>) 
             && atom
                 .payload
                 .get("source")
-                .and_then(|st| st.get("v4_physics_reservoir_slot"))
-                .and_then(Value::as_str)
-                .is_some()
+                .is_some_and(|st| {
+                    st.get("v4_physics_reservoir_slot").is_some()
+                        || st.get("v4_physics_stroke").is_some()
+                })
         {
             fp ^= atom.seq.wrapping_mul(0x94D0_49BB_1331_11EB);
             fp = fp.rotate_left(7).wrapping_add(3);
@@ -561,8 +563,8 @@ pub(super) fn write_dip_ink(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
         "wipe_excess": params.wipe_excess,
         "reshape_tip": params.reshape_tip,
     });
-    let commit = ctx.commit(AtomKind::DipInk, payload)?;
     let state = with_synced_world(ctx, |world| world.dip_ink(&params));
+    let commit = ctx.commit(AtomKind::DipInk, payload)?;
     update_cached_fingerprint(ctx);
 
     Ok(json!({
@@ -621,8 +623,8 @@ pub(super) fn write_apply_alum(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         payload["radius"] = json!(r);
     }
 
-    let commit = ctx.commit(AtomKind::ApplyAlum, payload.clone())?;
     let dirty = with_synced_world(ctx, |world| apply_alum_payload_to_world(world, &payload));
+    let commit = ctx.commit(AtomKind::ApplyAlum, payload.clone())?;
     update_cached_fingerprint(ctx);
 
     Ok(json!({
@@ -2298,13 +2300,16 @@ fn execute_v4_physics_stroke_inner(
             );
         }
     }
+    if let Some(m) = stroke_meta_val.as_object_mut() {
+        m.insert("side_ink_gradient".into(), json!(side_ink_gradient));
+        m.insert("dry_edge_crispness".into(), json!(dry_edge_crispness));
+        m.insert("ink_floor_luma".into(), json!(ink_floor_luma));
+    }
     source_meta.insert("v4_physics_stroke".into(), stroke_meta_val);
     import_args["source"] = Value::Object(source_meta);
 
     let mut resp = write_import_image(ctx, &import_args)?;
-    if !fast_batch {
-        update_cached_fingerprint(ctx);
-    }
+    update_cached_fingerprint(ctx);
 
     if let Some(obj) = resp.as_object_mut() {
         obj.insert(

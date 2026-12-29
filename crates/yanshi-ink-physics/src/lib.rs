@@ -863,8 +863,10 @@ impl InkPhysicsWorld {
         }
         let canvas = self.canvas_physical_spec();
         // 始终以 req.size_px 的物理毫米宽度作为笔宽基准，确保 MCP size 与画布尺度精确一致
-        let req_w_mm = canvas.px_to_mm(req.size_px.max(2.0)).clamp(0.4, 60.0);
-        cfg.max_width_mm = req_w_mm;
+        if !cfg.max_width_mm.is_finite() || cfg.max_width_mm <= 0.0 {
+            let req_w_mm = canvas.px_to_mm(req.size_px.max(2.0)).clamp(0.4, 60.0);
+            cfg.max_width_mm = req_w_mm;
+        }
         // 结合墨色强度调节颜料浓度（淡墨/清墨自然降低 pigment_strength）
         let ink_strength = req
             .fallback_tip_ink
@@ -2951,6 +2953,26 @@ impl InkPhysicsWorld {
         let mut semi_dry_px = 0u32;
         let mut dry_px = 0u32;
         let mut active_layers = 0u32;
+        let full_rect_all = PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: cw as i32,
+            y1: ch as i32,
+        };
+        for sw in self.spectral_layers.values_mut() {
+            if !sw.fluids.is_empty() {
+                let sec = seconds.max(0.0);
+                let before_tiles = sw.fluids.len();
+                let steps = ((sec / 0.15).ceil() as usize).clamp(1, 24);
+                let dt_s = (sec / (steps as f32)).clamp(0.02, 0.25);
+                sw.step_fluid(steps, dt_s, true);
+                if sec >= 15.0 {
+                    sw.dry_all_to_fixture(1.0);
+                    total_rec = total_rec.saturating_add(before_tiles);
+                }
+                dirty = dirty.union(full_rect_all);
+            }
+        }
         for layer in self.layers.values_mut() {
             let (d, rec) = two_phase_fluid::advance_drying_layer(layer, cw, ch, &params, seconds);
             dirty = dirty.union(d);

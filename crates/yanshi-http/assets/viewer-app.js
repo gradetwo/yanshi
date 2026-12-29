@@ -8866,7 +8866,18 @@ board.addEventListener("pointerup", async (event) => {
 function strokeAtom(pending, final) {
   const color = colorCss();
   const size = Number($("size").value);
-  const points = state.points.map((p) => [Math.round(p.x), Math.round(p.y)]);
+  const points = state.points.map((p) => {
+    if (typeof p.tiltX === "number" || typeof p.tiltY === "number") {
+      return {
+        x: Math.round(p.x),
+        y: Math.round(p.y),
+        pressure: typeof p.pressure === "number" ? p.pressure : 1,
+        tilt_x: typeof p.tiltX === "number" ? p.tiltX : 0,
+        tilt_y: typeof p.tiltY === "number" ? p.tiltY : 0,
+      };
+    }
+    return [Math.round(p.x), Math.round(p.y)];
+  });
   let kind = "draw_stroke";
   let data = { points, size, color, hardness: 0.7, smooth: smoothEnabled() };
   if (pending.tool === "rect" || pending.tool === "ellipse") {
