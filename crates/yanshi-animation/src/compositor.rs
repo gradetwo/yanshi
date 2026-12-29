@@ -5965,26 +5965,35 @@ fn apply_transitions_in_place(
                 let peak = (std::f32::consts::PI * u).sin().clamp(0.0, 1.0);
                 let radius = (peak * wf * 0.055).round() as i32;
                 if radius >= 2 {
-                    let src = buf.to_vec();
-                    let taps = 9i32;
-                    let half = taps / 2;
+                    const TAPS: usize = 9;
+                    const HALF: i32 = (TAPS as i32) / 2;
+                    let mut offsets = [0i32; TAPS];
+                    for (idx, k) in (-HALF..=HALF).enumerate() {
+                        offsets[idx] = k * radius / HALF;
+                    }
+                    let row_bytes = (w as usize) * 4;
+                    let max_x = w as i32 - 1;
+                    // 仅分配单行暂存缓冲（L1 缓存常驻），避免整帧 8MB 克隆
+                    let mut row_snap = vec![0u8; row_bytes];
                     for y in 0..h {
-                        let row = (y * w) as usize * 4;
+                        let row = (y as usize) * row_bytes;
+                        row_snap.copy_from_slice(&buf[row..row + row_bytes]);
                         for x in 0..w {
+                            let xi = x as i32;
                             let mut r = 0u32;
                             let mut g = 0u32;
                             let mut b = 0u32;
-                            for k in -half..=half {
-                                let sx = (x as i32 + k * radius / half.max(1)).clamp(0, w as i32 - 1) as usize;
-                                let o = row + sx * 4;
-                                r += src[o] as u32;
-                                g += src[o + 1] as u32;
-                                b += src[o + 2] as u32;
+                            for &ox in &offsets {
+                                let sx = (xi + ox).clamp(0, max_x) as usize;
+                                let o = sx * 4;
+                                r += u32::from(row_snap[o]);
+                                g += u32::from(row_snap[o + 1]);
+                                b += u32::from(row_snap[o + 2]);
                             }
                             let off = row + (x as usize) * 4;
-                            buf[off] = (r / taps as u32) as u8;
-                            buf[off + 1] = (g / taps as u32) as u8;
-                            buf[off + 2] = (b / taps as u32) as u8;
+                            buf[off] = (r / TAPS as u32) as u8;
+                            buf[off + 1] = (g / TAPS as u32) as u8;
+                            buf[off + 2] = (b / TAPS as u32) as u8;
                         }
                     }
                 }
@@ -5996,23 +6005,33 @@ fn apply_transitions_in_place(
                     let src = buf.to_vec();
                     let cx = wf * 0.5;
                     let cy = hf * 0.5;
+                    let wi = w as usize;
+                    let max_xf = wf - 1.0;
+                    let max_yf = hf - 1.0;
                     const SAMPLES: usize = 7;
+                    let mut factors = [0.0f32; SAMPLES];
+                    for s in 0..SAMPLES {
+                        factors[s] = 1.0 - strength * (s as f32 / (SAMPLES - 1) as f32);
+                    }
                     for y in 0..h {
                         let dy = y as f32 - cy;
-                        let row = (y * w) as usize * 4;
+                        let mut sy_rows = [0usize; SAMPLES];
+                        for s in 0..SAMPLES {
+                            let sy = (cy + dy * factors[s]).round().clamp(0.0, max_yf) as usize;
+                            sy_rows[s] = sy * wi * 4;
+                        }
+                        let row = (y as usize) * wi * 4;
                         for x in 0..w {
                             let dx = x as f32 - cx;
                             let mut r = 0u32;
                             let mut g = 0u32;
                             let mut b = 0u32;
                             for s in 0..SAMPLES {
-                                let f = 1.0 - strength * (s as f32 / (SAMPLES - 1) as f32);
-                                let sx = (cx + dx * f).round().clamp(0.0, wf - 1.0) as usize;
-                                let sy = (cy + dy * f).round().clamp(0.0, hf - 1.0) as usize;
-                                let o = (sy * w as usize + sx) * 4;
-                                r += src[o] as u32;
-                                g += src[o + 1] as u32;
-                                b += src[o + 2] as u32;
+                                let sx = (cx + dx * factors[s]).round().clamp(0.0, max_xf) as usize;
+                                let o = sy_rows[s] + sx * 4;
+                                r += u32::from(src[o]);
+                                g += u32::from(src[o + 1]);
+                                b += u32::from(src[o + 2]);
                             }
                             let off = row + (x as usize) * 4;
                             buf[off] = (r / SAMPLES as u32) as u8;
@@ -6939,39 +6958,56 @@ fn apply_wind_warp(
     let x_start = ((rx0 - feather).clamp(0.0, 1.0) * wf).floor() as usize;
     let x_end = (((rx1 + feather).clamp(0.0, 1.0) * wf).ceil() as usize).min(wi - 1);
 
+    let inv_feather = 1.0 / feather;
+    let inv_rx_span = 1.0 / (rx1 - rx0).max(0.001);
+    let inv_ry_span = 1.0 / (ry1 - ry0).max(0.001);
+    let phase1 = omega * time_sec;
+    let phase2 = omega * 1.47 * time_sec - 1.3;
+    let phase3 = omega * 1.13 * time_sec - 0.7;
+    let k193 = k * 1.93;
+    let k045 = k * 0.45;
+    let k131 = k * 1.31;
+
+    // 预计算水平权重（含水平锚点衰减），避免每行重复计算 smoothstep
+    let mut x_weights = Vec::with_capacity(x_end - x_start + 1);
+    for x in x_start..=x_end {
+        let nx = x as f32 / wf;
+        let mut wx = smoothstep01((nx - (rx0 - feather)) * inv_feather)
+            * smoothstep01(((rx1 + feather) - nx) * inv_feather);
+        if warp.anchor_mode == 1 {
+            wx *= smoothstep01((rx1 - nx) * inv_rx_span);
+        } else if warp.anchor_mode == 2 {
+            wx *= smoothstep01((nx - rx0) * inv_rx_span);
+        }
+        x_weights.push(wx);
+    }
+
     for y in y_start..=y_end {
         let ny = y as f32 / hf;
-        let wy = smoothstep01((ny - (ry0 - feather)) / feather)
-            * smoothstep01(((ry1 + feather) - ny) / feather);
+        let mut wy = smoothstep01((ny - (ry0 - feather)) * inv_feather)
+            * smoothstep01(((ry1 + feather) - ny) * inv_feather);
+        if warp.anchor_mode == 3 {
+            wy *= smoothstep01((ry1 - ny) * inv_ry_span);
+        }
         if wy <= 1e-4 {
             continue;
         }
         let yf = y as f32;
-        for x in x_start..=x_end {
-            let nx = x as f32 / wf;
-            let wx = smoothstep01((nx - (rx0 - feather)) / feather)
-                * smoothstep01(((rx1 + feather) - nx) / feather);
-            let mut weight = wx * wy;
-            if weight <= 1e-4 {
-                continue;
-            }
-            let anchor_gain = match warp.anchor_mode {
-                1 => smoothstep01((rx1 - nx) / (rx1 - rx0).max(0.001)),
-                2 => smoothstep01((nx - rx0) / (rx1 - rx0).max(0.001)),
-                3 => smoothstep01((ry1 - ny) / (ry1 - ry0).max(0.001)),
-                _ => 1.0,
-            };
-            weight *= anchor_gain;
+        let y_proj = yf * dir_y;
+        let y_cross = yf * dir_x;
+        let dst_row = y * wi * 4;
+        for (xi, x) in (x_start..=x_end).enumerate() {
+            let weight = x_weights[xi] * wy;
             if weight <= 1e-4 {
                 continue;
             }
             let xf = x as f32;
-            let proj = xf * dir_x + yf * dir_y;
-            let cross = -xf * dir_y + yf * dir_x;
-            let w1 = (proj * k - omega * time_sec).sin();
-            let w2 = (proj * (k * 1.93) - omega * 1.47 * time_sec + cross * (k * 0.45) + 1.3).sin();
+            let proj = xf * dir_x + y_proj;
+            let cross = -xf * dir_y + y_cross;
+            let w1 = (proj * k - phase1).sin();
+            let w2 = (proj * k193 + cross * k045 - phase2).sin();
             let wave = w1 * 0.68 + w2 * 0.32;
-            let wave_x = (proj * (k * 1.31) - omega * 1.13 * time_sec + 0.7).cos() * 0.7 + w2 * 0.3;
+            let wave_x = (proj * k131 - phase3).cos() * 0.7 + w2 * 0.3;
 
             let sx = (xf - warp.amp_x * wave_x * weight).clamp(0.0, wf);
             let sy = (yf - warp.amp_y * wave * weight).clamp(0.0, hf);
@@ -6980,24 +7016,37 @@ fn apply_wind_warp(
             let y0 = sy.floor() as usize;
             let x1 = (x0 + 1).min(wi - 1);
             let y1 = (y0 + 1).min(hi - 1);
-            let fx = sx - x0 as f32;
-            let fy = sy - y0 as f32;
-            let w00 = (1.0 - fx) * (1.0 - fy);
-            let w10 = fx * (1.0 - fy);
-            let w01 = (1.0 - fx) * fy;
-            let w11 = fx * fy;
-
             let i00 = (y0 * wi + x0) * 4;
             let i10 = (y0 * wi + x1) * 4;
             let i01 = (y1 * wi + x0) * 4;
             let i11 = (y1 * wi + x1) * 4;
-            let dst = (y * wi + x) * 4;
-            for c in 0..4 {
-                let v = src[i00 + c] as f32 * w00
-                    + src[i10 + c] as f32 * w10
-                    + src[i01 + c] as f32 * w01
-                    + src[i11 + c] as f32 * w11;
-                out[dst + c] = v.round().clamp(0.0, 255.0) as u8;
+            let dst = dst_row + x * 4;
+            if (src[i00 + 3] | src[i10 + 3] | src[i01 + 3] | src[i11 + 3]) == 0 {
+                out[dst..dst + 4].fill(0);
+                continue;
+            }
+            let fx = sx - x0 as f32;
+            let fy = sy - y0 as f32;
+            let inv_fx = 1.0 - fx;
+            let inv_fy = 1.0 - fy;
+            // 预乘 Alpha 双线性插值，消除风吹发丝/衣摆透明边缘黑边
+            let a00 = src[i00 + 3] as f32 * (inv_fx * inv_fy);
+            let a10 = src[i10 + 3] as f32 * (fx * inv_fy);
+            let a01 = src[i01 + 3] as f32 * (inv_fx * fy);
+            let a11 = src[i11 + 3] as f32 * (fx * fy);
+            let a_sum = a00 + a10 + a01 + a11;
+            if a_sum <= 0.25 {
+                out[dst..dst + 4].fill(0);
+            } else {
+                let inv_a = 1.0 / a_sum;
+                for c in 0..3 {
+                    let pm = src[i00 + c] as f32 * a00
+                        + src[i10 + c] as f32 * a10
+                        + src[i01 + c] as f32 * a01
+                        + src[i11 + c] as f32 * a11;
+                    out[dst + c] = (pm * inv_a).round().clamp(0.0, 255.0) as u8;
+                }
+                out[dst + 3] = a_sum.round().clamp(0.0, 255.0) as u8;
             }
         }
     }

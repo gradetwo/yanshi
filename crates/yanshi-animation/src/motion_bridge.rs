@@ -254,14 +254,14 @@ pub fn estimate_clean_background(frames: &[&[u8]], w: u32, h: u32) -> Option<Vec
 
 /// O(W×H) 可分离一维滑动窗口盒式模糊（比朴素二维嵌套循环快 8–15 倍）。
 fn separable_box_blur(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
-    if radius == 0 || w == 0 || h == 0 {
+    if radius == 0 || w == 0 || h == 0 || src.len() < w * h {
         return src.to_vec();
     }
     let r = radius.min(32);
     let mut tmp = vec![0.0f32; w * h];
     let mut dst = vec![0.0f32; w * h];
 
-    // 水平滑动窗口
+    // 水平滑动窗口（行主序）
     for y in 0..h {
         let row = y * w;
         let mut sum = 0.0f32;
@@ -284,25 +284,36 @@ fn separable_box_blur(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32
         }
     }
 
-    // 垂直滑动窗口
-    for x in 0..w {
-        let mut sum = 0.0f32;
-        let mut cnt = 0usize;
-        for y in 0..=(r.min(h - 1)) {
-            sum += tmp[y * w + x];
+    // 垂直滑动窗口（行主序滑动列累加器，消除跨行 stride 缓存抖动）
+    let mut col_sum = vec![0.0f32; w];
+    let init_end = r.min(h - 1);
+    for y in 0..=init_end {
+        let row = &tmp[y * w..(y + 1) * w];
+        for x in 0..w {
+            col_sum[x] += row[x];
+        }
+    }
+    let mut cnt = init_end + 1;
+    for y in 0..h {
+        let inv_cnt = 1.0 / cnt as f32;
+        let dst_row = &mut dst[y * w..(y + 1) * w];
+        for x in 0..w {
+            dst_row[x] = col_sum[x] * inv_cnt;
+        }
+        let add_y = y + r + 1;
+        if add_y < h {
+            let add_row = &tmp[add_y * w..(add_y + 1) * w];
+            for x in 0..w {
+                col_sum[x] += add_row[x];
+            }
             cnt += 1;
         }
-        for y in 0..h {
-            dst[y * w + x] = sum / cnt as f32;
-            let add_y = y + r + 1;
-            if add_y < h {
-                sum += tmp[add_y * w + x];
-                cnt += 1;
+        if y >= r {
+            let sub_row = &tmp[(y - r) * w..(y - r + 1) * w];
+            for x in 0..w {
+                col_sum[x] -= sub_row[x];
             }
-            if y >= r {
-                sum -= tmp[(y - r) * w + x];
-                cnt -= 1;
-            }
+            cnt -= 1;
         }
     }
     dst
