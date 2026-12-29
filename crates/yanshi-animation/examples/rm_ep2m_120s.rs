@@ -15,7 +15,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use yanshi_animation::{
-    alpha_bbox, analyze_wav_visemes, apply_cinema_grade, audit_beat_continuity, load_image_rgba,
+    alpha_bbox, analyze_wav_visemes, apply_cinema_grade, audit_beat_continuity, audit_max_hold_duration, load_image_rgba,
     render_deformed_cel_puppet, sample_bg_ambient_rgb, to_aligned_cel, AlignedCel, CelDrawBuf,
     CelExposureBeat, CelLibraryManifest, CelPlaybackMode, CelSocket, PuppetDeformParams, Viseme,
 };
@@ -27,14 +27,14 @@ const FPS: u32 = 24;
 const DUR_SEC: f32 = 120.0;
 const N_FRAMES: u32 = 2880;
 
-const CELS_DIR: &str = "/dev/shm/rm_ep2m/cels_112";
+const CELS_DIR: &str = "/dev/shm/rm_ep2m/cels_176";
 const GARAGE_BG: &str =
     "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/intermediate/rm_64_v2/bg_garage_clean.png";
 const ALIEN_BG: &str = "/dev/shm/rm_ep2m/bg_alien_clean.png";
 const WARP_BG: &str = "/dev/shm/rm_ep2m/bg_warp_clean.png";
 const WAV_IN: &str = "/dev/shm/rm_ep2m/ep2m_mix_120s.wav";
 const OUT_MP4: &str =
-    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_ep2m_tv_final.mp4";
+    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_ep2m_tv_176cels.mp4";
 
 struct Img {
     w: u32,
@@ -150,6 +150,31 @@ fn render_warp_tunnel(src: &[u8], dst: &mut [u8], u: f32) {
     }
 }
 
+fn load_beats_json(path: &str) -> (Vec<CelExposureBeat>, Vec<CelExposureBeat>) {
+    let text = std::fs::read_to_string(path).expect("read beats json");
+    let v: serde_json::Value = serde_json::from_str(&text).expect("parse beats json");
+    let parse_arr = |key: &str| -> Vec<CelExposureBeat> {
+        v[key].as_array().unwrap().iter().map(|it| {
+            let a = it.as_array().unwrap();
+            let mode = match a[6].as_str().unwrap() {
+                "loop" => CelPlaybackMode::Loop,
+                "ping_pong" => CelPlaybackMode::PingPong,
+                _ => CelPlaybackMode::Once,
+            };
+            beat(
+                a[0].as_str().unwrap(),
+                a[1].as_f64().unwrap() as f32,
+                a[2].as_f64().unwrap() as f32,
+                a[3].as_u64().unwrap() as usize,
+                a[4].as_u64().unwrap() as usize,
+                a[5].as_u64().unwrap() as u32,
+                mode,
+            )
+        }).collect()
+    };
+    (parse_arr("rick_beats"), parse_arr("morty_beats"))
+}
+
 fn load_sequence(manifest: &CelLibraryManifest, id: &str) -> Vec<AlignedCel> {
     let entry = manifest.get(id).unwrap_or_else(|| panic!("missing seq {id}"));
     let root = Path::new(&manifest.root_dir);
@@ -164,7 +189,7 @@ fn load_sequence(manifest: &CelLibraryManifest, id: &str) -> Vec<AlignedCel> {
 
 fn main() {
     let s = W as f32 / VW;
-    let manifest_path = format!("{CELS_DIR}/rm_112_manifest.json");
+    let manifest_path = format!("{CELS_DIR}/rm_176_manifest.json");
     let mut manifest = CelLibraryManifest::load_json(Path::new(&manifest_path)).expect("load 112-cel manifest");
     let issues = manifest.validate_files();
     assert!(issues.is_empty(), "manifest validation failed: {issues:?}");
@@ -191,7 +216,7 @@ fn main() {
     let amb_alien = [aa_u8[0] as f32 / 255.0, aa_u8[1] as f32 / 255.0, aa_u8[2] as f32 / 255.0];
 
     let mut seqs: BTreeMap<String, Vec<AlignedCel>> = BTreeMap::new();
-    for id in ["rick", "morty", "rick_talk", "morty_talk", "portal_bloom", "portal_vortex", "alien_shroom"] {
+    for id in ["rick", "morty", "rick_talk", "morty_talk", "rick_speak_b", "morty_speak_b", "rick_run_walk", "morty_run_walk", "portal_bloom", "portal_vortex", "alien_shroom"] {
         seqs.insert(id.into(), load_sequence(&manifest, id));
     }
     println!(
@@ -200,73 +225,11 @@ fn main() {
         manifest.sequences.len()
     );
 
-    // Rich TV sitcom acting choreography across ALL 112 cels!
-    let rick_beats = vec![
-        // Act 1: Cold open lecturing banter (uses rick_talk 0..8!)
-        beat("rick_talk", 0.00, 3.00, 0, 0, 6, CelPlaybackMode::Once),   // Neutral listening
-        beat("rick_talk", 3.00, 6.50, 1, 1, 6, CelPlaybackMode::Once),   // Talking open mouth
-        beat("rick_talk", 6.50, 10.50, 2, 2, 6, CelPlaybackMode::Once),  // Wagging finger lecturing
-        beat("rick_talk", 10.50, 14.50, 3, 3, 6, CelPlaybackMode::Once), // Pointing forward-right
-        beat("rick_talk", 14.50, 18.50, 4, 4, 6, CelPlaybackMode::Once), // Hands on hips smug
-        beat("rick_talk", 18.50, 22.50, 5, 5, 6, CelPlaybackMode::Once), // Shrugging palms up
-        beat("rick_talk", 22.50, 26.50, 6, 6, 6, CelPlaybackMode::Once), // Rolling eyes crossed arms
-        beat("rick_talk", 26.50, 29.80, 7, 7, 6, CelPlaybackMode::Once), // Pulling out flask
-        // Act 2: Pulls portal gun & fires Tear #1!
-        beat("rick", 29.80, 31.80, 2, 5, 10, CelPlaybackMode::Once),
-        beat("rick", 31.80, 33.25, 6, 7, 8, CelPlaybackMode::Once),
-        beat("rick", 33.25, 34.05, 8, 10, 4, CelPlaybackMode::Once),     // Fire #1!
-        beat("rick", 34.05, 35.60, 11, 13, 6, CelPlaybackMode::Once),    // Recovery
-        // Act 3: Debate who jumps in first!
-        beat("rick_talk", 35.60, 40.50, 9, 9, 6, CelPlaybackMode::Once), // Grand gesture showing off portal
-        beat("rick_talk", 40.50, 46.00, 10, 10, 6, CelPlaybackMode::Once),// Dismissive wave bored
-        beat("rick_talk", 46.00, 53.80, 11, 11, 6, CelPlaybackMode::Once),// Facepalm exasperated!
-        // Act 4: Dimension X-99 tour!
-        beat("rick_talk", 55.60, 61.50, 8, 8, 6, CelPlaybackMode::Once), // Casual flask sip talk
-        beat("rick_talk", 61.50, 68.50, 9, 9, 6, CelPlaybackMode::Once), // Grand tour gesture!
-        // Act 5: Crisis realization & emergency return gun!
-        beat("rick_talk", 68.50, 75.50, 12, 12, 6, CelPlaybackMode::Once),// Sweatdrop shock realization!
-        beat("rick_talk", 75.50, 82.00, 13, 13, 6, CelPlaybackMode::Once),// Squinting gripping chin
-        beat("rick", 82.00, 91.50, 3, 5, 24, CelPlaybackMode::Once),
-        beat("rick", 91.50, 94.20, 6, 7, 12, CelPlaybackMode::Once),
-        beat("rick", 94.20, 95.00, 8, 10, 4, CelPlaybackMode::Once),     // Emergency Fire #2!
-        beat("rick", 95.00, 96.40, 11, 13, 6, CelPlaybackMode::Once),
-        // Act 6: Garage payoff punchline!
-        beat("rick_talk", 98.00, 104.5, 4, 4, 6, CelPlaybackMode::Once), // Hands on hips smug return
-        beat("rick_talk", 104.5, 111.5, 14, 14, 6, CelPlaybackMode::Once),// Laughing wide open!
-        beat("rick_talk", 111.5, 120.5, 15, 15, 6, CelPlaybackMode::Once),// Winking walking off hands in pockets!
-    ];
-
-    let morty_beats = vec![
-        // Act 1: Nervous arguing!
-        beat("morty_talk", 0.00, 4.50, 0, 0, 6, CelPlaybackMode::Once),
-        beat("morty_talk", 4.50, 9.00, 1, 1, 6, CelPlaybackMode::Once),   // Pleading palms up
-        beat("morty_talk", 9.00, 14.00, 2, 2, 6, CelPlaybackMode::Once),  // Pointing complaining!
-        beat("morty_talk", 14.00, 19.00, 3, 3, 6, CelPlaybackMode::Once), // Desperate shrug
-        beat("morty_talk", 19.00, 24.50, 4, 4, 6, CelPlaybackMode::Once), // Rubbing back of neck
-        beat("morty_talk", 24.50, 29.80, 5, 5, 6, CelPlaybackMode::Once), // Glaring arms crossed
-        // Act 2: Panic crouch & Jump #1!
-        beat("morty", 29.80, 33.25, 6, 7, 14, CelPlaybackMode::Once),
-        beat("morty", 33.25, 34.10, 8, 11, 4, CelPlaybackMode::Once),     // Jump back #1!
-        beat("morty", 34.10, 36.20, 12, 13, 6, CelPlaybackMode::Once),
-        // Act 3: Reluctant argument!
-        beat("morty_talk", 36.20, 42.50, 6, 6, 6, CelPlaybackMode::Once), // Hands on hips exasperated!
-        beat("morty_talk", 42.50, 48.00, 7, 7, 6, CelPlaybackMode::Once), // Skeptical squint
-        beat("morty_talk", 48.00, 53.80, 12, 12, 6, CelPlaybackMode::Once),// Trembling knees grabbing shirt
-        // Act 4: Alien awe!
-        beat("morty_talk", 55.60, 60.00, 8, 8, 6, CelPlaybackMode::Once), // Starry-eyed awe!
-        beat("morty_talk", 60.00, 64.50, 9, 9, 6, CelPlaybackMode::Once), // Jaw dropped wonder
-        beat("morty_talk", 64.50, 68.50, 10, 10, 6, CelPlaybackMode::Once),// Pointing up at twin planets!
-        // Act 5: Mushroom monster panic!
-        beat("morty_talk", 68.50, 74.00, 11, 11, 6, CelPlaybackMode::Once),// Freezes stiff glancing down!
-        beat("morty_talk", 74.00, 81.50, 12, 12, 6, CelPlaybackMode::Once),// Trembling knees
-        beat("morty_talk", 81.50, 90.00, 13, 13, 6, CelPlaybackMode::Once),// Waving arms screaming!
-        beat("morty", 90.00, 94.20, 6, 7, 14, CelPlaybackMode::Once),
-        beat("morty", 94.20, 95.10, 8, 11, 4, CelPlaybackMode::Once),     // Jump back #2!
-        beat("morty", 95.10, 96.40, 12, 13, 6, CelPlaybackMode::Once),
-        // Act 6: Exhausted garage payoff!
-        beat("morty_talk", 98.00, 107.0, 14, 14, 6, CelPlaybackMode::Once),// Slumped exhausted!
-        beat("morty_talk", 107.0, 120.5, 15, 15, 6, CelPlaybackMode::Once),// Stubbornly crossed arms looking away!
-    ];
+    let (rick_beats, morty_beats) = load_beats_json("/dev/shm/rm_ep2m/ep2m_176_beats.json");
+    let rh = audit_max_hold_duration(&rick_beats, 2.4);
+    let mh = audit_max_hold_duration(&morty_beats, 2.4);
+    println!("[yanshi-hold-lint] rick_beats={} (warnings={}), morty_beats={} (warnings={})", rick_beats.len(), rh.len(), morty_beats.len(), mh.len());
+    assert!(rh.is_empty() && mh.is_empty(), "stretched static hold detected: {rh:?} {mh:?}");
 
     let portal_beats = vec![
         beat("portal_bloom", 33.35, 34.05, 0, 15, 1, CelPlaybackMode::Once),

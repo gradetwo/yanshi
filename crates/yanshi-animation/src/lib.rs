@@ -45,7 +45,7 @@ pub use text_and_fx::{CastShadow, ChromaKey, DropShadow, LayerEffects, LightSwee
 pub mod timeline;
 
 pub use cel_rig::{analyze_wav_visemes, draw_viseme_mouth, apply_box_dof_blur, apply_cinema_grade, eval_blink, render_cel_actor, render_deformed_cel_puppet, render_modular_cutout_rig, solve_2bone_ik, to_aligned_cel, ActorEmotion, CelActorState, CelArchetype, CelDrawBuf, FaceRigOverlay, ModularCutoutRig, ModularRigState, PuppetDeformParams, Viseme};
-pub use cel_library::{alpha_bbox, audit_beat_continuity, normalize_cel_to_bbox, render_magenta_qa_sheet, resolve_clip_frame, silhouette_iou, resolve_socket_world_pos, CelExposureBeat, CelLibraryManifest, CelPlaybackMode, CelSequenceEntry, CelSocket, ResolvedCelFrame};
+pub use cel_library::{alpha_bbox, audit_beat_continuity, audit_max_hold_duration, normalize_cel_to_bbox, render_magenta_qa_sheet, resolve_clip_frame, silhouette_iou, resolve_socket_world_pos, CelExposureBeat, CelLibraryManifest, CelPlaybackMode, CelSequenceEntry, CelSocket, ResolvedCelFrame};
 pub use cel_pipeline::{build_xsheet_path_entries, build_xsheet_waypoints, composite_cel_with_shadow, composite_cel_with_shadow_ex, composite_cel_with_shadow_opts, render_cel_contact_sheet, render_xsheet_sequence, render_xsheet_sequence_opts, CelMultiplaneCamera, CelPropKeyframe, CelPropTrack, key_white_bg_rgba, render_multiplane_scene, synthesize_cel_inbetween, render_multiplane_xsheet, render_xsheet_unique_frames, sample_bg_ambient_rgb, slice_cel_sheet_rgba, AlignedCel, CelCompositeOptions, CelSheetSliceConfig, RenderedXSheetFrames, XSheetEntry};
 pub use camera::{Camera2D, CameraFollowConfig, CameraSample, CameraShake};
 pub use compositor::{audit_project_diagnostics, audit_project_visual_collisions, AnimationEngine, ProjectDiagnostics};

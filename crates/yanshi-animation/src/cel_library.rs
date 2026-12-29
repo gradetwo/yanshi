@@ -751,6 +751,28 @@ pub fn audit_beat_continuity(
     warnings
 }
 
+/// 防止“人为拉长时长/PPT 式死停”：检查律表内是否有**单帧静止节拍停留超过 `max_hold_sec`**。
+/// 返回所有超限节拍告警，在长片渲染前强制暴露内容密度不足问题。
+pub fn audit_max_hold_duration(beats: &[CelExposureBeat], max_hold_sec: f32) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (i, b) in beats.iter().enumerate() {
+        let dur = (b.end_sec - b.start_sec).max(0.0);
+        let single_frame = b.start_frame.is_some() && b.start_frame == b.end_frame;
+        if single_frame && dur > max_hold_sec {
+            warnings.push(format!(
+                "static hold beat #{i} '{}' [{}] lasts {:.2}s > {:.2}s max ({:.2}..{:.2}s)",
+                b.clip_id,
+                b.start_frame.unwrap_or(0),
+                dur,
+                max_hold_sec,
+                b.start_sec,
+                b.end_sec
+            ));
+        }
+    }
+    warnings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1105,5 +1127,40 @@ mod tests {
         let warnings = audit_beat_continuity(&m, &beats, &loaded, 0.72, 0.15);
         assert!(warnings.iter().any(|w| w.contains("strobe risk")), "warnings={warnings:?}");
         assert!(warnings.iter().any(|w| w.contains("backward regression")), "warnings={warnings:?}");
+    }
+
+    #[test]
+    fn audit_max_hold_duration_flags_stretched_beats() {
+        let beats = vec![
+            CelExposureBeat {
+                clip_id: "rick_talk".into(),
+                start_sec: 0.0,
+                end_sec: 1.5,
+                hold_frames: 2,
+                mode: CelPlaybackMode::Once,
+                speed: 1.0,
+                reverse: false,
+                flip_x: false,
+                frame_offset: 0,
+                start_frame: Some(1),
+                end_frame: Some(1),
+            },
+            CelExposureBeat {
+                clip_id: "rick_talk".into(),
+                start_sec: 1.5,
+                end_sec: 6.0, // 4.5s static hold -> MUST warn!
+                hold_frames: 2,
+                mode: CelPlaybackMode::Once,
+                speed: 1.0,
+                reverse: false,
+                flip_x: false,
+                frame_offset: 0,
+                start_frame: Some(2),
+                end_frame: Some(2),
+            },
+        ];
+        let w = audit_max_hold_duration(&beats, 2.5);
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("4.50s"));
     }
 }
