@@ -1,6 +1,6 @@
 
 export // **★ 声明必须与**实现分支数**一致 ✗ ★**（第 72 轮 ✓；**判据抓到的 ✓）：
-const LOCAL_IMPLEMENTED = 192;
+const LOCAL_IMPLEMENTED = 193;
 
 let lastFold = null;
 let __activeReqToken = "";
@@ -3199,7 +3199,9 @@ async function withKernel(doc, fn) {
     if (path === "/get_preferences") {
       return json({ ok: true, preferences: await p1ReadPreferences(handle, body), server: false });
     }
-    if (path === "/list_effects") {
+    if (path === "/list_effects" || path === "/api/effects") {
+      const adjustments = typeof P2_ADJUSTMENT_NAMES !== "undefined" ? P2_ADJUSTMENT_NAMES.slice() : [];
+      const filters = typeof P2_FILTER_NAMES !== "undefined" ? P2_FILTER_NAMES.slice() : [];
       const localEffects = [
         { name: "brightness_contrast", kind: "adjustment", label: "亮度 / 对比度" },
         { name: "exposure", kind: "adjustment", label: "曝光" },
@@ -3216,7 +3218,7 @@ async function withKernel(doc, fn) {
         { name: "unsharp_mask", kind: "filter", label: "USM 锐化" },
         { name: "vignette", kind: "filter", label: "暗角" },
       ];
-      return json({ ok: true, effects: localEffects, adjustments: localEffects.filter((e) => e.kind === "adjustment"), filters: localEffects.filter((e) => e.kind === "filter"), server: false });
+      return json({ ok: true, effects: localEffects, adjustments, filters, server: false });
     }
     if (req.method === "GET" && path.startsWith("/api/blob/")) {
       const rawHash = decodeURIComponent(path.slice("/api/blob/".length));

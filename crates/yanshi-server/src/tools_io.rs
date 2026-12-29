@@ -7,7 +7,6 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
         Some(text) => Some(guarded_output_path(ctx, &text)?),
         None => None,
     };
-    let mut delete_on_failure = DeleteTargetOnFailure::new(path.clone());
     let doc_id = match optional_str(args, "doc_id") {
         Some(explicit) => {
             crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &explicit)?;
@@ -15,6 +14,7 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
         }
         None => ctx.doc_id.clone(),
     };
+    let mut delete_on_failure = DeleteTargetOnFailure::new(path.clone());
     if ctx.workspace.document(&doc_id).is_none() {
         return Err(crate::tools::err_detail!(
             ReferenceNotFound,
