@@ -13,3 +13,4 @@ description: Automated Director QA gate for Yanshi MCP — diagnostics pre-check
    - Verify: (a) Frame 0 is visually strong (never blank); (b) radial spotlights are centered in pixel coordinates; (c) text contrast & mobile legibility hold across every cut; (d) motion blur / trim paths / transitions land on intended beats.
 3. **Multi-Target Delivery**:
    - Export final H.264 MP4 (`crf: 17`) and optionally companion `.otio` / JianYing draft JSON when human post-editing is desired.
+   - Pass `qa_sheet_path` to `export_animation_video` to get a labelled QA sheet; with `shot_sequence` it covers every shot, including ones loaded from `project_path`.

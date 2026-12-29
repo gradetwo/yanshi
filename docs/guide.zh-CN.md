@@ -603,3 +603,33 @@ o.bind("SUPER + ALT + Y", "Yanshi", { webapp = "http://127.0.0.1:8110/?doc=yansh
 已实现：原子日志与折叠、CPU 渲染（计算内核逐位一致；模糊族滤镜经批准后允许 ±1 LSB）、
 服务端渲染与缩略图/tile、工具层、带 capability token 的 HTTP/WebSocket 传输、标注通道与建议环路、
 浏览器 WASM 内核。未实现：GPU 合成（可行性已实测）、插件托管、单服务端之外的协作传输。
+
+
+## 动画与视频管线（`yanshi-animation`）
+
+`yanshi-animation` 提供纯 Rust、CPU 确定性的 2D 动画合成与视频导出，并与 `yanshi-render`、`yanshi-server` 集成。MCP 工具包括 `create_animation`、`add_animation_track`、`set_animation_keyframe`、`add_animation_ink_stroke`、`get_animation_state`、`render_animation_frame` 和 `export_animation_video`，详见 [docs/tools.md](tools.md)。
+
+### 原生素材与渲染能力
+- **原生笔刷画布（`NativePaintCanvas`）**：直接用 `yanshi-render` 绘制水墨、水彩和油画笔触，再转成 `TrackKind::BitmapRgba` 轨道。
+- **SVG 导入（`import_svg_as_tracks`）**：把 `<g>` 层级、`<linearGradient>` 和 SVG 路径转成轨道。
+- **缓动矢量形变（`TrackKind::VectorMorph`）**：每个关键帧可单独设置 `easing`，并提供 `morph_droplet`、`morph_seed`、`morph_lotus_petal`、`morph_flying_bird`、`morph_full_moon` 等轮廓助手。
+- **2D 骨骼与相机（`Rig2D`、`Camera2D`）**：骨骼支持两骨 IK、FABRIK、弹簧链和接地锁定；相机支持平移、缩放、旋转、逐轨 `parallax_factor`、`screen_space` 锁定，以及 `dolly_zoom`、`whip_pan`、`ken_burns`、`rack_focus` 运镜。`AnimationProject::trim_range` 和 `AnimationProject::time_scale` 可裁剪或变速整个工程。上述运镜、工程变速和 SVG 导入目前仅通过 Rust API 提供。
+- **光影与诊断**：`Track::gobo_shadow_styled` 控制强度、柔边和影色；`audit_project_diagnostics` 报告布局警告和 `heavy_tracks`。
+- **字体回退**：主字体缺少的字形会回退到内置 Inter 或已安装的中文字体，中西文混排保持可读。
+
+### MCP 工作流与存储
+1. `create_animation` 创建工程，可选用预设或一次传入 `tracks`。
+2. `add_animation_track` 和 `set_animation_keyframe` 编辑轨道与关键帧，`add_animation_ink_stroke` 追加水墨笔触。
+3. `get_animation_state` 和 `render_animation_frame` 查看诊断与预览。
+4. `export_animation_video` 导出成片，或用 `shot_sequence` 串联多个镜头。
+
+每次修改都会把工程保存为 `<doc_id>.anim.json`，位置依次为 `$YANSHI_ANIM_DIR`、`<root>/animations/`；纯内存工作区则保存在系统临时目录的 `yanshi_animations/`。单个 MCP 工程最多 3600 帧，更长的内容请拆成多个镜头。导出 `.otio` 时会引用磁盘上的素材文件，程序化绘制的轨道记为生成器片段。
+
+### 命令行用法（`yanshi-anim`）
+`yanshi-anim` 严格校验参数范围，不会静默钳位；未知扩展名会报错，覆盖已有文件需要加 `--force` / `-f`：
+
+```bash
+cargo run --release -p yanshi-animation --bin yanshi-anim -- demo tadpoles out.mp4 --width 1280 --height 720 --fps 24 --frames 96 --force
+cargo run --release -p yanshi-animation --bin yanshi-anim -- render project.anim.json out.mp4 --draft
+cargo run --release -p yanshi-animation --bin yanshi-anim -- render-seq sequence.json out.mp4
+```

@@ -767,6 +767,20 @@ fn pick_ttc_face_index(path: &str, bytes: &[u8]) -> u32 {
     0
 }
 
+/// 仓库自带字体（Inter、JetBrainsMono）的查找路径：工作目录优先，其次构建时的源码目录。
+const BUNDLED_FONTS: [[&str; 3]; 2] = [
+    [
+        "assets/fonts/Inter.ttf",
+        "../../assets/fonts/Inter.ttf",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter.ttf"),
+    ],
+    [
+        "assets/fonts/JetBrainsMono.ttf",
+        "../../assets/fonts/JetBrainsMono.ttf",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/JetBrainsMono.ttf"),
+    ],
+];
+
 fn resolve_font_bytes(
     font_family: Option<&str>,
     font_path: Option<&str>,
@@ -807,12 +821,16 @@ fn resolve_font_bytes(
             "/System/Library/Fonts/Songti.ttc",
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
             "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+            "C:/Windows/Fonts/simsun.ttc",
+            "C:/Windows/Fonts/msyh.ttc",
         ]);
+        candidates.extend(BUNDLED_FONTS[0]);
     } else if want_mono {
+        candidates.extend(BUNDLED_FONTS[1]);
         candidates.extend([
-            "assets/fonts/JetBrainsMono.ttf",
-            "../../assets/fonts/JetBrainsMono.ttf",
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         ]);
@@ -832,11 +850,15 @@ fn resolve_font_bytes(
         }
         candidates.extend([
             "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+            "C:/Windows/Fonts/msyh.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
             "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-            "assets/fonts/Inter.ttf",
-            "../../assets/fonts/Inter.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         ]);
+        candidates.extend(BUNDLED_FONTS[0]);
+        candidates.push("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
     }
 
     for path in candidates {
@@ -879,6 +901,96 @@ fn resolve_font_bytes(
     None
 }
 
+static LATIN_FALLBACK_FONT: OnceLock<Option<Arc<FontVec>>> = OnceLock::new();
+static CJK_FALLBACK_FONT: OnceLock<Option<Arc<FontVec>>> = OnceLock::new();
+
+/// 主字体缺少拉丁字形时的回退字体（内置 Inter，随二进制分发）。
+fn latin_fallback_font() -> Option<&'static Arc<FontVec>> {
+    LATIN_FALLBACK_FONT
+        .get_or_init(|| {
+            let bytes = include_bytes!("../../../assets/fonts/Inter.ttf").to_vec();
+            FontVec::try_from_vec(bytes).ok().map(Arc::new)
+        })
+        .as_ref()
+}
+
+/// 主字体缺少中日韩等字形时的回退字体。
+fn cjk_fallback_font() -> Option<&'static Arc<FontVec>> {
+    CJK_FALLBACK_FONT
+        .get_or_init(|| {
+            [
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/STHeiti Medium.ttc",
+                "C:/Windows/Fonts/msyh.ttc",
+            ]
+            .into_iter()
+            .find_map(|path| {
+                let bytes = std::fs::read(path).ok()?;
+                let idx = pick_ttc_face_index(path, &bytes);
+                let font = FontVec::try_from_vec_and_index(bytes, idx).ok()?;
+                (font.glyph_id('中').0 != 0).then(|| Arc::new(font))
+            })
+        })
+        .as_ref()
+}
+
+type GlyphSource<'a> = (&'a Arc<FontVec>, ab_glyph::GlyphId);
+
+/// 按字符挑选字体：主字体缺字形时依次尝试拉丁与中日韩回退字体。
+struct GlyphFonts<'a> {
+    primary: &'a Arc<FontVec>,
+    scale: PxScale,
+}
+
+impl<'a> GlyphFonts<'a> {
+    fn glyph(&self, ch: char) -> GlyphSource<'a> {
+        let gid = self.primary.glyph_id(ch);
+        if gid.0 != 0 || ch.is_control() {
+            return (self.primary, gid);
+        }
+        let order = if ch.is_ascii() {
+            [latin_fallback_font, cjk_fallback_font]
+        } else {
+            [cjk_fallback_font, latin_fallback_font]
+        };
+        for pick in order {
+            if let Some(font) = pick() {
+                let fallback = font.glyph_id(ch);
+                if fallback.0 != 0 {
+                    return (font, fallback);
+                }
+            }
+        }
+        (self.primary, gid)
+    }
+
+    /// 让回退字体与主字体保持相同的 em 尺寸。
+    fn scale_for(&self, font: &Arc<FontVec>, scale: PxScale) -> PxScale {
+        if Arc::ptr_eq(font, self.primary) {
+            return scale;
+        }
+        let em_ratio = |f: &Arc<FontVec>| f.height_unscaled() / f.units_per_em().unwrap_or(1000.0).max(1.0);
+        let k = em_ratio(font) / em_ratio(self.primary).max(1e-3);
+        PxScale { x: scale.x * k, y: scale.y * k }
+    }
+
+    fn advance(&self, (font, gid): GlyphSource<'a>) -> f32 {
+        font.as_scaled(self.scale_for(font, self.scale)).h_advance(gid)
+    }
+
+    fn kern(&self, prev: GlyphSource<'a>, cur: GlyphSource<'a>) -> f32 {
+        if !Arc::ptr_eq(prev.0, cur.0) {
+            return 0.0;
+        }
+        cur.0.as_scaled(self.scale_for(cur.0, self.scale)).kern(prev.1, cur.1)
+    }
+}
+
 /// 将动态文本光栅化到 RGBA8 缓冲（支持横排、传统竖排右起列、逐字打字机与描边）。
 pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderParams<'_>) {
     if params.text.is_empty() || params.color[3] == 0 {
@@ -907,6 +1019,7 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
 
     let scale = PxScale::from(params.font_size.clamp(6.0, 512.0));
     let scaled = font.as_scaled(scale);
+    let glyphs = GlyphFonts { primary: &font, scale };
     let line_step = (params.font_size * params.line_height.clamp(0.8, 3.0)).max(8.0);
     let ascent = scaled.ascent();
 
@@ -931,11 +1044,11 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
                     cy += char_step * 0.6;
                     continue;
                 }
-                let gid = font.glyph_id(ch);
-                let adv = scaled.h_advance(gid);
+                let gid = glyphs.glyph(ch);
+                let adv = glyphs.advance(gid);
                 let gx = cx - adv * 0.5;
-                let glyph = gid.with_scale_and_position(scale, ab_glyph::point(gx, cy));
-                if let Some(outlined) = font.outline_glyph(glyph) {
+                let glyph = gid.1.with_scale_and_position(glyphs.scale_for(gid.0, scale), ab_glyph::point(gx, cy));
+                if let Some(outlined) = gid.0.outline_glyph(glyph) {
                     let bb = outlined.px_bounds();
                     outlined.draw(|px, py, cov| {
                         let ix = bb.min.x as i32 + px as i32;
@@ -963,9 +1076,9 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
                 let mut cur_w = 0.0f32;
                 let mut prev_gid = None;
                 for ch in raw_line.chars() {
-                    let gid = font.glyph_id(ch);
-                    let kern = prev_gid.map(|pg| scaled.kern(pg, gid)).unwrap_or(0.0);
-                    let adv = scaled.h_advance(gid) + params.letter_spacing;
+                    let gid = glyphs.glyph(ch);
+                    let kern = prev_gid.map(|pg| glyphs.kern(pg, gid)).unwrap_or(0.0);
+                    let adv = glyphs.advance(gid) + params.letter_spacing;
                     if !cur.is_empty() && cur_w + kern + adv > max_w {
                         lines.push(cur);
                         cur = String::new();
@@ -988,11 +1101,11 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
             let mut line_w = 0.0f32;
             let mut prev_gid = None;
             for ch in line.chars() {
-                let gid = font.glyph_id(ch);
+                let gid = glyphs.glyph(ch);
                 if let Some(pg) = prev_gid {
-                    line_w += scaled.kern(pg, gid);
+                    line_w += glyphs.kern(pg, gid);
                 }
-                line_w += scaled.h_advance(gid) + params.letter_spacing;
+                line_w += glyphs.advance(gid) + params.letter_spacing;
                 prev_gid = Some(gid);
             }
             if !line.is_empty() {
@@ -1055,13 +1168,13 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
                 }
                 let char_idx = emitted;
                 emitted += 1;
-                let gid = font.glyph_id(ch);
+                let gid = glyphs.glyph(ch);
                 if let Some(pg) = prev_gid {
-                    let k = scaled.kern(pg, gid);
+                    let k = glyphs.kern(pg, gid);
                     pen_x += k;
                     path_dist += k;
                 }
-                let adv = scaled.h_advance(gid) + params.letter_spacing;
+                let adv = glyphs.advance(gid) + params.letter_spacing;
                 let (dx_off, dy_off, char_alpha, char_scale) =
                     if params.stagger_mode != TextStaggerMode::None {
                         let delay = params.stagger_delay_frames.max(0.5);
@@ -1120,7 +1233,7 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
                     } else {
                         (0.0, 0.0, 1.0, 1.0)
                     };
-                let g_scale = PxScale::from((params.font_size * char_scale).clamp(6.0, 512.0));
+                let g_scale = glyphs.scale_for(gid.0, PxScale::from((params.font_size * char_scale).clamp(6.0, 512.0)));
                 if let (Some(pts), Some((cum, total_len))) = (params.path_points, &path_cum) {
                     let s = (path_dist + adv * 0.5).clamp(0.0, *total_len);
                     let mut seg_i = cum.partition_point(|&d| d < s).saturating_sub(1);
@@ -1136,8 +1249,8 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
                     let anchor_y = p0[1] + (p1[1] - p0[1]) * frac;
                     let angle = (p1[1] - p0[1]).atan2(p1[0] - p0[0]);
                     let (sin_a, cos_a) = angle.sin_cos();
-                    let glyph = gid.with_scale_and_position(g_scale, ab_glyph::point(0.0, 0.0));
-                    if let Some(outlined) = font.outline_glyph(glyph) {
+                    let glyph = gid.1.with_scale_and_position(g_scale, ab_glyph::point(0.0, 0.0));
+                    if let Some(outlined) = gid.0.outline_glyph(glyph) {
                         let bb = outlined.px_bounds();
                         let gx_mid = (bb.min.x + bb.max.x) * 0.5;
                         outlined.draw(|px, py, cov| {
@@ -1157,11 +1270,11 @@ pub fn rasterize_text_rgba(buf: &mut [u8], w: u32, h: u32, params: &TextRenderPa
                         });
                     }
                 } else {
-                    let glyph = gid.with_scale_and_position(
+                    let glyph = gid.1.with_scale_and_position(
                         g_scale,
                         ab_glyph::point(pen_x + dx_off, baseline_y + dy_off),
                     );
-                    if let Some(outlined) = font.outline_glyph(glyph) {
+                    if let Some(outlined) = gid.0.outline_glyph(glyph) {
                         let bb = outlined.px_bounds();
                         outlined.draw(|px, py, cov| {
                             let ix = bb.min.x as i32 + px as i32;
@@ -2888,6 +3001,29 @@ pub fn apply_scene_light_wrap_in_place(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_glyphs_use_fallback_fonts() {
+        let latin = latin_fallback_font().unwrap();
+        assert_ne!(latin.glyph_id('A').0, 0);
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf") else {
+            return;
+        };
+        let droid = Arc::new(FontVec::try_from_vec(bytes).unwrap());
+        let glyphs = GlyphFonts { primary: &droid, scale: PxScale::from(32.0) };
+        let (font, gid) = glyphs.glyph('A');
+        assert_ne!(gid.0, 0);
+        assert!(Arc::ptr_eq(font, latin));
+        assert!(font.outline_glyph(gid.with_scale(glyphs.scale_for(font, glyphs.scale))).is_some());
+        assert!(glyphs.advance((font, gid)) > 0.0);
+        let (cjk_font, cjk_gid) = glyphs.glyph('中');
+        assert!(Arc::ptr_eq(cjk_font, &droid));
+        assert_eq!(cjk_gid, droid.glyph_id('中'));
+
+        let mixed = GlyphFonts { primary: latin, scale: PxScale::from(32.0) };
+        assert_ne!((mixed.glyph('中').1).0, 0);
+    }
+
 
     #[test]
     fn text_rasterizer_renders_cjk_horizontal_and_vertical() {

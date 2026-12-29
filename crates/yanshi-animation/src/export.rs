@@ -704,12 +704,13 @@ pub fn export_animation_with_audio(
     let frames_to_render = range_end_excl - range_start;
 
     if opts.format == ExportFormat::OpenTimelineIo {
-        let json_str = build_otio_timeline_json(engine.project());
         if let Some(parent) = output_path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
             }
         }
+        let media = write_otio_bitmap_media(engine.project(), output_path)?;
+        let json_str = build_otio_timeline_with_media(engine.project(), audio_tracks, &media);
         std::fs::write(output_path, json_str.as_bytes())?;
         return Ok(ExportReport {
             frames_rendered: total_frames,
@@ -1014,9 +1015,180 @@ fn scale_rgba_bilinear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8
 }
 
 
+/// 把本地路径转为 OpenTimelineIO `target_url` 使用的 `file://` URL。
+fn otio_file_url(path: &Path) -> String {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let raw = abs.to_string_lossy().replace('\\', "/");
+    let mut url = String::from(if raw.starts_with('/') { "file://" } else { "file:///" });
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~' | b':') {
+            url.push(byte as char);
+        } else {
+            url.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    url
+}
+
+fn otio_time_range(fps: f64, start: f64, duration: f64) -> serde_json::Value {
+    serde_json::json!({
+        "OTIO_SCHEMA": "TimeRange.1",
+        "start_time": { "OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": start },
+        "duration": { "OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": duration }
+    })
+}
+
+fn otio_external_reference(name: &str, path: &Path, metadata: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "OTIO_SCHEMA": "ExternalReference.1",
+        "name": name,
+        "metadata": metadata,
+        "available_range": null,
+        "target_url": otio_file_url(path)
+    })
+}
+
+/// 拆出序列帧文件名的 `(前缀, 编号文本, 后缀)`，取主体末尾的连续数字作为帧号。
+fn split_sequence_file_name(path: &Path) -> Option<(String, String, String)> {
+    let stem = path.file_stem()?.to_str()?;
+    let ext = path.extension()?.to_str()?;
+    let prefix = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = &stem[prefix.len()..];
+    if digits.is_empty() {
+        return None;
+    }
+    Some((prefix.to_owned(), digits.to_owned(), format!(".{ext}")))
+}
+
+fn otio_sequence_reference(name: &str, paths: &[String], rate: f64) -> Option<serde_json::Value> {
+    let first = Path::new(paths.first()?);
+    if paths.len() > 1 {
+        if let Some((prefix, digits, suffix)) = split_sequence_file_name(first) {
+            if let Ok(start) = digits.parse::<u64>() {
+                let numbered = paths.iter().enumerate().all(|(i, p)| {
+                    let p = Path::new(p);
+                    p.parent() == first.parent()
+                        && split_sequence_file_name(p).is_some_and(|(pre, d, suf)| {
+                            pre == prefix
+                                && suf == suffix
+                                && d.parse::<u64>().ok() == start.checked_add(i as u64)
+                        })
+                });
+                if numbered {
+                    let mut base = otio_file_url(match first.parent() {
+                        Some(dir) if !dir.as_os_str().is_empty() => dir,
+                        _ => Path::new("."),
+                    });
+                    if !base.ends_with('/') {
+                        base.push('/');
+                    }
+                    let padding = if digits.len() > 1 && digits.starts_with('0') { digits.len() } else { 0 };
+                    return Some(serde_json::json!({
+                        "OTIO_SCHEMA": "ImageSequenceReference.1",
+                        "name": name,
+                        "metadata": {},
+                        "available_range": otio_time_range(rate, start as f64, paths.len() as f64),
+                        "target_url_base": base,
+                        "name_prefix": prefix,
+                        "name_suffix": suffix,
+                        "start_frame": start,
+                        "frame_step": 1,
+                        "rate": rate,
+                        "frame_zero_padding": padding,
+                        "missing_frame_policy": "error"
+                    }));
+                }
+            }
+        }
+    }
+    let urls: Vec<String> = paths.iter().map(|p| otio_file_url(Path::new(p))).collect();
+    Some(otio_external_reference(name, first, serde_json::json!({ "yanshi_frame_urls": urls })))
+}
+
+/// 为单条轨道生成 OpenTimelineIO 素材引用，并返回 `(引用, 素材内起始帧)`。
+fn otio_media_reference(
+    track: &crate::timeline::Track,
+    kind_label: &str,
+    fps: f64,
+    bitmap_media: &std::collections::HashMap<String, std::path::PathBuf>,
+) -> (serde_json::Value, f64) {
+    use crate::timeline::TrackKind;
+    let name = track.name.as_str();
+    match &track.content {
+        TrackKind::VideoClip { path, trim_in_sec, speed, .. } if !path.trim().is_empty() => {
+            let meta = serde_json::json!({ "yanshi_speed": speed });
+            return (otio_external_reference(name, Path::new(path), meta), f64::from(*trim_in_sec).max(0.0) * fps);
+        }
+        TrackKind::BitmapRgba { file_path, .. } => {
+            if let Some(path) = bitmap_media.get(&track.id) {
+                return (otio_external_reference(name, path, serde_json::json!({})), 0.0);
+            }
+            if let Some(path) = file_path.as_deref().filter(|p| !p.trim().is_empty()) {
+                return (otio_external_reference(name, Path::new(path), serde_json::json!({})), 0.0);
+            }
+        }
+        TrackKind::BitmapSequence { frames_dir, frame_paths, hold, start_frame_offset, .. } => {
+            let paths = crate::media::resolve_sequence_paths(frames_dir.as_deref(), frame_paths);
+            if let Some(reference) = otio_sequence_reference(name, &paths, fps / f64::from((*hold).max(1))) {
+                return (reference, f64::from(*start_frame_offset));
+            }
+        }
+        TrackKind::Subtitle { srt_path: Some(path), .. } if !path.trim().is_empty() => {
+            return (otio_external_reference(name, Path::new(path), serde_json::json!({})), 0.0);
+        }
+        _ => {}
+    }
+    let generator = serde_json::json!({
+        "OTIO_SCHEMA": "GeneratorReference.1",
+        "name": name,
+        "metadata": {},
+        "available_range": null,
+        "generator_kind": "yanshi.track",
+        "parameters": { "yanshi_track_id": track.id, "kind": kind_label }
+    });
+    (generator, 0.0)
+}
+
+/// 把内联位图轨道写成 `.otio` 旁的 PNG 素材，返回 `track_id → 素材路径`。
+fn write_otio_bitmap_media(
+    project: &crate::timeline::AnimationProject,
+    output_path: &Path,
+) -> Result<std::collections::HashMap<String, std::path::PathBuf>, ExportError> {
+    let stem = output_path.file_stem().and_then(|s| s.to_str()).unwrap_or("timeline");
+    let dir = output_path.with_file_name(format!("{stem}_media"));
+    let mut media = std::collections::HashMap::new();
+    for (idx, track) in project.tracks.iter().enumerate() {
+        let crate::timeline::TrackKind::BitmapRgba { width, height, rgba_b64, file_path, .. } = &track.content else {
+            continue;
+        };
+        let on_disk = file_path.as_deref().is_some_and(|p| !p.trim().is_empty() && Path::new(p).is_file());
+        if !track.visible || on_disk {
+            continue;
+        }
+        let Some(img) = crate::media::load_bitmap_source(None, Some(rgba_b64.as_str()), *width, *height) else {
+            continue;
+        };
+        let png = yanshi_render::png::encode_png(img.width, img.height, &img.pixels)
+            .ok_or_else(|| ExportError::Png(format!("OTIO 位图素材 {} PNG 编码失败", track.id)))?;
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("track_{idx:03}.png"));
+        std::fs::write(&path, png)?;
+        media.insert(track.id.clone(), path);
+    }
+    Ok(media)
+}
+
 /// 生成符合 OpenTimelineIO 规范的 `.otio` 工程时间线 JSON 字符串。
 #[must_use]
 pub fn build_otio_timeline_json(project: &crate::timeline::AnimationProject) -> String {
+    build_otio_timeline_with_media(project, &[], &std::collections::HashMap::new())
+}
+
+fn build_otio_timeline_with_media(
+    project: &crate::timeline::AnimationProject,
+    audio_tracks: &[AudioClip],
+    bitmap_media: &std::collections::HashMap<String, std::path::PathBuf>,
+) -> String {
     let fps = project.fps.max(1) as f64;
     let total = project.total_frames as f64;
     let mut video_tracks = Vec::new();
@@ -1049,27 +1221,56 @@ pub fn build_otio_timeline_json(project: &crate::timeline::AnimationProject) -> 
             crate::timeline::TrackKind::Particles { .. } => "particles".to_string(),
             crate::timeline::TrackKind::BitmapRgba { .. } => "bitmap".to_string(),
             crate::timeline::TrackKind::InkPhysics { .. } => "ink_physics".to_string(),
+            crate::timeline::TrackKind::BitmapSequence { .. } => "bitmap_sequence".to_string(),
+            crate::timeline::TrackKind::VideoClip { .. } => "video_clip".to_string(),
+            crate::timeline::TrackKind::Subtitle { .. } => "subtitle".to_string(),
             _ => "layer".to_string(),
         };
+        let (media_reference, source_start) = otio_media_reference(track, &kind_label, fps, bitmap_media);
         children.push(serde_json::json!({
             "OTIO_SCHEMA": "Clip.1",
             "name": track.name,
+            "media_reference": media_reference,
             "metadata": {
                 "yanshi_track_id": track.id,
                 "z_index": track.z_index,
                 "kind": kind_label,
                 "motion_blur_shutter": track.effects.motion_blur_shutter
             },
-            "source_range": {
-                "OTIO_SCHEMA": "TimeRange.1",
-                "start_time": { "OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": 0.0 },
-                "duration": { "OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": dur }
-            }
+            "source_range": otio_time_range(fps, source_start, dur)
         }));
         video_tracks.push(serde_json::json!({
             "OTIO_SCHEMA": "Track.1",
             "name": track.id,
             "kind": "Video",
+            "children": children
+        }));
+    }
+    for (idx, clip) in audio_tracks.iter().enumerate() {
+        let path = Path::new(&clip.path);
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("audio");
+        let start = (f64::from(clip.start_sec).max(0.0) * fps).round();
+        let remaining = (total - start).max(1.0);
+        let dur = clip.duration_sec.map_or(remaining, |d| (f64::from(d) * fps).round().clamp(1.0, remaining));
+        let mut children = Vec::new();
+        if start > 0.0 {
+            children.push(serde_json::json!({
+                "OTIO_SCHEMA": "Gap.1",
+                "name": "gap",
+                "source_range": otio_time_range(fps, 0.0, start)
+            }));
+        }
+        children.push(serde_json::json!({
+            "OTIO_SCHEMA": "Clip.1",
+            "name": name,
+            "metadata": { "yanshi_volume": clip.volume, "yanshi_loop": clip.loop_audio },
+            "media_reference": otio_external_reference(name, path, serde_json::json!({})),
+            "source_range": otio_time_range(fps, f64::from(clip.trim_in_sec).max(0.0) * fps, dur)
+        }));
+        video_tracks.push(serde_json::json!({
+            "OTIO_SCHEMA": "Track.1",
+            "name": format!("audio_{idx}"),
+            "kind": "Audio",
             "children": children
         }));
     }
@@ -1349,10 +1550,10 @@ pub fn export_qa_sequence_sheet(
     let shots: Vec<&crate::sequencer::ShotClip> = sequence
         .shots
         .iter()
-        .filter(|s| s.project.is_some())
+        .filter(|s| s.project.is_some() || s.project_path.is_some())
         .collect();
     if shots.is_empty() {
-        return Err(ExportError::Png("ShotSequence 中没有可渲染的内联镜头".into()));
+        return Err(ExportError::Png("ShotSequence 中没有可渲染的镜头".into()));
     }
     let cols = 4u32;
     let rows = shots.len() as u32;
@@ -1369,7 +1570,8 @@ pub fn export_qa_sequence_sheet(
 
     let mut labels = Vec::new();
     for (row_idx, clip) in shots.iter().enumerate() {
-        let proj = clip.project.as_ref().unwrap();
+        let (resolved, _) = clip.resolve_project()?;
+        let proj = &resolved;
         let total = proj.total_frames.max(1);
         let key_frames = collect_qa_key_frames(proj, 3);
         let f0 = *key_frames.first().unwrap_or(&0);
@@ -1636,5 +1838,84 @@ mod audio_filter_tests {
             resolve_video_encoder_with_list(ExportFormat::Mp4H264, HardwareEncoderMode::SoftwareOnly, &nv),
             "libx264"
         );
+    }
+
+    #[test]
+    fn otio_clips_reference_external_and_inlined_media() {
+        use crate::timeline::{encode_base64, AnimationProject, LoopMode, Track, TrackKind};
+        let track = |id: &str, content: TrackKind| Track { id: id.to_owned(), name: id.to_owned(), content, ..Default::default() };
+        let mut project = AnimationProject::new("otio", 16, 16, 24, 48);
+        project.tracks = vec![
+            track("clip", TrackKind::VideoClip {
+                canvas_w: 16,
+                canvas_h: 16,
+                path: "/media/my clip.mp4".to_owned(),
+                trim_in_sec: 0.5,
+                speed: 1.0,
+                loop_mode: LoopMode::Loop,
+                source_fps: None,
+                time_remap: None,
+            }),
+            track("seq", TrackKind::BitmapSequence {
+                canvas_w: 16,
+                canvas_h: 16,
+                frames_dir: None,
+                frame_paths: vec!["/media/f_001.png".to_owned(), "/media/f_002.png".to_owned()],
+                hold: 2,
+                loop_mode: LoopMode::Loop,
+                start_frame_offset: 0,
+                time_remap: None,
+            }),
+            track("img", TrackKind::BitmapRgba {
+                width: 1,
+                height: 1,
+                rgba_b64: encode_base64(&[255, 0, 0, 255]),
+                file_path: None,
+                source_layer_id: None,
+            }),
+            track("fx", TrackKind::Group),
+        ];
+        let dir = std::env::temp_dir().join(format!("yanshi_otio_media_{}", std::process::id()));
+        let out = dir.join("timeline.otio");
+        let audio = AudioClip { path: "/media/bgm.wav".to_owned(), start_sec: 1.0, ..Default::default() };
+        let opts = ExportOptions { format: ExportFormat::OpenTimelineIo, ..Default::default() };
+        export_animation_with_audio(&mut AnimationEngine::new(project), &out, opts, &[audio]).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        let tracks = &json["tracks"]["children"];
+        let clip = &tracks[0]["children"][0];
+        assert_eq!(clip["media_reference"]["OTIO_SCHEMA"], "ExternalReference.1");
+        assert!(clip["media_reference"]["target_url"].as_str().unwrap().ends_with("/media/my%20clip.mp4"));
+        assert_eq!(clip["source_range"]["start_time"]["value"], 12.0);
+        let seq = &tracks[1]["children"][0]["media_reference"];
+        assert_eq!(seq["OTIO_SCHEMA"], "ImageSequenceReference.1");
+        assert_eq!(seq["start_frame"], 1);
+        assert_eq!(seq["frame_zero_padding"], 3);
+        assert_eq!(seq["rate"], 12.0);
+        assert_eq!(tracks[2]["children"][0]["media_reference"]["OTIO_SCHEMA"], "ExternalReference.1");
+        assert!(dir.join("timeline_media").join("track_002.png").is_file());
+        assert_eq!(tracks[3]["children"][0]["media_reference"]["OTIO_SCHEMA"], "GeneratorReference.1");
+        assert_eq!(tracks[4]["kind"], "Audio");
+        assert_eq!(tracks[4]["children"][1]["media_reference"]["OTIO_SCHEMA"], "ExternalReference.1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qa_sequence_sheet_renders_project_path_shots() {
+        use crate::sequencer::{ShotClip, ShotSequence};
+        use crate::timeline::AnimationProject;
+        let dir = std::env::temp_dir().join(format!("yanshi_qa_seq_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = AnimationProject::new("shot", 64, 36, 12, 12);
+        let json_path = dir.join("shot.anim.json");
+        std::fs::write(&json_path, project.to_json_pretty().unwrap()).unwrap();
+        let inline = ShotClip::new("inline", project.clone());
+        let mut linked = ShotClip::new("linked", project);
+        linked.project = None;
+        linked.project_path = Some(json_path.to_string_lossy().into_owned());
+        let single = export_qa_sequence_sheet(&ShotSequence::new("s", 64, 36, 12).with_shot(inline.clone()), dir.join("one.png"), 160).unwrap();
+        let both = ShotSequence::new("s", 64, 36, 12).with_shot(inline).with_shot(linked);
+        let labels = export_qa_sequence_sheet(&both, dir.join("two.png"), 160).unwrap();
+        assert_eq!(labels.len(), single.len() * 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

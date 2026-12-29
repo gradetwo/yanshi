@@ -16,4 +16,4 @@ description: Composable pro shot recipe library for Yanshi MCP (inspired by vide
 - **Data-Driven Batching**:
   - Put `{{brand}}`, `{{metric}}`, `{{headline}}` tokens in text tracks and supply `variables: { ... }` in project JSON to batch-render A/B variants deterministically.
 - **NLE Handoff**:
-  - Export editable timelines via `export_animation_video(format: "otio")` (OpenTimelineIO) or `format: "jianying"` (JianYing Pro draft).
+  - Export editable timelines via `export_animation_video(format: "otio")` (OpenTimelineIO) or `format: "jianying"` (JianYing Pro draft). OTIO clips link to their source video, image, image-sequence and audio files; procedurally drawn tracks are marked as generator clips.

@@ -21,7 +21,7 @@ use yanshi_animation::{
     AnimationEngine, AnimationProject,
     BlendMode, Camera2D, CastShadow, DropShadow, Easing, ExtrapolationMode, ExportFormat, ExportOptions, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, LayerEffects, LightSweep, LoopMode, MotionPath,
-    OnionSkinConfig, Oscillate2D, WindWarp, OuterGlow, PaperLockMode, ParticleKind, PostProcess, Reflection,
+    OnionSkinConfig, Oscillate2D, WindWarp, OuterGlow, PaperLockMode, ParticleKind, PostProcess, PostProcessKeyframe, Reflection,
     RevealKind, RevealMask, RimLight, TextAlign, TextStaggerMode, Track, TrackColorAdjust, TrackKind, Transform2D,
     TransitionClip, TransitionKind,
 };
@@ -61,7 +61,19 @@ fn animation_store() -> &'static Mutex<AnimationProjectStore> {
     })
 }
 
+thread_local! {
+    /// 当前工具调用所在工作区的动画落盘位置：`(目录, 是否可写)`。
+    /// 由各动画工具入口在 `animation_doc_key` 中刷新，同一调用内按 doc_id 引用的其他镜头共用该位置。
+    static ANIMATION_STORE_DIR: std::cell::RefCell<Option<(std::path::PathBuf, bool)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn animation_doc_key(ctx: &ToolContext<'_>, args: &Map<String, Value>) -> String {
+    let location = ctx
+        .workspace
+        .root_path()
+        .map(|root| (root.join("animations"), !ctx.workspace.is_read_only()));
+    ANIMATION_STORE_DIR.with(|slot| *slot.borrow_mut() = location);
     args.get("doc_id")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
@@ -75,11 +87,13 @@ fn animation_doc_key(ctx: &ToolContext<'_>, args: &Map<String, Value>) -> String
         })
 }
 
+/// 动画工程落盘路径：`YANSHI_ANIM_DIR` 优先，其次 `<root>/animations`，内存工作区退回系统临时目录。
 fn animation_persist_path(key: &str) -> std::path::PathBuf {
     let base = std::env::var("YANSHI_ANIM_DIR")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .map(std::path::PathBuf::from)
+        .or_else(|| ANIMATION_STORE_DIR.with(|slot| slot.borrow().as_ref().map(|(dir, _)| dir.clone())))
         .unwrap_or_else(|| std::env::temp_dir().join("yanshi_animations"));
     let safe: String = key
         .chars()
@@ -89,6 +103,9 @@ fn animation_persist_path(key: &str) -> std::path::PathBuf {
 }
 
 fn persist_project_to_disk(key: &str, project: &AnimationProject) {
+    if ANIMATION_STORE_DIR.with(|slot| slot.borrow().as_ref().is_some_and(|(_, writable)| !writable)) {
+        return;
+    }
     let path = animation_persist_path(key);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -1276,6 +1293,12 @@ fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
             .map(|n| n as f32)
             .unwrap_or(fb)
     };
+    let lut_preset = obj
+        .get("lut_preset")
+        .and_then(Value::as_str)
+        .map(yanshi_animation::ColorLutPreset::from_name)
+        .unwrap_or_default();
+    let default_lut_strength = if lut_preset == yanshi_animation::ColorLutPreset::None { 0.0 } else { 1.0 };
     Ok(PostProcess {
         vignette_strength: f("vignette_strength", 0.0).clamp(0.0, 1.0),
         vignette_softness: f("vignette_softness", 0.55).clamp(0.1, 1.0),
@@ -1340,13 +1363,54 @@ fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
             [c[0], c[1], c[2]]
         }),
         split_tone_strength: f("split_tone_strength", 0.0).clamp(0.0, 1.0),
-        lut_preset: obj
-            .get("lut_preset")
-            .and_then(Value::as_str)
-            .map(yanshi_animation::ColorLutPreset::from_name)
-            .unwrap_or_default(),
-        lut_strength: f("lut_strength", 0.0).clamp(0.0, 1.0),
+        lut_preset,
+        lut_strength: f("lut_strength", default_lut_strength).clamp(0.0, 1.0),
     })
+}
+
+/// 解析 `post_process_keyframes`：每帧只写要改的字段，其余字段继承工程的基础 `post_process`。
+fn parse_post_process_keyframes(project: &AnimationProject, items: &[Value]) -> Result<Vec<PostProcessKeyframe>> {
+    let base = serde_json::to_value(project.post_process)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let ko = item.as_object().ok_or_else(|| {
+            err_detail!(InvalidArgument, format!("post_process_keyframes[{idx}] 必须为 JSON 对象"))
+        })?;
+        let frame = parse_frame_flexible(ko.get("frame"), project.fps, project.total_frames)?
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("post_process_keyframes[{idx}] 缺少 frame")))?;
+        let patch = ko
+            .get("post_process")
+            .or_else(|| ko.get("value"))
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                err_detail!(InvalidArgument, format!("post_process_keyframes[{idx}] 缺少 post_process 对象"))
+            })?;
+        let to_err = |e: serde_json::Error| err_detail!(InvalidArgument, format!("post_process_keyframes[{idx}] 解析失败: {e}"));
+        let mut input = base.clone();
+        let mut touched: Vec<&str> = patch.keys().map(String::as_str).collect();
+        if patch.contains_key("lut_preset") && project.post_process.lut_strength <= 0.0 {
+            input.remove("lut_strength");
+            touched.push("lut_strength");
+        }
+        input.extend(patch.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let parsed = serde_json::to_value(parse_post_process(Some(&Value::Object(input)))?).map_err(to_err)?;
+        let mut merged = base.clone();
+        for key in touched {
+            if let Some(v) = parsed.get(key) {
+                merged.insert(key.to_owned(), v.clone());
+            }
+        }
+        out.push(PostProcessKeyframe {
+            frame,
+            value: serde_json::from_value(Value::Object(merged)).map_err(to_err)?,
+            easing: parse_easing(ko.get("easing"))?,
+        });
+    }
+    out.sort_by(|a, b| a.frame.total_cmp(&b.frame));
+    Ok(out)
 }
 
 /// 边界漫水影棚去底 v2（仅清除与四边连通的背景色与浅灰地面投影，完整保留产品内部高光与白色标志），
@@ -2328,6 +2392,9 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
     if args.get("post_process").is_some() {
         project.post_process = parse_post_process(args.get("post_process"))?;
     }
+    if let Some(items) = args.get("post_process_keyframes").and_then(Value::as_array) {
+        project.post_process_keyframes = parse_post_process_keyframes(&project, items)?;
+    }
     if args.get("transitions").is_some() {
         project.transitions = parse_transitions(args.get("transitions"), project.fps, project.total_frames)?;
     }
@@ -2606,10 +2673,7 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
         } else {
             Some(guarded.clone())
         });
-        let audio_tracks: Vec<AudioClip> = args
-            .get("audio_tracks")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
+        let audio_tracks = parse_audio_tracks_arg(ctx, args)?;
         let (report, cache_hit) = store_with_engine_mut(&doc_key, |engine| {
             export_animation_with_audio(
                 engine,
@@ -3461,9 +3525,14 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 }
             }
             "bitmap_sequence" | "image_sequence" => {
-                let frames_dir = args.get("frames_dir").and_then(Value::as_str).map(str::to_owned);
+                let frames_dir = args
+                    .get("frames_dir")
+                    .or_else(|| args.get("dir_path"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 let frame_paths: Vec<String> = args
                     .get("frame_paths")
+                    .or_else(|| args.get("paths"))
                     .and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
                     .unwrap_or_default();
@@ -3484,7 +3553,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     start_frame_offset,
                     time_remap: args
                         .get("time_remap")
-                        .filter(|v| !v.is_null())
+                        .filter(|v| v.is_object())
                         .map(|v| serde_json::from_value::<AnimTrack<f32>>(v.clone()))
                         .transpose()
                         .map_err(|e| err_detail!(InvalidArgument, format!("解析 time_remap 失败: {e}")))?,
@@ -3497,7 +3566,11 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
-                let trim_in_sec = args.get("trim_in_sec").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let trim_in_sec = args
+                    .get("trim_in_sec")
+                    .or_else(|| args.get("trim_start_sec"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32;
                 let speed = args.get("speed").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.05, 8.0) as f32;
                 let source_fps = args.get("source_fps").and_then(Value::as_u64).map(|v| v as u32);
                 let loop_mode = match args.get("loop_mode").and_then(Value::as_str).unwrap_or("loop") {
@@ -3515,7 +3588,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     source_fps,
                     time_remap: args
                         .get("time_remap")
-                        .filter(|v| !v.is_null())
+                        .filter(|v| v.is_object())
                         .map(|v| serde_json::from_value::<AnimTrack<f32>>(v.clone()))
                         .transpose()
                         .map_err(|e| err_detail!(InvalidArgument, format!("解析 time_remap 失败: {e}")))?,
@@ -3579,7 +3652,11 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     .ok_or_else(|| err_detail!(InvalidArgument, "precomp 轨道缺少 project 对象"))?;
                 let sub_proj: AnimationProject = serde_json::from_value(sub_val.clone())
                     .map_err(|e| err_detail!(InvalidArgument, format!("解析 precomp.project 失败: {e}")))?;
-                let time_offset = args.get("time_offset").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let time_offset = args
+                    .get("time_offset_frames")
+                    .or_else(|| args.get("time_offset"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32;
                 let time_scale = args.get("time_scale").and_then(Value::as_f64).unwrap_or(1.0) as f32;
                 let clip_rect = args.get("clip_rect").and_then(Value::as_array).and_then(|a| {
                     if a.len() == 4 {
@@ -3920,6 +3997,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     "cel_lightning" | "lightning" => yanshi_animation::CelFxKind::CelLightning,
                     "cel_sparks" | "sparks" => yanshi_animation::CelFxKind::CelSparks,
                     "yutapon_cubes" | "debris" => yanshi_animation::CelFxKind::YutaponCubes,
+                    "slash_arc" | "slash" => yanshi_animation::CelFxKind::SlashArc,
                     _ => yanshi_animation::CelFxKind::CelSmoke,
                 };
                 TrackKind::CelFx {
@@ -4560,7 +4638,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     stops,
                 }
             }
-            other => return Err(err_detail!(InvalidArgument, format!("未知轨道类型 kind={other}（支持: group | static_shapes | cel_sequence | vector_morph | rigged | ink_physics | text | particles | gradient，或传 from_layer_id/from_canvas）"))),
+            other => return Err(err_detail!(InvalidArgument, format!("未知轨道类型 kind={other}（支持: group | bitmap_rgba | bitmap_sequence | cel_sheet | motion_bridge | video_clip | slot_switch | precomp | static_shapes | cel_sequence | vector_morph | rigged | puppet_25d | npr3d_clip | ink_physics | text | subtitle | particles | gradient | point_light | smoke_flow | procedural_gauge | cable | impact_frame | cel_fx | gobo_shadow | volumetric_rays | rain_glass | water_reflection，或传 from_layer_id/from_canvas/image_path）"))),
         }
     };
 
@@ -5570,6 +5648,14 @@ pub(super) fn write_export_animation_video(
                                 }
                                 so.insert("project".to_owned(), pj);
                             }
+                            if let Some(path) = so.get("project_path").and_then(Value::as_str).filter(|_| resolved_total_frames.is_none()) {
+                                if let Some(proj) = std::fs::read_to_string(path).ok().and_then(|t| AnimationProject::from_json_str(&t).ok()) {
+                                    resolved_total_frames = Some(proj.total_frames);
+                                    if first_dims.is_none() {
+                                        first_dims = Some((proj.width as u64, proj.height as u64, proj.fps as u64));
+                                    }
+                                }
+                            }
                         } else if let Some(p_obj) = so.get("project") {
                             if let Some(tf) = p_obj.get("total_frames").and_then(Value::as_u64) {
                                 resolved_total_frames = Some(tf as u32);
@@ -5688,6 +5774,8 @@ pub(super) fn write_export_animation_video(
             Some("gif") => ExportFormat::Gif,
             Some("apng") => ExportFormat::Apng,
             Some("png_sequence" | "png") => ExportFormat::PngSequence,
+            Some("otio" | "opentimelineio") => ExportFormat::OpenTimelineIo,
+            Some("jianying" | "capcut" | "jy") => ExportFormat::JianYingDraft,
             _ => ExportFormat::from_path(&guarded),
         };
         let scale = args.get("scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.1, 2.0) as f32;
@@ -5858,10 +5946,24 @@ pub(super) fn write_export_animation_video(
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ));
+        // OTIO 只记录素材引用，合成音轨需要和 .otio 一起保留。
+        let keep_wav = format == ExportFormat::OpenTimelineIo;
+        let wav_path = if keep_wav {
+            let kept = guarded.with_extension("foley.wav");
+            if let Some(parent) = kept.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| err_detail!(PreconditionFailed, format!("创建导出目录失败: {e}")))?;
+            }
+            kept
+        } else {
+            wav_path
+        };
         let clip = render_foley_wav(&foley_cues, dur_sec, &wav_path)
             .map_err(|e| err_detail!(Degraded, format!("合成自动 Foley 音轨失败: {e}")))?;
         audio_tracks.push(clip);
-        temp_foley_wav = Some(wav_path);
+        if !keep_wav {
+            temp_foley_wav = Some(wav_path);
+        }
     }
 
     let export_res = store_with_engine_mut(&doc_key, |engine| {
@@ -7065,5 +7167,87 @@ mod tests {
         }));
         assert_eq!(clr["ok"], json!(true), "camera clear_follow failed: {clr}");
         assert!(clr["follow_track_id"].is_null());
+    }
+
+    #[test]
+    fn mcp_animation_accepts_kind_params_and_post_process_keyframes() {
+        let mut ws = Workspace::in_memory(DocumentSettings::default());
+        let doc_id = "anim_doc_kind_params";
+        ws.create_document(NewDocument::new(doc_id, 64, 48), "human:1", "s1")
+            .expect("doc");
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, doc_id, "human:1", "s1");
+        let mut call = |tool: &str, args: serde_json::Value| {
+            let res = registry.call(&mut ctx, tool, &args);
+            assert_eq!(res["ok"], json!(true), "{tool}: {res}");
+            res
+        };
+
+        call("create_animation", json!({
+            "width": 64,
+            "height": 48,
+            "fps": 12,
+            "total_frames": 12,
+            "post_process": { "lut_preset": "teal_orange", "contrast": 1.2 },
+            "post_process_keyframes": [
+                { "frame": 8, "post_process": { "exposure_flash": 0.6 }, "easing": "ease_out" },
+                { "frame": 0, "post_process": { "lut_strength": 0.2 } }
+            ]
+        }));
+        let project = super::store_get_project(doc_id).expect("project");
+        assert_eq!(project.post_process.lut_strength, 1.0);
+        let keys = &project.post_process_keyframes;
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].frame, 0.0);
+        assert_eq!(keys[0].value.lut_strength, 0.2);
+        assert_eq!(keys[1].value.exposure_flash, 0.6);
+        assert_eq!(keys[1].value.contrast, 1.2);
+        assert_eq!(keys[1].value.lut_strength, 1.0);
+
+        let sub = serde_json::to_value(yanshi_animation::AnimationProject::new("sub", 32, 32, 12, 6)).unwrap();
+        for args in [
+            json!({ "track_id": "t", "kind": "text", "text": "arc", "path_points": [[0, 20], [32, 4], [64, 20]], "screen_space": true }),
+            json!({ "track_id": "r", "kind": "rigged", "rig": { "bones": [] }, "gait_style": "cartoon_run" }),
+            json!({ "track_id": "b", "kind": "bitmap_sequence", "paths": ["/media/a.png"], "hold": 2, "time_remap": [[0, 0], [11, 5]] }),
+            json!({ "track_id": "v", "kind": "video_clip", "video_path": "/media/v.mp4", "trim_start_sec": 0.5 }),
+            json!({ "track_id": "p", "kind": "precomp", "project": sub, "time_offset_frames": 3, "clip_rect": [0, 0, 32, 32] }),
+            json!({ "track_id": "c", "kind": "cable", "x0": 0, "y0": "10%", "x1": 60, "y1": 20 }),
+            json!({ "track_id": "f", "kind": "cel_fx", "fx_kind": "slash_arc", "start_frame": 2 }),
+        ] {
+            call("add_animation_track", args);
+        }
+        let project = super::store_get_project(doc_id).expect("project");
+        let get = |id: &str| serde_json::to_value(project.tracks.iter().find(|t| t.id == id).expect(id)).unwrap();
+        assert_eq!(get("t")["screen_space"], json!(true));
+        assert!(get("t")["content"]["path_points"].is_array());
+        assert_eq!(get("b")["content"]["frame_paths"], json!(["/media/a.png"]));
+        assert!(get("b")["time_remap"].is_object());
+        assert_eq!(get("v")["content"]["trim_in_sec"], json!(0.5));
+        assert_eq!(get("f")["content"]["params"]["kind"], json!("slash_arc"));
+
+        call("set_animation_keyframe", json!({ "target": "t", "frame": 6, "tx": 4.0, "snap_to_bpm": 120, "beats_per_bar": 3 }));
+        let out = std::env::temp_dir().join(format!("yanshi_mcp_otio_{}.otio", std::process::id()));
+        call("export_animation_video", json!({ "path": out, "audio_volume": 0.5, "audio_loop": false }));
+        let _ = std::fs::remove_file(&out);
+
+        let res = registry.call(&mut ctx, "add_animation_track", &json!({ "track_id": "s", "kind": "rigged", "spine_json_path": "/missing/spine.json" }));
+        assert!(res.to_string().contains("读取 Spine JSON 失败"), "{res}");
+        let _ = std::fs::remove_file(super::animation_persist_path(doc_id));
+    }
+
+    #[test]
+    fn mcp_animation_persists_under_workspace_root() {
+        let root = std::env::temp_dir().join(format!("yanshi_anim_root_{}", std::process::id()));
+        let mut ws = Workspace::with_file_store(&root, DocumentSettings::default()).expect("workspace");
+        let doc_id = "anim_doc_persist";
+        ws.create_document(NewDocument::new(doc_id, 32, 32), "human:1", "s1")
+            .expect("doc");
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, doc_id, "human:1", "s1");
+        let res = registry.call(&mut ctx, "create_animation", &json!({ "width": 32, "height": 32, "total_frames": 2 }));
+        assert_eq!(res["ok"], json!(true), "create_animation: {res}");
+        assert!(root.join("animations").join("anim_doc_persist.anim.json").is_file());
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -899,31 +899,112 @@ abort on a single failure), `reject_suggestion` (records the reason) and `list_s
 
 ## 动画与视频制作工具（`yanshi-animation` MCP）
 
-实验分支 `exp/animation-video` 提供 4 个动画 MCP 工具，用于创建多轨时间轴、添加矢量/位图/文字/骨骼/水墨/特效轨道、设置关键帧与相机运镜，并导出 MP4 / WebM / ProRes / GIF / APNG / PNG 序列。
+实验分支 `exp/animation-video` 提供 7 个动画 MCP 工具，用于创建多轨时间轴、添加矢量/位图/文字/骨骼/水墨/特效轨道、设置关键帧与相机运镜、预览画面，并导出 MP4 / WebM / ProRes / GIF / APNG / WebP / PNG 序列以及可编辑的剪辑时间线。
+
+| 工具 | 用途 |
+|---|---|
+| `create_animation` | 创建、导入或一步建场并导出动画工程 |
+| `add_animation_track` | 新增、修改、克隆或删除轨道 |
+| `set_animation_keyframe` | 写入轨道、骨骼、人偶或相机关键帧 |
+| `add_animation_ink_stroke` | 向 `ink_physics` 轨道追加笔触 |
+| `get_animation_state` | 读取工程摘要、诊断或完整 JSON，或另存工程 |
+| `render_animation_frame` | 渲染单帧预览或联系表 |
+| `export_animation_video` | 导出单镜头视频、多镜头串片或剪辑时间线 |
+
+### 通用约定
+- 每个工具都接受可选的 `doc_id`，缺省为当前文档。引用新文档前先用 `new_document` 创建它。
+- 工程每次修改后自动落盘为 `<doc_id>.anim.json`：设置了 `YANSHI_ANIM_DIR` 时写入该目录，否则写入 `<root>/animations/`；纯内存工作区（MCP 未传 `--root`）写入系统临时目录下的 `yanshi_animations/`。进程最多缓存 16 个工程，被淘汰的工程会从磁盘重新载入。
+- 输出文件（`path`、`output_path`、`export_path`、`save_path`、`qa_sheet_path`）以及受沙箱保护的输入（`image_path`、`audio_path`、`audio_tracks[].path`、`create_animation.project_path`）只能位于导出目录（`<root>/exports`、`./exports` 或 `YANSHI_EXPORT_DIR`）或系统临时目录。
+- 参数表标为 Any 的时间参数可写整数帧号、秒数字符串（`"1.5s"`）或全片百分比（`"50%"`），标为 Any 的坐标参数可写像素或相对画布百分比（`"50%"`）。颜色通常可写 `[r,g,b,a]` 或 `#RRGGBB(AA)`；`morph_keyframes`、`cels` 这类直接反序列化的字段用整数帧、`[r,g,b,a]` 和 `{kind: ...}` 形式的缓动。
+- 未在工具参数表中声明的顶层参数会被拒绝。完整参数清单见 MCP `tools/list`。
 
 ### 1. `create_animation`
 创建并持久化一个动画工程。
-- 核心参数：`title`（工程名）、`width`（宽，px）、`height`（高，px）、`fps`（帧率，如 `24`）、`total_frames`（总帧数）、`preset`（可选内置模板，如 `"tadpoles"` / `"product-ad"` / `"cartoon"`）、`background_color`（Hex 或 `[r,g,b,a]`）。
-- 相机 `camera`：支持 `pan`（平移 `tx`/`ty`）、`zoom`（缩放）与 `rotation_deg`（旋转）关键帧，`screen_space: true` 的轨道免疫镜头平移与缩放。
+- 基础参数：`title`、`width`（64..4096，默认 640）、`height`（64..4096，默认 360）、`fps`（1..120，默认 24）、`total_frames`（1..3600，默认 72）、`background_rgba`（默认 `[244,239,226,255]`，透明视频传 `[0,0,0,0]`）、`paper_lock`（`screen_space` / `world_space` / `none`）、`paper_grain_strength`。
+- 单个工程上限 3600 帧。更长的片子请拆成多个工程，再用 `export_animation_video` 的 `shot_sequence` 串片。
+- 来源：`preset` 可选 `tadpoles`、`product_ad`、`cartoon`、`shot_recipes`、`painterly_story`、`guofeng_darkroom`、`indie_selective_rain`、`riso_synth_panel`，配合 `overrides: {variables?, post_process?, track_patches?}` 改写；`project_json` 或 `project_path` 导入已有工程；`import_doc_layers: true` 把当前文档的可见图层导入为轨道（可配 `auto_parallax`、`skip_empty_layers`、`skip_background_layer`、`import_layer_ids`、`exclude_layer_ids`、`auto_bleed_px`）。
+- 一步建场：`tracks` 数组的每一项与 `add_animation_track` 参数相同。
+- 相机：`camera_preset` 可选 `slow_push_in`、`dutch_tilt_drift`、`whip_zoom_beat`、`rack_focus_pull`、`handheld_breath`，也可传 `{kind, ...}` 对象调整数值；`camera_keyframes` 为 `[{frame, x, y, zoom, rotation_deg, focus_depth, dof_strength, easing}]`。
+- 后期：`post_process` 包含暗角、对比度、饱和度、泛光、颗粒、震屏、闪白、景深、分离调色和 3D LUT 等字段。`lut_preset` 可选 `teal_orange`、`kodak_2383`、`ghibli_warm`、`ink_monochrome`；只传 `lut_preset` 时 `lut_strength` 默认为 `1.0`。
+- 动态后期：`post_process_keyframes: [{frame, post_process: {...}, easing?}]`。每帧只写要变化的字段，其余字段沿用工程的基础 `post_process`。
+- 转场：`transitions: [{start_frame, end_frame, kind, color?}]`，`kind` 可选 `fade_color`、`fade_black`、`fade_white`、`ink_wash_wipe`、`iris_circle`、`wipe_left`、`wipe_right`、`blur_slide`、`zoom_blur`、`film_burn`、`glow_dissolve`、`flash_cut`、`light_leak`。
+- 即时预览与导出：`preview_contact_sheet` / `smart_contact_sheet`（配 `samples`、`cols`、`thumb_max_w`）直接返回联系表；`export_path` 直接导出成片，可配 `export_format`、`scale`、`crf`、`audio_tracks`。
 
 ### 2. `add_animation_track`
-向当前工程追加新轨道。
-- 通用参数：`id`、`name`、`kind`、`z_index`（越大越靠前）、`parent_id`（父组继承）、`parallax_factor`（景深视差）、`screen_space`（锁屏字幕/标题）、`blend_mode`（`src_over` / `multiply` / `screen` / `add`）、`transform`（`tx`/`ty`/`sx`/`sy`/`rotation_deg`/`opacity`）、`effects`（`blur_px`、`glow`、`light_sweep`、`drop_shadow`、`motion_blur_shutter`）。
-- 常用 `kind`：
-  - `group`：层级父组容器。
-  - `static_shapes`：纯矢量多边形/圆/渐变多边形（`GradientPolygon`）轨道。
-  - `vector_morph`：闭合/开放轮廓连续形变轨道；关键帧支持 `easing`（默认 `Linear`，可设为 `EaseInOutCubic` 等缓动曲线），Rust API 提供 `morph_droplet` / `morph_seed` / `morph_lotus_petal` / `morph_flying_bird` / `morph_full_moon` 内置有机轮廓助手。
-  - `rigged`：2D 矢量/网格骨骼绑定轨道（支持两骨 IK、FABRIK、弹簧骨链与双足接地锁定）。
-  - `bitmap_rgba` / `bitmap_sequence`：位图贴图与序列帧轨道（可通过 `NativePaintCanvas` 直接调用 `yanshi-render` 毛笔/水彩/油画笔刷离屏绘制并接入）。
-  - `text`：横排/竖排 CJK 与西文排版轨道（注意：视觉字高约为名义 `font_size` 的 0.65–0.85×，视字体 ascent/descent 而定，建议导出联系表目检）。
-  - `gobo_shadow`：光影投影轨道（`TreeCanopy` / `WindowBlinds` / `ChainLinkFence` / `DiagonalBars`）；Rust API 提供 `Track::gobo_shadow_styled(id, z, w, h, pattern, angle_deg, spacing_px, intensity, softness_px, shadow_color)` 显式控制强度、柔边模糊与影色。
-  - `ink_physics`、`particles`、`smoke_flow`、`water_reflection`、`cel_fx`、`impact_frame`、`volumetric_rays`。
+向工程追加或更新轨道。单轨模式必须传 `track_id`；已存在的轨道省略 `kind` 时做增量更新并保留关键帧。`tracks` 数组可批量增改，并可同时更新 `post_process` 和 `camera_keyframes`。
+- 所有参数都可写在顶层，也可放进 `params: {...}`；同名时顶层优先。
+- 结构：`name`、`kind`、`z_index`（越大越靠前，默认 10）、`parent_id`（支持 `rig_track_id::bone_id`，或配 `parent_bone_id`）、`visible`、`depth`、`parallax_factor`、`screen_space`（锁定屏幕空间，适合标题和字幕）、`blend_mode`（`src_over`、`multiply`、`screen`、`add`、`overlay`、`soft_light`、`darken`、`lighten`、`color_dodge`、`color_burn`、`hard_light`、`difference`）。
+- 时间：`in_frame`、`out_frame`、`exposure`（`on_ones` / `on_twos` / `on_threes` 或整数拍数）、`time_remap`（`[[out_frame, src_frame], ...]` 或 `[{frame, source_frame, easing?}]`）、`extrapolation`（`clamp` / `loop` / `ping_pong`）。
+- 变换与动效：`transform: {tx, ty, sx, sy, rot_deg, pivot_x, pivot_y, opacity}`、内联 `keyframes`、`preserve_keyframes`、`motion_path`、`oscillate`、`wind_warp`、`reveal_mask`（`wipe_right`、`wipe_left`、`wipe_down`、`wipe_up`、`iris_circle`、`scroll_unroll`、`clock_wipe`、`diagonal_wipe`、`blinds_horizontal`）。
+- 遮罩：`matte_track_id`、`matte_inverted`、`matte_feather_px`、`matte_mode`（`alpha` / `luma`）。
+- 特效 `effects`：`drop_shadow`、`glow`、`blur_px`、`light_sweep`、`reflection`、`boil_px`、`trim_start_frame` / `trim_end_frame`、`motion_blur_shutter`、`perceptual_scale`、`perspective`、`mesh_warp`、`afterimage_count`、`turbulence_amp`、`tint_color`、`rim_light`、`cast_shadow`、`color_adjust`、`chroma_key`、`smear`、`light_wrap`、`pixelate_px`、`rgb_split_px` 等。
+- 操作：`clone_from_track_id`（配 `time_offset`、`time_scale`、`reverse_keyframes`）复制轨道；`remove: true` 删除轨道。
+- 直接捕获位图：`from_canvas: true`、`from_layer_id`（配 `auto_crop`）、`image_path`（配 `crop_rect`、`dst_rect`、`remove_bg`）。
 
-### 3. `set_animation_keyframes`
-为指定轨道的 `transform`、`opacity`、骨骼角度或相机通道写入关键帧与缓动（`Linear`、`EaseInOutCubic`、`EaseOutBack`、`CubicBezier`、`Spring` 等）。
-- 帧号支持整数帧或秒数字符串（如 `"1.5s"`）；坐标支持像素或相对画布百分比。
+| `kind` | 主要参数 |
+|---|---|
+| `group` | 层级父组，无专属参数 |
+| `static_shapes` | `shapes`：`circle`、`ellipse`、`rect`、`rounded_rect`、`polygon`、`polyline`、`ring`、`arc`、`brush_stroke`、`tapered_stroke` |
+| `cel_sequence` | `cels: [{hold, shapes}]`、`loop_mode` |
+| `vector_morph` | `morph_keyframes: [{frame, points, fill, stroke?, stroke_width?, easing?: {kind}}]`、`closed` |
+| `gradient` | `gradient_kind`（`linear`、`linear_oklch`、`radial`、`radial_oklch`）、`angle_deg`、`center_x`、`center_y`、`radius`、`stops` |
+| `text` | `text`、`x`、`y`、`font_size`、`font_family`、`font_path`、`color`、`stroke_color`、`stroke_width`、`align`、`vertical`、`letter_spacing`、`line_height`、`max_width`、`typewriter`、`typewriter_start_frame`、`typewriter_chars_per_sec`、`stagger_mode`、`stagger_start_frame`、`stagger_delay_frames`、`path_points`、`fill_gradient`、`gradient_angle_deg`、`outer_stroke_color`、`outer_stroke_width`、`skew_x_deg` |
+| `subtitle` | `srt_path` 或 `srt_content`、`font_size`、`secondary_font_size`、`font_family`、`font_path`、`color`、`secondary_color`、`stroke_color`、`stroke_width`、`bg_box_color`、`bottom_margin_px`、`line_spacing` |
+| `bitmap_rgba` | `file_path`、`width`、`height` |
+| `bitmap_sequence` | `frame_paths`（别名 `paths`）或 `frames_dir`（别名 `dir_path`）、`hold`、`start_frame_offset`、`loop_mode` |
+| `cel_sheet` | `sheet_path` 或 `sheet_paths`、`cols`、`rows`、`background_path`、`xsheet` 或 `waypoints`、`cel_cycle`、`hold`、`inbetween_frames`、`loop_mode`。另有抠像、接触阴影、环境光、前景 BOOK、镜头推拉和 B 层道具（`prop_sheet_path`、`prop_keyframes`）等细分参数 |
+| `motion_bridge` | `frame_paths`、`background_path`、`n_between`、`transition_mode`（`opaque_sigmoid`、`smear_handoff`、`stepped_cel`、`linear`）、`anchor_mode`、`diff_thresh`、`feather_px`、`min_component_area`、`max_components`、`stride_bob_px`、`lean_deg`、`hold_start_frames`、`hold_end_frames`、`loop_mode` |
+| `video_clip` | `video_path`（别名 `path`）、`trim_in_sec`（别名 `trim_start_sec`）、`speed`、`source_fps`、`loop_mode` |
+| `slot_switch` | `slots: [{name, file_path? \| shapes?}]` 或 `{name: {asset_kind, ...}}`、`cues: [{frame, slot}]`、`default_slot` |
+| `precomp` | `project`（完整工程 JSON）、`time_offset_frames`、`time_scale`、`clip_rect` |
+| `rigged` | `rig`（`Rig2D` 对象）；或 `spine_json_path`、`spine_animation`、`spine_images_dir`、`spine_atlas_path`、`spine_fps`、`spine_origin_x`、`spine_origin_y`、`spine_scale`；或 `skelform_json_path`、`skelform_animation`、`skelform_texture_dir`。配合 `rig` 可注入 `gait_style`、`gait_bone_map`、`gait_cycle_frames`、`gait_bounce_scale`、`gait_include_arms` 与 `bvh_path`、`bvh_axis`、`bvh_fps`、`bvh_bone_map` |
+| `puppet_25d` | `inochi2d_path`、`puppet` 或 `from_doc_layers`、`layer_ids`、`mesh_cols`、`mesh_rows`、`breath_cycle_sec`、`blink_at_secs` |
+| `npr3d_clip` | `vrm_path`、`action_preset`、`fov_deg`、`duration_sec` |
+| `ink_physics` | `seed`、`paper_kind`、`live_wet_bloom`、`bloom_substeps_per_frame`、`advection_px_per_frame`、`strokes` |
+| `particles` | `particle_kind`、`count`、`color`、`secondary_color`、`min_size`、`max_size`、`speed_px_per_sec`、`drift_x`、`drift_y`、`region`、`gravity_y`、`turbulence_amp`、`turbulence_freq`、`sprite_path`、`sprite_b64`、`spin_deg_per_sec`、`seed` |
+| `point_light` | `x`、`y`、`radius`、`color`、`intensity`、`intensity_keyframes`、`flicker_hz`、`flicker_amp`、`falloff_power` |
+| `smoke_flow` | `primary_color`、`secondary_color`、`flow_x`、`flow_y`、`scale`、`turbulence`、`density`、`region` |
+| `volumetric_rays` | `origin_x`、`origin_y`、`angle_deg`、`spread_deg`、`ray_count`、`length`、`color`、`intensity`、`shimmer_hz`、`dust_strength`，或放进 `rays` 对象 |
+| `gobo_shadow` | `pattern`（`chain_link_fence`、`window_blinds`、`tree_canopy`、`diagonal_bars`）、`angle_deg`、`spacing_px`、`bar_width_px`、`softness_px`、`shadow_color`、`drift_speed` |
+| `rain_glass` | `drop_count`、`speed`、`streak_length`、`refraction_tint`、`bokeh_tint`、`intensity` |
+| `water_reflection` | `horizon_y`、`ripple_amp`、`ripple_freq`、`ripple_speed`、`tint`、`reflection_strength`、`sheen_strength` |
+| `cel_fx` | `fx_kind`（`cel_smoke`、`cel_lightning`、`cel_sparks`、`yutapon_cubes`、`slash_arc`）、`start_frame`、`duration_frames`、`lit_color`、`shade_color`、`outline_color`、`count`、`scale` |
+| `impact_frame` | `trigger_frames`、`duration_frames`、`style`（`black_white_radial`、`inverted_flash`、`crimson_burst`）、`ray_count`、`opacity` |
+| `procedural_gauge` | `gauge_kind`（`vu_meter`、`rotary_knob`、`oscilloscope`、`progress_bar`）、`x`、`y`、`width`、`height`、`value`、`value_keyframes`、`primary_color`、`accent_color`、`bg_color`、`outline_color` |
+| `cable` | `x0`、`y0`、`x1`、`y1`、`sag_px`、`sway_amp`、`sway_hz`、`thickness`、`color`、`outline_color` |
 
-### 4. `export_animation`
-将动画工程合成渲染并导出为视频、动图或联系表（Contact Sheet）。
-- 支持格式：`.mp4`（H.264 `yuv420p`）、`.webm`（VP9 Alpha）、`.mov`（ProRes 4444 Alpha）、`.gif`、`.apng` 与 PNG 序列目录。
-- 导出前可通过 `audit_project_diagnostics` 检查文字越界/重叠与 `heavy_tracks`（包含 `ink_physics`、`gobo_shadow`、`smoke_flow_fullscreen`、`volumetric_rays`、高粒子数与运动模糊）。
+- `stagger_mode`：`none`、`fade_up`、`pop_scale`、`slide_left`、`clip_slide_up`、`word_fade_up`、`word_clip_slide_up`、`line_clip_slide_up`、`ink_brush_reveal`、`wave_bounce`。
+- `particle_kind`：`water_ripple`、`ink_mist`、`petal`、`sparkle`、`bokeh`、`bubble`、`speed_lines`、`custom_sprite`、`rain`、`snow`、`comic_impact`、`ember`、`confetti`。
+- `gait_style`：`winter_human_walk`、`williams_brisk_walk`、`cartoon_sneak`、`cartoon_run`。
+- `loop_mode`：`hold_last`、`loop`、`ping_pong`。
+- 字体：主字体缺少某个字形时，会自动回退到内置的 Inter 或系统中文字体。视觉字高约为名义 `font_size` 的 0.65–0.85 倍，建议导出联系表目检。
+
+### 3. `set_animation_keyframe`
+为轨道、元素组或相机写入关键帧。
+- 单帧：`target`（轨道 ID 或 `camera`）加 `frame`；批量：`keyframes: [{target?, frame, ...}]`。`clear: true` 会先清空该目标的已有关键帧。
+- 轨道变换：`tx`、`ty`、`sx`、`sy`、`rot_deg`、`skew_x_deg`、`skew_y_deg`、`pivot_x`、`pivot_y`、`opacity`、`reveal_progress`，也可放进 `transform`。
+- 相机（`target: "camera"`）：`x`、`y`、`zoom`、`rotation_deg`、`focus_depth`、`dof_strength`、`camera_preset`、`add_shake`、`clear_shakes`、`handheld_amp_px`、`handheld_freq_hz`，以及跟拍 `follow_track_id`、`follow_damping`、`follow_deadzone_px`、`follow_offset_x`、`follow_offset_y`、`follow_weight`、`clear_follow`。
+- 角色：`rigged` 轨道用 `bone_angles`、`bone_offsets`、`ik_targets`；`puppet_25d` 轨道用 `puppet_params` 或 `param_id` 加 `value` / `value_y`。
+- 整体调整：`extrapolation`、`time_scale`、`time_offset`、`reverse_keyframes`；`snap_to_bpm` 把全工程关键帧吸附到节拍网格，可配 `bpm_offset_sec`、`bpm_subdivision`、`beats_per_bar`、`add_beat_markers`。
+- `easing`：`step`、`linear`，以及 `ease_in_*`、`ease_out_*`、`ease_in_out_*`（`quad`、`cubic`、`sine`、`quart`、`quint`、`circ`、`expo`、`back`）、`ease_out_elastic`、`bounce`、`ease_in_out_bounce`、`apple_ease`、`spring`、`spring_snappy`、`spring_bouncy`、`spring_gentle`、`steps:N`。也可传对象 `{kind: "cubic_bezier", x1, y1, x2, y2}`、`{kind: "spring", stiffness, damping}` 或 `{kind: "steps", count, jump_start}`。
+
+### 4. `add_animation_ink_stroke`
+向 `track_id` 指定的 `ink_physics` 轨道追加笔触。单笔用 `points: [[x, y, pressure?], ...]`，批量用 `strokes`。可配 `start_frame`、`draw_frames`（大于 1 时逐帧行笔）、`size_px`、`brush_name`、`pigment_type`、`tip_rgb`、`belly_rgb`、`tip_ink`、`belly_ink`、`water`、`evolve_steps`、`tilt_x`、`tilt_y`、`asymmetric_feather`、`po_mo_wet_gate`、`use_reservoir`。
+
+### 5. `get_animation_state`
+返回工程摘要、轨道树和 `diagnostics`（`layout_warnings`、`heavy_tracks`、`performance_grade`）。`include_json: true` 附带完整工程 JSON，`save_path` 另存工程文件，`sync_doc_layers: true` 重新同步来自文档图层的位图，`audit_collisions: true` 追加像素级遮挡检查。
+
+### 6. `render_animation_frame`
+渲染 `frame` 处的单帧。默认可内联返回 base64 PNG（`want_image: false` 关闭），也可用 `output_path` 落盘。`onion_skin: true` 叠加洋葱皮；`contact_sheet: true` 或 `smart_contact_sheet: true` 生成联系表，可配 `samples`、`cols`、`thumb_max_w`。
+
+### 7. `export_animation_video`
+渲染并导出成片，必须提供 `path` 或 `output_path`。
+- `format`：`mp4`、`hevc`、`webm`（透明 VP9）、`prores`（透明 ProRes 4444）、`gif`、`apng`、`webp`、`png_sequence`、`otio`、`jianying`；缺省按文件后缀推断。视频和动图导出需要系统中有 `ffmpeg`。
+- 画质与范围：`scale`、`crf`（默认 18）、`draft`、`video_bitrate_kbps`、`hw_encoder`、`motion_blur_samples`、`shutter_angle_deg`、`start_frame`、`end_frame`、`onion_skin`。
+- 音频：`audio_path`（别名 `bgm_path`）配 `audio_volume`、`audio_loop`、`audio_fade_in_sec`、`audio_fade_out_sec`；多轨用 `audio_tracks`；程序化音效用 `auto_foley`、`foley_ambience`、`foley_cues`；`audio_target_lufs` 统一响度。
+- 质检：`qa_sheet_path` 同时输出带标签的 QA 接触表，`qa_tile_w` 控制单格宽度。
+- 多镜头串片：`shot_sequence: {title?, width?, height?, fps?, shots: [...], global_subtitle?}`。每个镜头通过 `doc_id`、`project_path` 或 `project` 指定工程，可加 `trim_start_frame`、`trim_end_frame`、`speed_scale`、`reverse`、`transition_out`、`cross_transition`（或 `cross_transition_out`）和 `cross_transition_frames`。`cross_transition` 可选 `cross_dissolve`、`wipe_left`、`wipe_right`、`wipe_up`、`wipe_down`、`push_left`、`push_right`、`ink_wash_dissolve`、`zoom_in`、`slide_over_left`、`luma_fade`、`glitch_cut`。串片支持 `mp4`、`hevc`、`webm`、`prores`、`webp` 和 `png_sequence`，镜头缓存目录由 `cache_dir` 指定。
+- `otio`：每条可见轨道生成一个片段并带素材引用。视频、位图、序列帧和字幕文件引用原始文件，内联位图写成同级 `<文件名>_media/` 下的 PNG；程序化绘制的轨道记为 `GeneratorReference`，需另配成片或序列帧使用。音频素材会作为音轨写入。
+
+### 仅 Rust API 提供的能力
+`Camera2D::dolly_zoom`、`Camera2D::whip_pan`、`Camera2D::ken_burns`、`Camera2D::rack_focus`、`AnimationProject::trim_range`、`AnimationProject::time_scale`、`import_svg_as_tracks`、`NativePaintCanvas`、`cel_rig` 模块、`Track::gobo_shadow_styled`，以及 `morph_droplet`、`morph_seed`、`morph_lotus_petal`、`morph_flying_bird`、`morph_full_moon` 等形变轮廓助手目前只在 `yanshi-animation` 的 Rust API 中提供。

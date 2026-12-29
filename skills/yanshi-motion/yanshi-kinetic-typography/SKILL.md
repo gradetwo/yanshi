@@ -9,7 +9,7 @@ description: Kinetic typography craft for Yanshi MCP — baseline-clipped reveal
    - Use `stagger_mode: "clip_slide_up"` for hero headlines, `"word_clip_slide_up"` for punchy multi-word mottos, and `"line_clip_slide_up"` for stacked lyric/spec cards.
    - Keep `stagger_delay_frames` between `0.7` and `1.4` for character reveals, and `2.5–4.0` for word reveals at 24fps.
 2. **Text on a Path**:
-   - Supply `path_points: [[x0, y0], ...]` on `TrackKind::Text` for arched badges, circular orbital labels, or organic wave titles.
+   - Supply `path_points: [[x0, y0], ...]` to `add_animation_track(kind: "text")` for arched badges, circular orbital labels, or organic wave titles.
 3. **Typography as Alpha Matte (`text_as_mask`)**:
    - Set the headline text track `visible: false`, then bind `matte_track_id` on an underlying `linear_oklch` / `radial_oklch` gradient or animated video track.
 4. **Hierarchy & Safe Areas**:

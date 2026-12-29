@@ -497,7 +497,7 @@ pub fn export_shot_sequence(
         }
         _ => {
             return Err(ExportError::Png(
-                "多镜头串片当前支持 MP4 / WebM Alpha / ProRes 4444 / PNG 序列".into(),
+                "多镜头串片当前支持 MP4（H.264 / HEVC）/ WebM Alpha / ProRes 4444 / 动态 WebP / PNG 序列".into(),
             ));
         }
     }

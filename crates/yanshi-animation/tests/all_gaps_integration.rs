@@ -237,6 +237,7 @@ fn test_all_new_tracks_and_vfx_render_distinct_frames() {
             local_y: 110.0,
             length: 40.0,
             angle_deg: AnimTrack {
+                extrapolation: Default::default(),
                 default_value: -90.0,
                 keyframes: vec![
                     Keyframe {
@@ -380,6 +381,7 @@ fn test_all_new_tracks_and_vfx_render_distinct_frames() {
         },
     );
     t_txt.transform = AnimTrack {
+        extrapolation: Default::default(),
         default_value: Transform2D::default(),
         keyframes: vec![
             Keyframe {
@@ -498,6 +500,11 @@ fn test_shot_sequence_disk_cache_hits_on_second_run() {
         fps: 12,
         shots: vec![
             ShotClip {
+                cross_transition_out: None,
+                trim_start_frame: None,
+                trim_end_frame: None,
+                speed_scale: 1.0,
+                reverse: false,
                 id: "s1".to_owned(),
                 name: "shot 1".to_owned(),
                 project: Some(make_project("s1", 160, 90, 12, 6, [25, 45, 95, 255])),
@@ -510,6 +517,11 @@ fn test_shot_sequence_disk_cache_hits_on_second_run() {
                 }),
             },
             ShotClip {
+                cross_transition_out: None,
+                trim_start_frame: None,
+                trim_end_frame: None,
+                speed_scale: 1.0,
+                reverse: false,
                 id: "s2".to_owned(),
                 name: "shot 2".to_owned(),
                 project: Some(make_project("s2", 160, 90, 12, 6, [95, 25, 45, 255])),
@@ -604,6 +616,7 @@ fn test_polish_effects_point_light_keyframes_and_letterbox_riso_scanlines() {
             color: [255, 180, 60, 255],
             intensity: 0.0,
             intensity_keyframes: Some(AnimTrack {
+                extrapolation: Default::default(),
                 default_value: 0.0,
                 keyframes: vec![
                     Keyframe { frame: 0.0, value: 0.0, easing: Easing::Linear },
@@ -2028,6 +2041,7 @@ fn svg_import_groups_and_gradient_polygon_render_animated_frames() {
     tf1.tx += 90.0;
     tf1.rot_deg = -14.0;
     crane.transform = AnimTrack {
+        extrapolation: Default::default(),
         default_value: tf0,
         keyframes: vec![
             Keyframe::new(0.0, tf0, Easing::Linear),
