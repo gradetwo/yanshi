@@ -209,26 +209,42 @@ pub fn estimate_clean_background(frames: &[&[u8]], w: u32, h: u32) -> Option<Vec
             let start_px = ti * chunk_px;
             let count_px = out_chunk.len() / 4;
             s.spawn(move || {
-                let mut rs = vec![0u8; n_frames];
-                let mut gs = vec![0u8; n_frames];
-                let mut bs = vec![0u8; n_frames];
-                let mid = n_frames / 2;
-                for local_i in 0..count_px {
-                    let p = (start_px + local_i) * 4;
-                    for fi in 0..n_frames {
-                        let f = frames[fi];
-                        rs[fi] = f[p];
-                        gs[fi] = f[p + 1];
-                        bs[fi] = f[p + 2];
+                if n_frames == 3 {
+                    let (f0, f1, f2) = (frames[0], frames[1], frames[2]);
+                    #[inline]
+                    fn med3(a: u8, b: u8, c: u8) -> u8 {
+                        a.max(b).min(c).max(a.min(b))
                     }
-                    rs.select_nth_unstable(mid);
-                    gs.select_nth_unstable(mid);
-                    bs.select_nth_unstable(mid);
-                    let di = local_i * 4;
-                    out_chunk[di] = rs[mid];
-                    out_chunk[di + 1] = gs[mid];
-                    out_chunk[di + 2] = bs[mid];
-                    out_chunk[di + 3] = 255;
+                    for local_i in 0..count_px {
+                        let p = (start_px + local_i) * 4;
+                        let di = local_i * 4;
+                        out_chunk[di] = med3(f0[p], f1[p], f2[p]);
+                        out_chunk[di + 1] = med3(f0[p + 1], f1[p + 1], f2[p + 1]);
+                        out_chunk[di + 2] = med3(f0[p + 2], f1[p + 2], f2[p + 2]);
+                        out_chunk[di + 3] = 255;
+                    }
+                } else {
+                    let mut rs = vec![0u8; n_frames];
+                    let mut gs = vec![0u8; n_frames];
+                    let mut bs = vec![0u8; n_frames];
+                    let mid = n_frames / 2;
+                    for local_i in 0..count_px {
+                        let p = (start_px + local_i) * 4;
+                        for fi in 0..n_frames {
+                            let f = frames[fi];
+                            rs[fi] = f[p];
+                            gs[fi] = f[p + 1];
+                            bs[fi] = f[p + 2];
+                        }
+                        rs.select_nth_unstable(mid);
+                        gs.select_nth_unstable(mid);
+                        bs.select_nth_unstable(mid);
+                        let di = local_i * 4;
+                        out_chunk[di] = rs[mid];
+                        out_chunk[di + 1] = gs[mid];
+                        out_chunk[di + 2] = bs[mid];
+                        out_chunk[di + 3] = 255;
+                    }
                 }
             });
         }
@@ -241,7 +257,7 @@ fn separable_box_blur(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32
     if radius == 0 || w == 0 || h == 0 {
         return src.to_vec();
     }
-    let r = radius.min(8);
+    let r = radius.min(32);
     let mut tmp = vec![0.0f32; w * h];
     let mut dst = vec![0.0f32; w * h];
 
@@ -554,11 +570,12 @@ fn composite_sprite_transformed(
 
     let max_lx = local_ax.max(sp.width as f32 - local_ax) * scale_x.abs();
     let max_ly = local_ay.max(sp.height as f32 - local_ay) * scale_y.abs();
-    let rad_bound = (max_lx * max_lx + max_ly * max_ly).sqrt() + 4.0;
-    let bx0 = (dst_ax - rad_bound).floor().max(0.0) as u32;
-    let by0 = (dst_ay - rad_bound).floor().max(0.0) as u32;
-    let bx1 = (dst_ax + rad_bound).ceil().min(dst_w as f32 - 1.0).max(0.0) as u32;
-    let by1 = (dst_ay + rad_bound).ceil().min(dst_h as f32 - 1.0).max(0.0) as u32;
+    let rx = max_lx * cos_r.abs() + max_ly * sin_r.abs() + 3.0;
+    let ry = max_lx * sin_r.abs() + max_ly * cos_r.abs() + 3.0;
+    let bx0 = (dst_ax - rx).floor().max(0.0) as u32;
+    let by0 = (dst_ay - ry).floor().max(0.0) as u32;
+    let bx1 = (dst_ax + rx).ceil().min(dst_w as f32 - 1.0).max(0.0) as u32;
+    let by1 = (dst_ay + ry).ceil().min(dst_h as f32 - 1.0).max(0.0) as u32;
 
     for y in by0..=by1 {
         let dy = y as f32 - dst_ay;
