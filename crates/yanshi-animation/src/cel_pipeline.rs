@@ -440,18 +440,38 @@ fn process_single_cell(
         }
     }
 
-    // 清除手臂/帽檐/双腿围成的封闭纯白背景空洞（如举手护帽时臂弯里的纯白底），
-    // 同时通过极严纯白均值阈值（>= 251）保护带灰蓝阴影折痕的白围裙与白袜！
+    // 清除手臂/帽檐/双腿围成的封闭背景纸底空洞：
+    // 1. 直接从外圈漫水区采样真实底纸色 (bg_r, bg_g, bg_b)（兼容纯白 #FFFFFF 与微暖纸底 #FAF9F6）；
+    // 2. 对比封闭白区与真实底纸的 L_inf 色差，彻底清除两腿/臂弯间 100% 纸底空洞，同时保护带阴影折痕的白围裙与白袜；
+    // 3. 清除空洞后向邻接近白抗锯齿边扩张 1px，避免腿缝内侧留白边。
     {
+        let (mut sr, mut sg, mut sb, mut scnt) = (0u64, 0u64, 0u64, 0u64);
+        for i in (0..n).step_by(4) {
+            if is_bg[i] && cell[i * 4 + 3] >= 200 {
+                sr += cell[i * 4] as u64;
+                sg += cell[i * 4 + 1] as u64;
+                sb += cell[i * 4 + 2] as u64;
+                scnt += 1;
+            }
+        }
+        let (bg_r, bg_g, bg_b) = if scnt > 0 {
+            ((sr / scnt) as i16, (sg / scnt) as i16, (sb / scnt) as i16)
+        } else {
+            (254i16, 254i16, 254i16)
+        };
+        let bg_luma = ((bg_r + bg_g + bg_b) / 3) as u64;
+
         let mut vis_w = vec![false; n];
+        let mut removed_holes: Vec<usize> = Vec::new();
         for start in 0..n {
             if vis_w[start] || is_bg[start] {
                 continue;
             }
             let sp = start * 4;
-            let smn = cell[sp].min(cell[sp + 1]).min(cell[sp + 2]);
-            let smx = cell[sp].max(cell[sp + 1]).max(cell[sp + 2]);
-            if smn < 248 || smx - smn > 5 {
+            let dr = (cell[sp] as i16 - bg_r).abs();
+            let dg = (cell[sp + 1] as i16 - bg_g).abs();
+            let db = (cell[sp + 2] as i16 - bg_b).abs();
+            if dr.max(dg).max(db) > 8 {
                 continue;
             }
             vis_w[start] = true;
@@ -459,16 +479,16 @@ fn process_single_cell(
             q.push_back(start);
             let mut hole = Vec::new();
             let mut sum_luma = 0u64;
-            let mut pure_cnt = 0usize;
+            let mut close_cnt = 0usize;
             while let Some(idx) = q.pop_front() {
                 hole.push(idx);
                 let pp = idx * 4;
-                let r = cell[pp];
-                let g = cell[pp + 1];
-                let b = cell[pp + 2];
-                sum_luma += (r as u64 + g as u64 + b as u64) / 3;
-                if r >= 250 && g >= 250 && b >= 250 {
-                    pure_cnt += 1;
+                let r = cell[pp] as i16;
+                let g = cell[pp + 1] as i16;
+                let b = cell[pp + 2] as i16;
+                sum_luma += ((r + g + b) / 3) as u64;
+                if (r - bg_r).abs().max((g - bg_g).abs()).max((b - bg_b).abs()) <= 6 {
+                    close_cnt += 1;
                 }
                 let y = idx / cw;
                 let x = idx % cw;
@@ -482,9 +502,10 @@ fn process_single_cell(
                         let ni = ny * cw + nx;
                         if !vis_w[ni] && !is_bg[ni] {
                             let np = ni * 4;
-                            let nmn = cell[np].min(cell[np + 1]).min(cell[np + 2]);
-                            let nmx = cell[np].max(cell[np + 1]).max(cell[np + 2]);
-                            if nmn >= 246 && nmx - nmn <= 6 {
+                            let ndr = (cell[np] as i16 - bg_r).abs();
+                            let ndg = (cell[np + 1] as i16 - bg_g).abs();
+                            let ndb = (cell[np + 2] as i16 - bg_b).abs();
+                            if ndr.max(ndg).max(ndb) <= 9 {
                                 vis_w[ni] = true;
                                 q.push_back(ni);
                             }
@@ -492,12 +513,31 @@ fn process_single_cell(
                     }
                 }
             }
-            // 只有面积适中且 90% 以上为无阴影纯白纸底的封闭区才判定为背景孔洞
-            if hole.len() >= 18 && hole.len() <= (n / 8) {
+            // 面积适中且 72%+ 像素紧密匹配真实外底纸色的封闭区域判定为腿缝/臂弯背景空洞
+            if hole.len() >= 16 && hole.len() <= (n / 8) {
                 let avg = sum_luma / hole.len() as u64;
-                if avg >= 251 && pure_cnt * 100 >= hole.len() * 88 {
+                if avg + 5 >= bg_luma && close_cnt * 100 >= hole.len() * 72 {
                     for idx in hole {
                         is_bg[idx] = true;
+                        removed_holes.push(idx);
+                    }
+                }
+            }
+        }
+        // 清除孔洞后向邻接近白抗锯齿边扩张 1px，彻底消除腿缝内侧浅白残边
+        for idx in removed_holes {
+            let y = idx / cw;
+            let x = idx % cw;
+            for (nx, ny) in [
+                (x.wrapping_sub(1), y),
+                (x + 1, y),
+                (x, y.wrapping_sub(1)),
+                (x, y + 1),
+            ] {
+                if nx < cw && ny < ch {
+                    let ni = ny * cw + nx;
+                    if !is_bg[ni] && is_white[ni] {
+                        is_bg[ni] = true;
                     }
                 }
             }
@@ -2757,5 +2797,46 @@ mod tests {
         assert!(cnt > 60.0, "midpoint cel should preserve solid area");
         let cx = sum_x / cnt;
         assert!((cx - 15.5).abs() < 2.5, "midpoint centroid should be centered near 15.5, got {cx}");
+    }
+
+    #[test]
+    fn enclosed_leg_gap_matching_warm_paper_is_removed_while_shaded_apron_is_preserved() {
+        let (sw, sh) = (48u32, 48u32);
+        // Slightly warm paper background (254, 254, 252) like real cel sheets
+        let mut sheet = vec![0u8; (sw * sh * 4) as usize];
+        for px in sheet.chunks_exact_mut(4) {
+            px[0] = 254; px[1] = 254; px[2] = 252; px[3] = 255;
+        }
+        // Draw dark character silhouette (8..40, 8..40)
+        for y in 8..40 {
+            for x in 10..38 {
+                let i = ((y * sw + x) * 4) as usize;
+                sheet[i] = 60; sheet[i + 1] = 110; sheet[i + 2] = 190; sheet[i + 3] = 255;
+            }
+        }
+        // Shaded white apron inside torso (x=14..34, y=12..22): RGB (242, 244, 246) -> MUST stay opaque!
+        for y in 12..22 {
+            for x in 14..34 {
+                let i = ((y * sw + x) * 4) as usize;
+                sheet[i] = 242; sheet[i + 1] = 244; sheet[i + 2] = 246; sheet[i + 3] = 255;
+            }
+        }
+        // Enclosed paper gap between legs (x=20..28, y=28..36): RGB (253, 253, 251) -> MUST become transparent!
+        for y in 28..36 {
+            for x in 20..28 {
+                let i = ((y * sw + x) * 4) as usize;
+                sheet[i] = 253; sheet[i + 1] = 253; sheet[i + 2] = 251; sheet[i + 3] = 255;
+            }
+        }
+        let cfg = CelSheetSliceConfig { cols: 1, rows: 1, ..Default::default() };
+        let cels = slice_cel_sheet_rgba(&sheet, sw, sh, &cfg);
+        assert_eq!(cels.len(), 1);
+        let cel = &cels[0];
+        // Apron center (x=14, y=9 in cropped cel) must remain opaque
+        let apron_i = ((9 * cel.width + 14) * 4) as usize;
+        assert_eq!(cel.rgba[apron_i + 3], 255, "shaded white apron must remain opaque");
+        // Leg gap center (x=14, y=24 in cropped cel) must be transparent (alpha == 0)!
+        let gap_i = ((24 * cel.width + 14) * 4) as usize;
+        assert_eq!(cel.rgba[gap_i + 3], 0, "enclosed leg gap matching outer paper must be removed");
     }
 }
