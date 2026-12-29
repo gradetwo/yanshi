@@ -863,10 +863,8 @@ impl InkPhysicsWorld {
         }
         let canvas = self.canvas_physical_spec();
         // 始终以 req.size_px 的物理毫米宽度作为笔宽基准，确保 MCP size 与画布尺度精确一致
-        if !cfg.max_width_mm.is_finite() || cfg.max_width_mm <= 0.0 {
-            let req_w_mm = canvas.px_to_mm(req.size_px.max(2.0)).clamp(0.4, 60.0);
-            cfg.max_width_mm = req_w_mm;
-        }
+        let req_w_mm = canvas.px_to_mm(req.size_px.max(2.0)).clamp(0.4, 60.0);
+        cfg.max_width_mm = req_w_mm;
         // 结合墨色强度调节颜料浓度（淡墨/清墨自然降低 pigment_strength）
         let ink_strength = req
             .fallback_tip_ink

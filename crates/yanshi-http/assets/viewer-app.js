@@ -8970,7 +8970,7 @@ async function commitShape() {
         }
         return;
       }
-      if (result && !result.ok && result.error_code === "stroke_failed") {
+      if (result && !result.ok && (result.error_code === "stroke_failed" || result.error === "not_implemented_locally" || result.error_code === "not_implemented_locally")) {
         log("SW 落笔失败 ⇒ 改用本地内核重画", "#c93");
         const painted = await paintBrushOffline({
           brush: brushName,
