@@ -4417,7 +4417,21 @@ fn composite_affine_layer(
     opacity: f32,
     blend_mode: BlendMode,
 ) {
-    let (bx0, by0, bx1, by1) = src_bbox.unwrap_or((0, 0, sw, sh));
+    if dw == 0
+        || dh == 0
+        || sw == 0
+        || sh == 0
+        || opacity <= 0.002
+        || dst.len() < (dw as usize) * (dh as usize) * 4
+        || src.len() < (sw as usize) * (sh as usize) * 4
+    {
+        return;
+    }
+    let (raw_bx0, raw_by0, raw_bx1, raw_by1) = src_bbox.unwrap_or((0, 0, sw, sh));
+    let bx0 = raw_bx0.min(sw);
+    let by0 = raw_by0.min(sh);
+    let bx1 = raw_bx1.min(sw);
+    let by1 = raw_by1.min(sh);
     if bx0 >= bx1 || by0 >= by1 {
         return;
     }
@@ -4532,45 +4546,72 @@ fn composite_affine_layer(
         return;
     }
 
+    const INV_255: f32 = 1.0 / 255.0;
     let sw_f = sw as f32;
     let sh_f = sh as f32;
+    let dx_start = x0 as f32 + 0.5;
+    let is_src_over = blend_mode == BlendMode::SrcOver;
+    let dwi = dw as usize;
 
     for y in y0..y1 {
         let dy = y as f32 + 0.5;
+        let (mut sx, mut sy) = inv.transform_point(dx_start, dy);
+        let dst_row = (y as usize) * dwi * 4;
         for x in x0..x1 {
-            let dx = x as f32 + 0.5;
-            let (sx, sy) = inv.transform_point(dx, dy);
-            if sx < 0.0 || sy < 0.0 || sx >= sw_f || sy >= sh_f {
-                continue;
+            if sx >= 0.0 && sy >= 0.0 && sx < sw_f && sy < sh_f {
+                let sample = sample_bilinear_rgba(src, sw, sh, sx - 0.5, sy - 0.5);
+                let sa = (sample[3] * INV_255) * opacity;
+                if sa > 0.002 {
+                    let off = dst_row + (x as usize) * 4;
+                    if is_src_over {
+                        if sa >= 0.998 {
+                            dst[off] = sample[0].round().clamp(0.0, 255.0) as u8;
+                            dst[off + 1] = sample[1].round().clamp(0.0, 255.0) as u8;
+                            dst[off + 2] = sample[2].round().clamp(0.0, 255.0) as u8;
+                            dst[off + 3] = 255;
+                            sx += inv.a;
+                            sy += inv.c;
+                            continue;
+                        }
+                        if dst[off + 3] == 255 {
+                            let inv_sa = 1.0 - sa;
+                            dst[off] = (sample[0] * sa + dst[off] as f32 * inv_sa)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                            dst[off + 1] = (sample[1] * sa + dst[off + 1] as f32 * inv_sa)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                            dst[off + 2] = (sample[2] * sa + dst[off + 2] as f32 * inv_sa)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                            sx += inv.a;
+                            sy += inv.c;
+                            continue;
+                        }
+                    }
+                    let da = dst[off + 3] as f32 * INV_255;
+                    let out_a = sa + da * (1.0 - sa);
+                    if out_a > 1e-5 {
+                        let inv_out = 1.0 / out_a;
+                        let da_rem = da * (1.0 - sa);
+                        for c in 0..3 {
+                            let sc = sample[c];
+                            let dc = dst[off + c] as f32;
+                            let mix_c = if is_src_over || da <= 0.001 {
+                                sc
+                            } else {
+                                let blended = blend_channel_mode(blend_mode, sc, dc);
+                                blended * da + sc * (1.0 - da)
+                            };
+                            let oc = (mix_c * sa + dc * da_rem) * inv_out;
+                            dst[off + c] = oc.clamp(0.0, 255.0).round() as u8;
+                        }
+                        dst[off + 3] = (out_a * 255.0).clamp(0.0, 255.0).round() as u8;
+                    }
+                }
             }
-            let sample = sample_bilinear_rgba(src, sw, sh, sx - 0.5, sy - 0.5);
-            let sa = (sample[3] / 255.0) * opacity;
-            if sa <= 0.002 {
-                continue;
-            }
-
-            let off = ((y * dw + x) as usize) * 4;
-            let da = dst[off + 3] as f32 / 255.0;
-            let out_a = sa + da * (1.0 - sa);
-            if out_a <= 1e-5 {
-                continue;
-            }
-            let inv_out = 1.0 / out_a;
-
-            for c in 0..3 {
-                let sc = sample[c];
-                let dc = dst[off + c] as f32;
-                let blended = blend_channel_mode(blend_mode, sc, dc);
-                // Porter-Duff 混合（若底图透明则退回 SrcOver）
-                let mix_c = if da > 0.001 {
-                    blended * da + sc * (1.0 - da)
-                } else {
-                    sc
-                };
-                let oc = (mix_c * sa + dc * da * (1.0 - sa)) * inv_out;
-                dst[off + c] = oc.clamp(0.0, 255.0).round() as u8;
-            }
-            dst[off + 3] = (out_a * 255.0).clamp(0.0, 255.0).round() as u8;
+            sx += inv.a;
+            sy += inv.c;
         }
     }
 }
@@ -4795,28 +4836,40 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 
 fn downsample_bilinear_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
     let mut dst = vec![0u8; (dw as usize) * (dh as usize) * 4];
-    let sx_scale = sw as f32 / dw.max(1) as f32;
-    let sy_scale = sh as f32 / dh.max(1) as f32;
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < (sw as usize) * (sh as usize) * 4 {
+        return dst;
+    }
+    let sx_scale = sw as f32 / dw as f32;
+    let sy_scale = sh as f32 / dh as f32;
+    let max_sx = (sw - 1) as f32;
+    let max_sy = (sh - 1) as f32;
+    let swi = sw as usize;
+    let dwi = dw as usize;
     for y in 0..dh {
-        let sy = ((y as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (sh.saturating_sub(1)) as f32);
+        let sy = ((y as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, max_sy);
         let y0 = sy.floor() as u32;
-        let y1 = (y0 + 1).min(sh.saturating_sub(1));
+        let y1 = (y0 + 1).min(sh - 1);
         let fy = sy - y0 as f32;
+        let inv_fy = 1.0 - fy;
+        let row0 = (y0 as usize) * swi * 4;
+        let row1 = (y1 as usize) * swi * 4;
+        let dst_row = (y as usize) * dwi * 4;
         for x in 0..dw {
-            let sx = ((x as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (sw.saturating_sub(1)) as f32);
+            let sx = ((x as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, max_sx);
             let x0 = sx.floor() as u32;
-            let x1 = (x0 + 1).min(sw.saturating_sub(1));
+            let x1 = (x0 + 1).min(sw - 1);
             let fx = sx - x0 as f32;
+            let inv_fx = 1.0 - fx;
 
-            let i00 = ((y0 * sw + x0) as usize) * 4;
-            let i10 = ((y0 * sw + x1) as usize) * 4;
-            let i01 = ((y1 * sw + x0) as usize) * 4;
-            let i11 = ((y1 * sw + x1) as usize) * 4;
-            let o = ((y * dw + x) as usize) * 4;
+            let i00 = row0 + (x0 as usize) * 4;
+            let i10 = row0 + (x1 as usize) * 4;
+            let i01 = row1 + (x0 as usize) * 4;
+            let i11 = row1 + (x1 as usize) * 4;
+            let o = dst_row + (x as usize) * 4;
             for c in 0..4 {
-                let top = src[i00 + c] as f32 * (1.0 - fx) + src[i10 + c] as f32 * fx;
-                let bot = src[i01 + c] as f32 * (1.0 - fx) + src[i11 + c] as f32 * fx;
-                dst[o + c] = (top * (1.0 - fy) + bot * fy).round().clamp(0.0, 255.0) as u8;
+                let top = src[i00 + c] as f32 * inv_fx + src[i10 + c] as f32 * fx;
+                let bot = src[i01 + c] as f32 * inv_fx + src[i11 + c] as f32 * fx;
+                dst[o + c] = (top * inv_fy + bot * fy).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -5177,12 +5230,20 @@ fn apply_post_process_in_place(
     };
 
     // 3. 单遍调色 + Bloom 叠加 + Filmic 色调映射 + 暗角 + 胶片微颗粒
+    const INV_255: f32 = 1.0 / 255.0;
     let contrast = pp.contrast.clamp(0.2, 2.5);
+    let do_contrast = (contrast - 1.0).abs() > 0.002;
     let sat = pp.saturation.clamp(0.0, 2.5);
+    let do_sat = (sat - 1.0).abs() > 0.002;
     let warmth = pp.warmth.clamp(-1.0, 1.0);
+    let do_warmth = warmth.abs() > 0.002;
     let vig = pp.vignette_strength.clamp(0.0, 1.0);
+    let do_vig = vig > 0.002;
     let soft = pp.vignette_softness.clamp(0.1, 1.0);
+    let vig_start = (1.0 - soft).clamp(0.0, 0.95);
+    let inv_vig_span = 1.0 / (1.42 - vig_start).max(0.05);
     let grain = pp.grain_strength.clamp(0.0, 0.25);
+    let do_grain = grain > 0.001;
     let filmic = pp.filmic_tone_map;
     let lut_str = pp.lut_strength.clamp(0.0, 1.0);
     let active_lut = if lut_str > 0.002 {
@@ -5191,9 +5252,51 @@ fn apply_post_process_in_place(
         None
     };
     let active_lut_ref = active_lut.as_ref();
+    let st_str = pp.split_tone_strength.clamp(0.0, 1.0);
+    let do_split_tone = st_str > 0.002 && (pp.shadows_tint.is_some() || pp.highlights_tint.is_some());
+    let shadows_rgb = pp.shadows_tint.map(|c| [f32::from(c[0]) * INV_255, f32::from(c[1]) * INV_255, f32::from(c[2]) * INV_255]);
+    let highlights_rgb = pp.highlights_tint.map(|c| [f32::from(c[0]) * INV_255, f32::from(c[1]) * INV_255, f32::from(c[2]) * INV_255]);
+    let do_posterize = pp.posterize_levels >= 2;
+    let posterize_lv = (pp.posterize_levels.clamp(2, 16) - 1) as f32;
+    let inv_posterize_lv = 1.0 / posterize_lv;
+    let hs = pp.halftone_strength.clamp(0.0, 1.0);
+    let do_halftone = hs > 0.001;
+    let halftone_inv_p = std::f32::consts::FRAC_1_SQRT_2 / pp.halftone_scale.clamp(3.0, 24.0);
+    let do_tint = pp.tint_rgba[3] > 0;
+    let tint_a = (f32::from(pp.tint_rgba[3]) * INV_255).clamp(0.0, 1.0);
+    let tint_r = f32::from(pp.tint_rgba[0]) * INV_255;
+    let tint_g = f32::from(pp.tint_rgba[1]) * INV_255;
+    let tint_b = f32::from(pp.tint_rgba[2]) * INV_255;
+    let target_hue_norm = pp.selective_hue_deg.map(|h_deg| h_deg.rem_euclid(360.0));
+    let sel_hue_tol = pp.selective_hue_tolerance.max(5.0);
+    let sel_bg_sat = pp.selective_bg_saturation.clamp(0.0, 1.0);
+    let ds = pp.dust_specks_strength.clamp(0.0, 1.0);
+    let do_dust = ds > 0.002;
+    let dust_step_mix = (((frame_seed / 2) as u64).wrapping_mul(1_442_695_040_888_963_407)) ^ pp.shake_seed;
+    let do_scanline = pp.scanline_strength > 0.002;
+    let scanline_dark = 1.0 - pp.scanline_strength.clamp(0.0, 1.0) * 0.34;
+    let fl = pp.exposure_flash.clamp(0.0, 1.0);
+    let do_flash = fl > 0.002;
     let seed_mix = (frame_seed.wrapping_mul(747_796_405)).wrapping_add(2_891_336_453);
 
-    if active_y0 < active_y1 {
+    let has_pixel_grade = bloom_buf.is_some()
+        || do_contrast
+        || do_sat
+        || do_warmth
+        || do_split_tone
+        || active_lut_ref.is_some()
+        || filmic
+        || do_vig
+        || do_grain
+        || do_posterize
+        || do_halftone
+        || do_tint
+        || target_hue_norm.is_some()
+        || do_dust
+        || do_scanline
+        || do_flash;
+
+    if has_pixel_grade && active_y0 < active_y1 {
         let row_bytes = wi * 4;
         let active_rows = (active_y1 - active_y0) as usize;
         let active_slice = &mut buf[(active_y0 as usize) * row_bytes..(active_y1 as usize) * row_bytes];
@@ -5202,220 +5305,211 @@ fn apply_post_process_in_place(
             for (local_y, row_slice) in band.chunks_exact_mut(row_bytes).enumerate() {
                 let y = start_y + local_y as u32;
                 let ny = (y as f32 + 0.5 - cy) * inv_cy;
-        for x in 0..w {
-            let off = (x as usize) * 4;
-            let mut r = row_slice[off] as f32 / 255.0;
-            let mut g = row_slice[off + 1] as f32 / 255.0;
-            let mut b = row_slice[off + 2] as f32 / 255.0;
+                let ny2 = ny * ny;
+                let row_grain_mix = y.wrapping_mul(668_265_263) ^ seed_mix;
+                let row_dust_mix = ((y as u64).wrapping_mul(668_265_263)) ^ dust_step_mix;
+                let scanline_row = do_scanline && (y & 1) == 1;
+                let bloom_y = bloom_ref.map(|&(bw, bh, _)| {
+                    let fy = ((y as f32 + 0.5) * 0.5 - 0.5).clamp(0.0, (bh - 1) as f32);
+                    let y0 = fy.floor() as usize;
+                    let y1 = (y0 + 1).min(bh - 1);
+                    let wy = fy - y0 as f32;
+                    (y0 * bw, y1 * bw, wy, 1.0 - wy)
+                });
+                for x in 0..w {
+                    let off = (x as usize) * 4;
+                    let mut r = row_slice[off] as f32 * INV_255;
+                    let mut g = row_slice[off + 1] as f32 * INV_255;
+                    let mut b = row_slice[off + 2] as f32 * INV_255;
 
-            if let Some(&(bw, bh, ref bdata)) = bloom_ref {
-                let fx = ((x as f32 + 0.5) * 0.5 - 0.5).clamp(0.0, (bw - 1) as f32);
-                let fy = ((y as f32 + 0.5) * 0.5 - 0.5).clamp(0.0, (bh - 1) as f32);
-                let x0 = fx.floor() as usize;
-                let y0 = fy.floor() as usize;
-                let x1 = (x0 + 1).min(bw - 1);
-                let y1 = (y0 + 1).min(bh - 1);
-                let wx = fx - x0 as f32;
-                let wy = fy - y0 as f32;
-                let i00 = (y0 * bw + x0) * 3;
-                let i10 = (y0 * bw + x1) * 3;
-                let i01 = (y1 * bw + x0) * 3;
-                let i11 = (y1 * bw + x1) * 3;
-                let w00 = (1.0 - wx) * (1.0 - wy);
-                let w10 = wx * (1.0 - wy);
-                let w01 = (1.0 - wx) * wy;
-                let w11 = wx * wy;
-                let br = bdata[i00] * w00 + bdata[i10] * w10 + bdata[i01] * w01 + bdata[i11] * w11;
-                let bg = bdata[i00 + 1] * w00
-                    + bdata[i10 + 1] * w10
-                    + bdata[i01 + 1] * w01
-                    + bdata[i11 + 1] * w11;
-                let bb = bdata[i00 + 2] * w00
-                    + bdata[i10 + 2] * w10
-                    + bdata[i01 + 2] * w01
-                    + bdata[i11 + 2] * w11;
-                r += br * bloom_str;
-                g += bg * bloom_str;
-                b += bb * bloom_str;
-            }
+                    if let (Some(&(bw, _, ref bdata)), Some((y0_row, y1_row, wy, inv_wy))) = (bloom_ref, bloom_y) {
+                        let fx = ((x as f32 + 0.5) * 0.5 - 0.5).clamp(0.0, (bw - 1) as f32);
+                        let x0 = fx.floor() as usize;
+                        let x1 = (x0 + 1).min(bw - 1);
+                        let wx = fx - x0 as f32;
+                        let inv_wx = 1.0 - wx;
+                        let i00 = (y0_row + x0) * 3;
+                        let i10 = (y0_row + x1) * 3;
+                        let i01 = (y1_row + x0) * 3;
+                        let i11 = (y1_row + x1) * 3;
+                        let w00 = inv_wx * inv_wy;
+                        let w10 = wx * inv_wy;
+                        let w01 = inv_wx * wy;
+                        let w11 = wx * wy;
+                        let br = bdata[i00] * w00 + bdata[i10] * w10 + bdata[i01] * w01 + bdata[i11] * w11;
+                        let bg = bdata[i00 + 1] * w00
+                            + bdata[i10 + 1] * w10
+                            + bdata[i01 + 1] * w01
+                            + bdata[i11 + 1] * w11;
+                        let bb = bdata[i00 + 2] * w00
+                            + bdata[i10 + 2] * w10
+                            + bdata[i01 + 2] * w01
+                            + bdata[i11 + 2] * w11;
+                        r += br * bloom_str;
+                        g += bg * bloom_str;
+                        b += bb * bloom_str;
+                    }
 
-            if (contrast - 1.0).abs() > 0.002 {
-                r = (r - 0.5) * contrast + 0.5;
-                g = (g - 0.5) * contrast + 0.5;
-                b = (b - 0.5) * contrast + 0.5;
-            }
-            if (sat - 1.0).abs() > 0.002 {
-                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
-                r = luma + (r - luma) * sat;
-                g = luma + (g - luma) * sat;
-                b = luma + (b - luma) * sat;
-            }
-            if warmth.abs() > 0.002 {
-                r += warmth * 0.08;
-                g += warmth * 0.02;
-                b -= warmth * 0.08;
-            }
-            if pp.split_tone_strength > 0.002 && (pp.shadows_tint.is_some() || pp.highlights_tint.is_some()) {
-                let st_str = pp.split_tone_strength.clamp(0.0, 1.0);
-                let luma = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
-                if let Some(sh) = pp.shadows_tint {
-                    let w_sh = (1.0 - luma) * (1.0 - luma) * st_str;
-                    r = r * (1.0 - w_sh) + (f32::from(sh[0]) / 255.0) * w_sh;
-                    g = g * (1.0 - w_sh) + (f32::from(sh[1]) / 255.0) * w_sh;
-                    b = b * (1.0 - w_sh) + (f32::from(sh[2]) / 255.0) * w_sh;
-                }
-                if let Some(hi_c) = pp.highlights_tint {
-                    let w_hi = luma * luma * st_str;
-                    r = r * (1.0 - w_hi) + (f32::from(hi_c[0]) / 255.0) * w_hi;
-                    g = g * (1.0 - w_hi) + (f32::from(hi_c[1]) / 255.0) * w_hi;
-                    b = b * (1.0 - w_hi) + (f32::from(hi_c[2]) / 255.0) * w_hi;
-                }
-            }
-            if let Some(lut) = active_lut_ref {
-                let [lr, lg, lb] = lut.sample_trilinear(r, g, b);
-                r = r * (1.0 - lut_str) + lr * lut_str;
-                g = g * (1.0 - lut_str) + lg * lut_str;
-                b = b * (1.0 - lut_str) + lb * lut_str;
-            }
-            if filmic {
-                // 适度保留原色明度，仅柔和滚降高光区，避免过暗
-                r = r * 0.35 + aces_filmic(r * 1.15) * 0.65;
-                g = g * 0.35 + aces_filmic(g * 1.15) * 0.65;
-                b = b * 0.35 + aces_filmic(b * 1.15) * 0.65;
-            }
-            if vig > 0.002 {
-                let nx = (x as f32 + 0.5 - cx) * inv_cx;
-                let dist = (nx * nx + ny * ny).sqrt();
-                let start = (1.0 - soft).clamp(0.0, 0.95);
-                let edge = ((dist - start) / (1.42 - start).max(0.05)).clamp(0.0, 1.0);
-                let factor = 1.0 - vig * edge * edge;
-                r *= factor;
-                g *= factor;
-                b *= factor;
-            }
-            if grain > 0.001 {
-                let mut hval = (x.wrapping_mul(374_761_393))
-                    .wrapping_add(y.wrapping_mul(668_265_263))
-                    ^ seed_mix;
-                hval = (hval ^ (hval >> 13)).wrapping_mul(1_274_126_177);
-                hval ^= hval >> 16;
-                let n = (hval as f32 / u32::MAX as f32) * 2.0 - 1.0;
-                // 中间调颗粒感最强，纯黑/纯白自动衰减
-                let luma = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
-                let mid_w = 0.35 + 0.65 * (1.0 - (2.0 * luma - 1.0).abs());
-                let delta = n * grain * mid_w;
-                r += delta;
-                g += delta;
-                b += delta;
-            }
-            if pp.posterize_levels >= 2 {
-                let lv = (pp.posterize_levels.clamp(2, 16) - 1) as f32;
-                let qr = (r.clamp(0.0, 1.0) * lv).round() / lv;
-                let qg = (g.clamp(0.0, 1.0) * lv).round() / lv;
-                let qb = (b.clamp(0.0, 1.0) * lv).round() / lv;
-                r = r * 0.18 + qr * 0.82;
-                g = g * 0.18 + qg * 0.82;
-                b = b * 0.18 + qb * 0.82;
-            }
-            if pp.halftone_strength > 0.001 {
-                let hs = pp.halftone_strength.clamp(0.0, 1.0);
-                let pitch = pp.halftone_scale.clamp(3.0, 24.0);
-                let inv_p = std::f32::consts::FRAC_1_SQRT_2 / pitch;
-                let u = (x as f32 + y as f32) * inv_p;
-                let v = (y as f32 - x as f32) * inv_p;
-                let du = u - u.round();
-                let dv = v - v.round();
-                let dist = (du * du + dv * dv).sqrt();
-                let luma = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
-                if luma > 0.52 {
-                    let dot_r = ((luma - 0.44) * 0.62).clamp(0.0, 0.46);
-                    let dot = ((dot_r - dist) / 0.08 + 0.5).clamp(0.0, 1.0);
-                    let boost = dot * hs * 0.28;
-                    r += boost;
-                    g += boost;
-                    b += boost * 0.92;
-                } else if luma < 0.46 {
-                    let dot_r = ((0.50 - luma) * 0.58).clamp(0.0, 0.45);
-                    let dot = ((dot_r - dist) / 0.08 + 0.5).clamp(0.0, 1.0);
-                    let dark = 1.0 - dot * hs * 0.42;
-                    r *= dark;
-                    g *= dark;
-                    b *= dark;
-                }
-            }
-            if pp.tint_rgba[3] > 0 {
-                let ta = (f32::from(pp.tint_rgba[3]) / 255.0).clamp(0.0, 1.0);
-                r = r * (1.0 - ta) + (f32::from(pp.tint_rgba[0]) / 255.0) * ta;
-                g = g * (1.0 - ta) + (f32::from(pp.tint_rgba[1]) / 255.0) * ta;
-                b = b * (1.0 - ta) + (f32::from(pp.tint_rgba[2]) / 255.0) * ta;
-            }
-            if let Some(target_hue) = pp.selective_hue_deg {
-                let cmax = r.max(g).max(b);
-                let cmin = r.min(g).min(b);
-                let delta = cmax - cmin;
-                // 快路径：中性灰像素直接跳过色相除法与取模
-                if delta > 0.008 {
-                    let sat = delta / cmax.max(1e-4);
-                    let keep = if sat < 0.16 {
-                        0.0
-                    } else {
-                        let hue = if (cmax - r).abs() < 1e-5 {
-                            60.0 * (((g - b) / delta).rem_euclid(6.0))
-                        } else if (cmax - g).abs() < 1e-5 {
-                            60.0 * (((b - r) / delta) + 2.0)
-                        } else {
-                            60.0 * (((r - g) / delta) + 4.0)
-                        };
-                        let mut diff = (hue - target_hue.rem_euclid(360.0)).abs();
-                        if diff > 180.0 {
-                            diff = 360.0 - diff;
+                    if do_contrast {
+                        r = (r - 0.5) * contrast + 0.5;
+                        g = (g - 0.5) * contrast + 0.5;
+                        b = (b - 0.5) * contrast + 0.5;
+                    }
+                    if do_sat {
+                        let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                        r = luma + (r - luma) * sat;
+                        g = luma + (g - luma) * sat;
+                        b = luma + (b - luma) * sat;
+                    }
+                    if do_warmth {
+                        r += warmth * 0.08;
+                        g += warmth * 0.02;
+                        b -= warmth * 0.08;
+                    }
+                    if do_split_tone {
+                        let luma = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
+                        if let Some(sh) = shadows_rgb {
+                            let w_sh = (1.0 - luma) * (1.0 - luma) * st_str;
+                            r = r * (1.0 - w_sh) + sh[0] * w_sh;
+                            g = g * (1.0 - w_sh) + sh[1] * w_sh;
+                            b = b * (1.0 - w_sh) + sh[2] * w_sh;
                         }
-                        let tol = pp.selective_hue_tolerance.max(5.0);
-                        ((tol * 1.4 - diff) / (tol * 0.65)).clamp(0.0, 1.0)
-                    };
-                    let eff_sat = pp.selective_bg_saturation.clamp(0.0, 1.0) * (1.0 - keep) + keep;
-                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                    r = luma + (r - luma) * eff_sat;
-                    g = luma + (g - luma) * eff_sat;
-                    b = luma + (b - luma) * eff_sat;
+                        if let Some(hi_c) = highlights_rgb {
+                            let w_hi = luma * luma * st_str;
+                            r = r * (1.0 - w_hi) + hi_c[0] * w_hi;
+                            g = g * (1.0 - w_hi) + hi_c[1] * w_hi;
+                            b = b * (1.0 - w_hi) + hi_c[2] * w_hi;
+                        }
+                    }
+                    if let Some(lut) = active_lut_ref {
+                        let [lr, lg, lb] = lut.sample_trilinear(r, g, b);
+                        r = r * (1.0 - lut_str) + lr * lut_str;
+                        g = g * (1.0 - lut_str) + lg * lut_str;
+                        b = b * (1.0 - lut_str) + lb * lut_str;
+                    }
+                    if filmic {
+                        // 适度保留原色明度，仅柔和滚降高光区，避免过暗
+                        r = r * 0.35 + aces_filmic(r * 1.15) * 0.65;
+                        g = g * 0.35 + aces_filmic(g * 1.15) * 0.65;
+                        b = b * 0.35 + aces_filmic(b * 1.15) * 0.65;
+                    }
+                    if do_vig {
+                        let nx = (x as f32 + 0.5 - cx) * inv_cx;
+                        let dist = (nx * nx + ny2).sqrt();
+                        let edge = ((dist - vig_start) * inv_vig_span).clamp(0.0, 1.0);
+                        let factor = 1.0 - vig * edge * edge;
+                        r *= factor;
+                        g *= factor;
+                        b *= factor;
+                    }
+                    if do_grain {
+                        let mut hval = (x.wrapping_mul(374_761_393)).wrapping_add(row_grain_mix);
+                        hval = (hval ^ (hval >> 13)).wrapping_mul(1_274_126_177);
+                        hval ^= hval >> 16;
+                        let n = (hval as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                        // 中间调颗粒感最强，纯黑/纯白自动衰减
+                        let luma = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
+                        let mid_w = 0.35 + 0.65 * (1.0 - (2.0 * luma - 1.0).abs());
+                        let delta = n * grain * mid_w;
+                        r += delta;
+                        g += delta;
+                        b += delta;
+                    }
+                    if do_posterize {
+                        let qr = (r.clamp(0.0, 1.0) * posterize_lv).round() * inv_posterize_lv;
+                        let qg = (g.clamp(0.0, 1.0) * posterize_lv).round() * inv_posterize_lv;
+                        let qb = (b.clamp(0.0, 1.0) * posterize_lv).round() * inv_posterize_lv;
+                        r = r * 0.18 + qr * 0.82;
+                        g = g * 0.18 + qg * 0.82;
+                        b = b * 0.18 + qb * 0.82;
+                    }
+                    if do_halftone {
+                        let u = (x as f32 + y as f32) * halftone_inv_p;
+                        let v = (y as f32 - x as f32) * halftone_inv_p;
+                        let du = u - u.round();
+                        let dv = v - v.round();
+                        let dist = (du * du + dv * dv).sqrt();
+                        let luma = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
+                        if luma > 0.52 {
+                            let dot_r = ((luma - 0.44) * 0.62).clamp(0.0, 0.46);
+                            let dot = ((dot_r - dist) / 0.08 + 0.5).clamp(0.0, 1.0);
+                            let boost = dot * hs * 0.28;
+                            r += boost;
+                            g += boost;
+                            b += boost;
+                        } else if luma < 0.46 {
+                            let dot_r = ((0.50 - luma) * 0.58).clamp(0.0, 0.45);
+                            let dot = ((dot_r - dist) / 0.08 + 0.5).clamp(0.0, 1.0);
+                            let dark = 1.0 - dot * hs * 0.42;
+                            r *= dark;
+                            g *= dark;
+                            b *= dark;
+                        }
+                    }
+                    if do_tint {
+                        r = r * (1.0 - tint_a) + tint_r * tint_a;
+                        g = g * (1.0 - tint_a) + tint_g * tint_a;
+                        b = b * (1.0 - tint_a) + tint_b * tint_a;
+                    }
+                    if let Some(target_hue) = target_hue_norm {
+                        let cmax = r.max(g).max(b);
+                        let cmin = r.min(g).min(b);
+                        let delta = cmax - cmin;
+                        // 快路径：中性灰像素直接跳过色相除法与取模
+                        if delta > 0.008 {
+                            let sat_v = delta / cmax.max(1e-4);
+                            let keep = if sat_v < 0.16 {
+                                0.0
+                            } else {
+                                let hue = if (cmax - r).abs() < 1e-5 {
+                                    60.0 * (((g - b) / delta).rem_euclid(6.0))
+                                } else if (cmax - g).abs() < 1e-5 {
+                                    60.0 * (((b - r) / delta) + 2.0)
+                                } else {
+                                    60.0 * (((r - g) / delta) + 4.0)
+                                };
+                                let mut diff = (hue - target_hue).abs();
+                                if diff > 180.0 {
+                                    diff = 360.0 - diff;
+                                }
+                                ((sel_hue_tol * 1.4 - diff) / (sel_hue_tol * 0.65)).clamp(0.0, 1.0)
+                            };
+                            let eff_sat = sel_bg_sat * (1.0 - keep) + keep;
+                            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                            r = luma + (r - luma) * eff_sat;
+                            g = luma + (g - luma) * eff_sat;
+                            b = luma + (b - luma) * eff_sat;
+                        }
+                    }
+                    if do_dust {
+                        let h = ((x as u64).wrapping_mul(374_761_393)) ^ row_dust_mix;
+                        let h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+                        let u = ((h >> 8) & 0xffff) as f32 / 65535.0;
+                        if u > 1.0 - ds * 0.0045 {
+                            let speck = 0.55 + 0.45 * ds;
+                            r = r + (0.95 - r) * speck;
+                            g = g + (0.91 - g) * speck;
+                            b = b + (0.82 - b) * speck;
+                        } else if u < ds * 0.0018 {
+                            r *= 0.25;
+                            g *= 0.25;
+                            b *= 0.25;
+                        }
+                    }
+                    if scanline_row {
+                        r *= scanline_dark;
+                        g *= scanline_dark;
+                        b *= scanline_dark;
+                    }
+                    if do_flash {
+                        r = r + (1.0 - r) * fl;
+                        g = g + (1.0 - g) * fl;
+                        b = b + (1.0 - b) * fl;
+                    }
+                    row_slice[off] = (r.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    row_slice[off + 1] = (g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    row_slice[off + 2] = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                 }
-            }
-            if pp.dust_specks_strength > 0.002 {
-                let ds = pp.dust_specks_strength.clamp(0.0, 1.0);
-                let step = (frame_seed / 2) as u64;
-                let h = ((x as u64).wrapping_mul(374_761_393))
-                    ^ ((y as u64).wrapping_mul(668_265_263))
-                    ^ (step.wrapping_mul(1_442_695_040_888_963_407))
-                    ^ pp.shake_seed;
-                let h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
-                let u = ((h >> 8) & 0xffff) as f32 / 65535.0;
-                if u > 1.0 - ds * 0.0045 {
-                    let speck = 0.55 + 0.45 * ds;
-                    r = r + (0.95 - r) * speck;
-                    g = g + (0.91 - g) * speck;
-                    b = b + (0.82 - b) * speck;
-                } else if u < ds * 0.0018 {
-                    r *= 0.25;
-                    g *= 0.25;
-                    b *= 0.25;
-                }
-            }
-            if pp.scanline_strength > 0.002 && (y & 1) == 1 {
-                let dark = 1.0 - pp.scanline_strength.clamp(0.0, 1.0) * 0.34;
-                r *= dark;
-                g *= dark;
-                b *= dark;
-            }
-            if pp.exposure_flash > 0.002 {
-                let fl = pp.exposure_flash.clamp(0.0, 1.0);
-                r = r + (1.0 - r) * fl;
-                g = g + (1.0 - g) * fl;
-                b = b + (1.0 - b) * fl;
-            }
-            row_slice[off] = (r.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            row_slice[off + 1] = (g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            row_slice[off + 2] = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        }
             }
         };
         if active_rows >= 256 {
@@ -5470,40 +5564,52 @@ fn apply_post_process_in_place(
         let hi = h as i32;
         let wu = w as usize;
         let max_dist = 14.0 + strength * 26.0;
-        let taps = 6usize;
+        const TAPS: usize = 6;
+        let mut tap_table = [(0i32, 0i32, 0.0f32); TAPS];
+        let mut w_sum = 0.0f32;
+        for s in 1..=TAPS {
+            let frac = s as f32 / TAPS as f32;
+            let dist = frac * max_dist;
+            let ox = (dx_dir * dist).round() as i32;
+            let oy = (dy_dir * dist).round() as i32;
+            let wt_base = 1.0 - frac * 0.72;
+            tap_table[s - 1] = (ox, oy, wt_base);
+            w_sum += wt_base;
+        }
+        let k = (strength * 0.68) / w_sum.max(1e-4);
+        const INV_HL_SPAN: f32 = 1.0 / 0.44;
         for y in active_y0..active_y1 {
+            let yi = y as i32;
             let dst_row = (y as usize) * wu * 4;
             for x in 0..w {
+                let xi = x as i32;
                 let mut acc_r = 0.0f32;
                 let mut acc_g = 0.0f32;
                 let mut acc_b = 0.0f32;
-                let mut w_sum = 0.0f32;
-                for s in 1..=taps {
-                    let frac = s as f32 / taps as f32;
-                    let dist = frac * max_dist;
-                    let sx = (x as f32 - dx_dir * dist).round().clamp(0.0, (wi - 1) as f32) as usize;
-                    let sy = (y as f32 - dy_dir * dist).round().clamp(0.0, (hi - 1) as f32) as usize;
+                for &(ox, oy, wt_base) in &tap_table {
+                    let sx = (xi - ox).clamp(0, wi - 1) as usize;
+                    let sy = (yi - oy).clamp(0, hi - 1) as usize;
                     let si = (sy * wu + sx) * 4;
-                    let sr = snap[si] as f32 / 255.0;
-                    let sg = snap[si + 1] as f32 / 255.0;
-                    let sb = snap[si + 2] as f32 / 255.0;
+                    let sr = snap[si] as f32 * INV_255;
+                    let sg = snap[si + 1] as f32 * INV_255;
+                    let sb = snap[si + 2] as f32 * INV_255;
                     let luma = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
-                    let hl = ((luma - 0.56) / 0.44).clamp(0.0, 1.0);
-                    let wt = (1.0 - frac * 0.72) * hl;
-                    acc_r += sr * wt;
-                    acc_g += sg * wt;
-                    acc_b += sb * wt;
-                    w_sum += 1.0 - frac * 0.72;
+                    if luma > 0.56 {
+                        let hl = ((luma - 0.56) * INV_HL_SPAN).min(1.0);
+                        let wt = wt_base * hl;
+                        acc_r += sr * wt;
+                        acc_g += sg * wt;
+                        acc_b += sb * wt;
+                    }
                 }
-                if w_sum > 1e-4 {
-                    let k = (strength * 0.68) / w_sum;
+                if acc_r > 1e-4 || acc_g > 1e-4 || acc_b > 1e-4 {
                     let mr = (acc_r * k).clamp(0.0, 0.85);
                     let mg = (acc_g * k).clamp(0.0, 0.85);
                     let mb = (acc_b * k).clamp(0.0, 0.85);
                     let di = dst_row + (x as usize) * 4;
-                    let dr = buf[di] as f32 / 255.0;
-                    let dg = buf[di + 1] as f32 / 255.0;
-                    let db = buf[di + 2] as f32 / 255.0;
+                    let dr = buf[di] as f32 * INV_255;
+                    let dg = buf[di + 1] as f32 * INV_255;
+                    let db = buf[di + 2] as f32 * INV_255;
                     // Screen 混合避免高光过曝死白
                     let nr = 1.0 - (1.0 - dr) * (1.0 - mr);
                     let ng = 1.0 - (1.0 - dg) * (1.0 - mg);
