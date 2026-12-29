@@ -504,7 +504,9 @@ fn compute_paper_matte_alpha(
                 }
             }
         }
-        if hole.len() >= 16 && hole.len() <= max_hole {
+        // 按画幅面积自适应缩放最小封闭空洞阈值（基准 ~336x378=127,008px 对应 ~16px，兼容 4K 超大原画表与极小单测格）
+        let min_hole = (n / 8000).clamp(8, 256);
+        if hole.len() >= min_hole && hole.len() <= max_hole {
             let avg = sum_luma / hole.len() as u64;
             if avg + 5 >= bg_luma && close_cnt * 100 >= hole.len() * 72 {
                 for idx in hole {
@@ -594,7 +596,13 @@ fn process_single_cell(
                 }
             }
         }
-        if touches_side && comp.len() < cfg.sliver_area_max {
+        // 按画幅面积自适应缩放越界碎边清理阈值（若调用方传默认值 320，则在 4K 超大格上自动同比放大）
+        let eff_sliver_max = if cfg.sliver_area_max == default_sliver_max() {
+            cfg.sliver_area_max.max(n / 400)
+        } else {
+            cfg.sliver_area_max
+        };
+        if touches_side && comp.len() < eff_sliver_max {
             for idx in comp {
                 fg[idx] = 0;
             }
