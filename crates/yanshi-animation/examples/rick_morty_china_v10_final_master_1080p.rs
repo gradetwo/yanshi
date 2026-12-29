@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use yanshi_animation::{
-    analyze_wav_visemes, apply_cinema_grade, load_image_rgba, render_deformed_cel_puppet,
-    sample_bg_ambient_rgb, CelDrawBuf, PuppetDeformParams, Viseme,
+    analyze_wav_visemes, apply_cinema_grade, eval_blink, load_image_rgba, render_deformed_cel_puppet,
+    sample_bg_ambient_rgb, CelDrawBuf, FaceRigOverlay, PuppetDeformParams, Viseme,
 };
 
 const W: u32 = 1920;
@@ -209,6 +209,7 @@ fn render_shot_scene(
     t: f32,
     st_t: f32,
     active_spk: &str,
+    viseme: Viseme,
     talk_energy: f32,
     a: &Assets,
 ) -> Vec<u8> {
@@ -515,15 +516,31 @@ fn render_shot_scene(
             render_deformed_cel_puppet(&mut buf, W, H, &a.panda_wave.px, a.panda_wave.w, a.panda_wave.h, &p_right, None);
         }
 
-        // Morty
+        // Morty (with calibrated live 6-viseme talking mouth + natural blinking + audio-energy micro-acting!)
         let m_img = &a.morty[m_id.min(a.morty.len() - 1)];
         let m_talk = if active_spk == "morty" { talk_energy } else { 0.0 };
-        let m_pop = (-m_since * 12.0).exp() * 0.032;
+        let m_vis = if active_spk == "morty" { viseme } else { Viseme::Closed };
+        let m_pop = (-m_since * 12.0).exp() * 0.034;
+        let m_blink = eval_blink(t, 29);
+        let m_face = match m_id {
+            0 => Some(FaceRigOverlay {
+                eye_l: [0.54, 0.180, 0.028], eye_r: [0.76, 0.180, 0.028],
+                blink: m_blink, skin_rgb: [248, 214, 188],
+                mouth: if active_spk == "morty" { Some(([0.64, 0.265, 0.038], m_vis, false)) } else { None },
+            }),
+            19 => Some(FaceRigOverlay {
+                eye_l: [0.48, 0.155, 0.024], eye_r: [0.61, 0.155, 0.024],
+                blink: m_blink, skin_rgb: [248, 214, 188],
+                mouth: if active_spk == "morty" { Some(([0.55, 0.235, 0.034], m_vis, false)) } else { None },
+            }),
+            _ => None,
+        };
         let mp = PuppetDeformParams {
             foot_x: mx, foot_y: my, scale: m_sc,
-            breathe: (t * 2.6).sin() * 0.011,
-            squash_y: m_pop + m_talk * (t * 16.0).sin().abs() * 0.018,
-            head_tilt: m_talk * (t * 6.2).sin() * 0.038,
+            breathe: (t * 2.6).sin() * 0.012,
+            squash_y: m_pop + m_talk * 0.026 * (0.55 + 0.45 * (t * 17.0).sin().abs()),
+            torso_lean: m_talk * (t * 5.8).sin() * 0.024 + (t * 1.4).sin() * 0.008,
+            head_tilt: m_talk * (t * 7.2).sin() * 0.048 + (t * 2.1).cos() * 0.015,
             ambient_rgb: amb, ambient_strength: 0.20,
             rim_rgb, rim_dir_x, rim_strength: rim_str,
             shadow_opacity: if bg_idx == 6 { 0.28 } else { 0.56 },
@@ -532,17 +549,33 @@ fn render_shot_scene(
             light_wrap_strength: lwrap,
             ..Default::default()
         };
-        render_deformed_cel_puppet(&mut buf, W, H, &m_img.px, m_img.w, m_img.h, &mp, None);
+        render_deformed_cel_puppet(&mut buf, W, H, &m_img.px, m_img.w, m_img.h, &mp, m_face.as_ref());
 
-        // Rick
+        // Rick (with calibrated live 6-viseme talking mouth + natural blinking + audio-energy micro-acting!)
         let r_img = &a.rick[r_id.min(a.rick.len() - 1)];
         let r_talk = if active_spk == "rick" { talk_energy } else { 0.0 };
-        let r_pop = (-r_since * 12.0).exp() * 0.030;
+        let r_vis = if active_spk == "rick" { viseme } else { Viseme::Closed };
+        let r_pop = (-r_since * 12.0).exp() * 0.032;
+        let r_blink = eval_blink(t, 11);
+        let r_face = match r_id {
+            17 => Some(FaceRigOverlay {
+                eye_l: [0.35, 0.168, 0.022], eye_r: [0.47, 0.168, 0.022],
+                blink: r_blink, skin_rgb: [232, 214, 198],
+                mouth: if active_spk == "rick" { Some(([0.41, 0.238, 0.032], r_vis, true)) } else { None },
+            }),
+            19 => Some(FaceRigOverlay {
+                eye_l: [0.43, 0.168, 0.022], eye_r: [0.51, 0.168, 0.022],
+                blink: r_blink, skin_rgb: [232, 214, 198],
+                mouth: if active_spk == "rick" { Some(([0.47, 0.235, 0.032], r_vis, true)) } else { None },
+            }),
+            _ => None,
+        };
         let rp = PuppetDeformParams {
             foot_x: rx, foot_y: ry, scale: r_sc,
-            breathe: (t * 2.3).sin() * 0.010,
-            squash_y: r_pop + r_talk * (t * 15.0).sin().abs() * 0.016,
-            head_tilt: r_talk * (t * 5.8).sin() * 0.035,
+            breathe: (t * 2.3).sin() * 0.011,
+            squash_y: r_pop + r_talk * 0.024 * (0.55 + 0.45 * (t * 16.0).sin().abs()),
+            torso_lean: r_talk * (t * 5.2).sin() * 0.022 + (t * 1.2).cos() * 0.008,
+            head_tilt: r_talk * (t * 6.5).sin() * 0.045 + (t * 1.8).sin() * 0.014,
             ambient_rgb: amb, ambient_strength: 0.20,
             rim_rgb, rim_dir_x, rim_strength: rim_str,
             shadow_opacity: if bg_idx == 6 { 0.28 } else { 0.56 },
@@ -551,7 +584,7 @@ fn render_shot_scene(
             light_wrap_strength: lwrap,
             ..Default::default()
         };
-        render_deformed_cel_puppet(&mut buf, W, H, &r_img.px, r_img.w, r_img.h, &rp, None);
+        render_deformed_cel_puppet(&mut buf, W, H, &r_img.px, r_img.w, r_img.h, &rp, r_face.as_ref());
 
         // Foreground occlusion layers (hotpot table & HSR side seats)
         if bg_idx == 6 {
@@ -604,12 +637,12 @@ fn render_frame(
             break;
         }
     }
-    let (_v, talk_energy) = visemes
+    let (viseme, talk_energy) = visemes
         .get((f + 1).min(visemes.len().saturating_sub(1) as u32) as usize)
         .copied()
         .unwrap_or((Viseme::Closed, 0.0));
 
-    let mut final_buf = render_shot_scene(shot_id, f, t, st_t, active_spk, talk_energy, a);
+    let mut final_buf = render_shot_scene(shot_id, f, t, st_t, active_spk, viseme, talk_energy, a);
 
     // Cinema transitions
     if shot_id == 2 || shot_id == 6 {
@@ -626,7 +659,7 @@ fn render_frame(
         let prev_sid = shot_id - 1;
         let prev_sh = &meta.shots[&prev_sid.to_string()];
         let prev_dur = (prev_sh.end - prev_sh.start).max(1.0);
-        let prev_buf = render_shot_scene(prev_sid, f, t, prev_dur, "", 0.0, a);
+        let prev_buf = render_shot_scene(prev_sid, f, t, prev_dur, "", Viseme::Closed, 0.0, a);
         let u = (st_t / 0.45).clamp(0.0, 1.0);
         let k = u * u * (3.0 - 2.0 * u);
         let inv = 1.0 - k;
