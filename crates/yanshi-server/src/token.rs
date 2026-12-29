@@ -383,16 +383,21 @@ impl TokenAuthority {
 
     /// 恢复一个已持久化的令牌（服务端重启，12.7）。
     pub fn restore(&mut self, token: &str, actor: &str, role: Role) -> Result<()> {
+        self.restore_with_expiry(token, actor, role, None, None)
+    }
+
+    /// 带签发/过期时间恢复一条旧版明文令牌。
+    pub fn restore_with_expiry(
+        &mut self,
+        token: &str,
+        actor: &str,
+        role: Role,
+        issued_at: Option<i64>,
+        expires_at: Option<i64>,
+    ) -> Result<()> {
         let token = CapabilityToken::parse(token)?;
-        self.insert(
-            token_digest(token.as_str()),
-            Principal {
-                actor: actor.to_owned(),
-                role,
-            },
-        );
-        self.trim_to_cap();
-        Ok(())
+        let digest = token_digest(token.as_str());
+        self.restore_digest_with_expiry(&digest, actor, role, issued_at, expires_at)
     }
 
     /// 按**已存的摘要**恢复令牌 ✓（审计 H-2③：`meta.json` 里只有摘要 ✓）。

@@ -97,6 +97,9 @@ pub(super) fn blob_upload(state: &ServerState, request: &Request) -> Response {
              或先转成 PNG（见设计 791 行）",
         );
     }
+    if state.options.read_only {
+        return crate::http::forbidden("服务处于只读模式（--read-only）⇒ 拒绝上传 blob");
+    }
     let store = {
         let Ok(workspace) = state.workspace.read() else {
             return internal("工作区锁中毒");
@@ -256,7 +259,7 @@ pub(super) fn blob_by_hash(state: &ServerState, request: &Request, hash: &str) -
     // PF-01: read blob bytes from CAS outside workspace lock
     match store.get(&hash) {
         Ok(bytes) => Response::bytes(200, sniff_blob_mime(&bytes), bytes)
-            .with_header("Cache-Control", "public, max-age=31536000, immutable"),
+            .with_header("Cache-Control", "private, max-age=31536000, immutable"),
         Err(error) => Response::from_error(&error),
     }
 }

@@ -580,7 +580,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("shape", Object, false, "几何 {kind:rect|ellipse|polygon|path/bitmap/linear_gradient/radial_gradient, bbox, points?}（circle 是 ellipse 的同义、lasso 是 polygon 的同义）；**与 `from_selection` 二选一**（后者会把选区的形状/羽化/反选/位图一并克隆过来）。kind 与 type 互为别名（只有 type 时按 type 走）；kind=path 时三选一：subpaths（内联子路径，与 draw_shape 的 path geometry 同格式）、d（SVG path 字符串，入口转 subpaths）或 object_id（引用已有 path 形状对象），覆盖率走 path 填充同一条路；kind=linear_gradient 时给 start/end（[x,y] 或 {x,y}，start 一侧为 1、end 一侧为 0，过渡带就是 start→end 的距离）；kind=radial_gradient 时给 bbox + falloff（0–1，过渡带占半径比例，0=硬边、1=全程渐变）；渐变 kind 不收 feather（传非零会报错）"),
             param!("feather", Number, false, "羽化过渡宽度（像素，缺省 0）"),
             param!("invert", Boolean, false, "反选（缺省 false）"),
-            param!("mode", String, false, "缺省 new = 新建（id 已存在则报错）。add/subtract/intersect 现在**只能对一个已存在的 id** 放行，但落盘是**覆盖**旧形状，**不是**布尔合并 ⇒ 结果等于最后那个形状。真正的合并尚未实现（见 docs/design/brush-capability-gap.md 三百二十七节）"),
+            param!("mode", String, false, "缺省 new = 新建（id 已存在则报错）。add/subtract/intersect 对**已存在的 id** 做**位图布尔合并**（新旧形状光栅化后按 mode 合成、落成 bitmap 蒙版），不是覆盖；id 不存在时按新形状创建"),
             param!("linked_layer", String, false, "关联图层 id"),
             param!("from_selection", String, false, "从已有选区一键转换：传 selection_id 或 \"latest\"，克隆其 shape/feather/invert/blobs/patches；此时 shape 可省略，显式传的 shape/feather/invert 优先"),
         ]),
@@ -773,7 +773,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("background", Object, false, "背景 {r,g,b,a}（0..255；缺省不透明白）"),
             param!("mode", String, false, "同名文档的处理方式：open（缺省：已存在⇒打开，不存在⇒新建）、create（严格新建：已存在⇒报错）、reset（清空重建：已存在⇒删后重建空白，不存在⇒新建；删文档时遵循与 delete_document 相同的权限与实时连接规则；重建时尺寸必填，与新建相同）"),
         ]),
-    tool!("medium_stroke", Core, true, "**要介质插件（油画 / 水彩 / 马克笔 / 铅笔 / 像素）的模拟就用这个** ✓：**载墨量 `load`、湿度 `wetness`、光谱混色 `color_mixing=pigment` 都在这里** ✓（**∵ `brush_params` 走 `.myb`，那里没有这两项** ✓）；服务端原生调用插件，产出带 medium 描述符的补丁。                  与邻居的分工：要 **200 支 .myb 笔刷**（MyPaint 物理）用 brush_stroke；要**纯几何矢量**笔迹用 draw_stroke。                  **每条笔触只作用于它自己的图层** ✓：跨图层只是普通叠加；介质的湿搅 / 混色**不跨图层** ✓（先把底下那层画完，或用同一层叠 ✓）。                  **覆盖率／落墨量以 clipped 为准** ✓：`painted_pixels` 即真实落墨（本工具无选区裁剪，同值字段 `painted_pixels_raw`）；顶层 `landed`／`landed_reason` 直接给结论。", &[
+    tool!("medium_stroke", Core, true, "**要介质插件（油画 / 水彩 / 马克笔 / 铅笔 / 像素）的模拟就用这个** ✓：**载墨量 `load`、湿度 `wetness`、光谱混色 `color_mixing=pigment` 都在这里** ✓（**∵ `brush_params` 走 `.myb`，那里没有这两项** ✓）；服务端原生调用插件，产出带 medium 描述符的补丁。                  与邻居的分工：要 **200 支 .myb 笔刷**（MyPaint 物理）用 brush_stroke；要**纯几何矢量**笔迹用 draw_stroke。                  **每条笔触只作用于它自己的图层** ✓：跨图层只是普通叠加；介质的湿搅 / 混色**不跨图层** ✓（先把底下那层画完，或用同一层叠 ✓）。                  **覆盖率／落墨量以 clipped 为准** ✓：给了 `clip_to_selection` 时 `painted_pixels` 是裁剪后的真实落墨，未裁剪时与 `painted_pixels_raw` 同值；顶层 `landed`／`landed_reason` 直接给结论。", &[
             param!("layer_id", String, true, "目标图层"),
             param!("medium", String, true, "介质 id：oil | watercolor | marker | pencil | pixel | example"),
             param!("points", Array, true, "笔迹采样点 [[x,y,pressure?], ...]（pressure 0..1）"),
@@ -787,6 +787,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("load", Number, false, "载墨 0..1（缺省 1；越画越少）"),
             param!("wetness", Number, false, "湿度 0..1（缺省 0.4）"),
             param!("texture", Number, false, "纹理强度 0..1（缺省 0 = 插件原本的笔痕；越大越平滑，油画大面积铺色时用得上）"),
+            param!("clip_to_selection", String, false, "只把墨落在该选区里（选区 id，或 latest；\"combined\" 则按创建顺序组合全部选区，add/subtract/intersect 生效）；缺省 = 不裁剪。注意：传的 id 必须与建选区时用的名字完全一致（不要自己加 sel- 之类前缀；不确定就用 latest 取最新那个）"),
             param!("object_id", String, false, "对象 id（缺省自动生成）"),
         ]),
     tool!("export_project", Core, false, "把一份文档打成 .yanshi 工程包（未压缩 tar：原子日志 + 元数据 + 引用到的 blob，blob 用 zlib 逐字节无损压缩；能证明重放得出来的位图缺省不装）；回可直接下载的 url，path 可选（另存一份到服务器）。缺省包语义：缺省 include_bitmaps=false 时，能证明重放的笔触位图不装（omitted），包依赖 import 重放、不是逐字节自含（回执 package_self_contained 为假即此意）；画布读取类笔刷与媒体笔触恒装。回执的 missing_body 是存储侧口径（成功时恒 0），不能判包自含性；判包用 verify_package（complete 为真 ⇔ import 可重放）。各栏计去重后的 blob 哈希数，不是笔数", &[
@@ -837,14 +838,14 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("steps", Number, false, "生成几笔（缺省 64，含首末两点；可调 2..200）"),
             param!("smooth", Boolean, false, "同 brush_stroke.smooth（缺省关）"),
         ]),
-    tool!("gradient_fill", Core, true, "在图层或指定区域填渐变（linear 线性 / radial 径向）；双色、可给角度与中心", &[
+    tool!("gradient_fill", Core, true, "在图层或指定区域填渐变（linear 线性 / radial 径向）；双色、可给角度与中心。radial 在半径之内从 from 插到 to，半径之外钳到 to；要画叠在已有画面上的圆形光晕，把 to.a 设为 0，半径外就会保持透明", &[
             param!("layer_id", String, true, "目标图层"),
             param!("from", Object, true, "起点色 {r,g,b,a}（0..255）"),
-            param!("to", Object, true, "终点色 {r,g,b,a}"),
+            param!("to", Object, true, "终点色 {r,g,b,a}。radial 时半径之外整块填这个颜色；圆形光晕请把 a 设为 0"),
             param!("kind", String, false, "linear（缺省）/ radial"),
             param!("angle", Number, false, "linear 的方向角（度；0 = 从左到右，90 = 从上到下）"),
             param!("center", Object, false, "radial 的中心 {x,y}（缺省取区域中心）"),
-            param!("radius", Number, false, "radial 的半径（缺省取区域对角线的一半）"),
+            param!("radius", Number, false, "radial 的半径（缺省取区域对角线的一半）。半径之外的像素使用 to 色，不会自动收成透明圆"),
             param!("region", Any, false, "只填这块 {x,y,w,h}；不给就整层（按画布尺寸）"),
             param!("object_id", String, false, "对象 id（缺省自动生成）"),
         ]),
@@ -933,7 +934,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("color_mixing", String, false, "`color` → `color_to` 的**混色空间**：`rgb`（缺省，sRGB 空间插值 ⇒ 与以前逐字节相同）/ `linear`（线性光混色，物理正确：红+蓝各 50% 比 rgb **亮 35 级**）/ `pigment`（光谱 K/S 混合：黄+蓝混出绿）。**不给 `color_to` 时无意义**"),
             param!("color_to", Any, false, "**末端颜色**（写法同 color）⇒ 一笔之内从 color 渐变到它（Loaded Brush ✓）：花瓣 / 叶尖那种渐变**一笔就能画** ✓，不必分两笔（交界不会有硬边 ✓）；给了它就必须同时给 color ✓（解释空间同 `color_space`）。**`color_to.a` 目前仍被忽略**（渐变只用单一 opacity；透明度请用 `opacity`）"),
             param!("color_space", String, false, "颜色解释空间（C1）：`srgb` ⇒ 0..1 浮点数组按 sRGB 字节解释（`v*255` 取整再解码）；`linear` ⇒ 浮点数组按线性直通（即使分量 > 1 也不按字节解释）；不传 ⇒ 现行量级切换（任一分量 > 1 即字节，否则线性）。作用于 `color` 与 `color_to`；对象式 / hex 恒为字节，不受本参数影响。回执 `applied.color_space` 回显实际生效的单位（`linear` / `srgb_bytes` / `hex`）"),
-            param!("opacity", Number, false, "整笔不透明度 0..1（映射到 MyPaint 的 `opaque` = **每枚 dab 的不透明度** ✓）；缺省用 `.myb` 自带的 ✓"),
+            param!("opacity", Number, false, "整笔不透明度 0..1（映射到 MyPaint 的 `opaque` = **每枚 dab 的不透明度** ✓）。密而硬的笔（如 `100%_Opaque`）一笔之内会叠很多 dab，opacity 0.6 时笔心仍可能接近实色；要更透请再降低 opacity，或改用 dab 更疏的笔。缺省用 `.myb` 自带的 ✓"),
             param!("hardness", Number, false, "笔尖硬度 0..1（映射到 MyPaint 的 `hardness` ✓：0=软边、1=硬边）；缺省用 `.myb` 自带的 ✓"),
             param!("smooth", Boolean, false, "true ⇒ 把 points 当 **Catmull-Rom 平滑样条的控制点**（曲线过这些点，不把它们拉走）⇒ 手写的折线不再有硬角；缺省 false ⇒ 与前完全一致"),
             param!("object_id", String, false, "对象 id（缺省自动生成）"),

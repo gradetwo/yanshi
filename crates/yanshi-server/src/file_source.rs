@@ -144,12 +144,30 @@ pub fn resolve_local_path(
     };
     let resolved = std::fs::canonicalize(&candidate)
         .map_err(|e| crate::tools::err_detail!(InvalidArgument, format!("读不到 {raw}：{e}")))?;
-    let inside_root = match root {
-        Some(root) => std::fs::canonicalize(root)
-            .map(|r| resolved.starts_with(&r))
-            .unwrap_or(false),
-        None => false,
-    };
+    let canonical_root = root.and_then(|r| std::fs::canonicalize(r).ok());
+    let inside_root = canonical_root
+        .as_ref()
+        .is_some_and(|r| resolved.starts_with(r));
+    if inside_root {
+        if let Some(r) = canonical_root.as_ref() {
+            if let Ok(rel) = resolved.strip_prefix(r) {
+                if let Some(first) = rel.components().next() {
+                    let first_str = first.as_os_str().to_string_lossy();
+                    if matches!(
+                        first_str.as_ref(),
+                        "docs" | "blobs" | "stash" | "preferences.json"
+                    ) {
+                        return Err(YanshiError::new(
+                            ErrorCode::PermissionDenied,
+                            ErrorContext::detail(format!(
+                                "拒绝读取工作区内部存储路径 {raw}（docs/blobs/stash 不可作为导入源文件）"
+                            )),
+                        ));
+                    }
+                }
+            }
+        }
+    }
     if !inside_root {
         match root {
             Some(_root) => {

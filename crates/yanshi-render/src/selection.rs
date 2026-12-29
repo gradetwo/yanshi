@@ -2156,6 +2156,8 @@ static BITMAP_MASK_REGISTRY: std::sync::LazyLock<Mutex<HashMap<String, Arc<Decod
 
 /// **位图掩膜注册表的条数上限** ✓（第三轮复审 **N3B-01**，P1）
 pub const MAX_REGISTERED_MASKS: usize = 256;
+/// 位图掩膜注册表的总字节上限（64 MiB），防止大图掩膜无限占用内存。
+pub const MAX_REGISTERED_MASK_BYTES: usize = 64 * 1024 * 1024;
 
 static REGISTRY_ORDER: std::sync::LazyLock<Mutex<Vec<String>>> =
     std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
@@ -2170,12 +2172,17 @@ pub fn register_bitmap_mask(blob_hash: String, mask: Arc<DecodedBitmapMask>) {
         order.push(blob_hash.clone());
     }
     guard.insert(blob_hash, mask);
-    while guard.len() > MAX_REGISTERED_MASKS {
+    let mut total_bytes: usize = guard.values().map(|m| m.data.len()).sum();
+    while guard.len() > MAX_REGISTERED_MASKS
+        || (guard.len() > 1 && total_bytes > MAX_REGISTERED_MASK_BYTES)
+    {
         let Some(oldest) = order.first().cloned() else {
             break;
         };
         order.remove(0);
-        guard.remove(&oldest);
+        if let Some(evicted) = guard.remove(&oldest) {
+            total_bytes = total_bytes.saturating_sub(evicted.data.len());
+        }
     }
 }
 

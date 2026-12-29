@@ -1370,7 +1370,7 @@ struct ReplayManifestStep {
 
 /// 二期闭环：`inspect_replay_package` — 读取 `.yanshi-replay` 离线回放包，从最近关键帧贴补丁随机定位到任意 `at_atom`（毫秒级），无需重跑画笔物理。
 pub(super) fn read_inspect_replay_package(
-    _ctx: &mut ToolContext<'_>,
+    ctx: &mut ToolContext<'_>,
     args: &Value,
 ) -> Result<Value> {
     let started = Instant::now();
@@ -1380,21 +1380,37 @@ pub(super) fn read_inspect_replay_package(
         .clamp(64, 2048) as u32;
     let include_png = optional_bool(args, "include_png").unwrap_or(false);
 
-    let file = std::fs::File::open(&raw_path).map_err(|e| {
+    let resolved_path = crate::tools::guarded_output_path(ctx, &raw_path)
+        .or_else(|_| {
+            crate::file_source::resolve_local_path(&raw_path, ctx.workspace.root_path(), 256 * 1024 * 1024)
+                .map(|(_, p)| p)
+        })
+        .map_err(|e| {
+            crate::tools::err_detail!(PermissionDenied, format!("拒绝打开工作区或导出目录之外的回放包 {raw_path}：{e}"))
+        })?;
+    let file = std::fs::File::open(&resolved_path).map_err(|e| {
         crate::tools::err_detail!(PreconditionFailed, format!("打开回放包失败：{e}"))
     })?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| {
         crate::tools::err_detail!(PreconditionFailed, format!("解析回放包 ZIP 失败：{e}"))
     })?;
 
+    const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+    const MAX_PATCH_BYTES: usize = 64 * 1024 * 1024;
     let manifest: ReplayManifest = {
-        let mut mf = archive.by_name("manifest.json").map_err(|e| {
+        let mf = archive.by_name("manifest.json").map_err(|e| {
             crate::tools::err_detail!(PreconditionFailed, format!("回放包缺少 manifest.json：{e}"))
         })?;
         let mut buf = Vec::new();
-        mf.read_to_end(&mut buf).map_err(|e| {
+        mf.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut buf).map_err(|e| {
             crate::tools::err_detail!(PreconditionFailed, format!("读取 manifest.json 失败：{e}"))
         })?;
+        if buf.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                "manifest.json 超出 16 MiB 大小上限"
+            ));
+        }
         serde_json::from_slice(&buf).map_err(|e| {
             crate::tools::err_detail!(PreconditionFailed, format!("解析 manifest.json 失败：{e}"))
         })?
@@ -1422,31 +1438,52 @@ pub(super) fn read_inspect_replay_package(
         .rposition(|s| s.is_keyframe)
         .unwrap_or(0);
 
+    let check_dims = |w: u32, h: u32| -> Result<usize> {
+        if w == 0 || h == 0 || w > 16_384 || h > 16_384 || (w as u64) * (h as u64) > 64_000_000 {
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                format!("回放包声明的画布尺寸 {w}×{h} 超出安全上限")
+            ));
+        }
+        Ok((w as usize) * (h as usize) * 4)
+    };
     let kf_step = &manifest.steps[kf_idx];
     let mut cur_w = kf_step.doc_w;
     let mut cur_h = kf_step.doc_h;
-    let mut canvas = vec![0u8; (cur_w as usize) * (cur_h as usize) * 4];
+    let mut canvas = vec![0u8; check_dims(cur_w, cur_h)?];
     let mut patches_applied: usize = 0;
 
     for step in &manifest.steps[kf_idx..=target_idx] {
         if step.doc_w != cur_w || step.doc_h != cur_h {
             cur_w = step.doc_w;
             cur_h = step.doc_h;
-            canvas = vec![0u8; (cur_w as usize) * (cur_h as usize) * 4];
+            canvas = vec![0u8; check_dims(cur_w, cur_h)?];
         }
-        let mut zf = archive.by_name(&step.file).map_err(|e| {
+        if step.raw_bytes > MAX_PATCH_BYTES {
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                format!("补丁 {} 声明的解压大小 {} 超过上限", step.file, step.raw_bytes)
+            ));
+        }
+        let zf = archive.by_name(&step.file).map_err(|e| {
             crate::tools::err_detail!(
                 PreconditionFailed,
                 format!("缺少补丁文件 {}：{e}", step.file)
             )
         })?;
         let mut zbuf = Vec::new();
-        zf.read_to_end(&mut zbuf).map_err(|e| {
+        zf.take((MAX_PATCH_BYTES as u64) + 1).read_to_end(&mut zbuf).map_err(|e| {
             crate::tools::err_detail!(
                 PreconditionFailed,
                 format!("读取补丁 {} 失败：{e}", step.file)
             )
         })?;
+        if zbuf.len() > MAX_PATCH_BYTES {
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                format!("补丁 {} 压缩数据超出上限", step.file)
+            ));
+        }
         let rgba = zlib_decompress(&zbuf, step.raw_bytes)?;
         paste_rgba_patch(&mut canvas, cur_w, step.rect, &rgba);
         patches_applied += 1;

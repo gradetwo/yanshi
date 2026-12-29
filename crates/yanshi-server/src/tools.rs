@@ -489,6 +489,15 @@ impl<'a> ToolContext<'a> {
             }
         }
         let mut phases = CommitPhases::default();
+        let history_target = if matches!(kind, AtomKind::Revert | AtomKind::Reapply) {
+            atom.payload
+                .get("target")
+                .or_else(|| atom.payload.get("atom_id"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        } else {
+            None
+        };
         let result = match self.changeset.clone() {
             Some(changeset) => {
                 let mut results = self.workspace.commit_changeset_timed(
@@ -509,6 +518,29 @@ impl<'a> ToolContext<'a> {
                 &mut phases,
             )?,
         };
+        if let Some(target_id) = history_target {
+            if let Some(doc) = self.workspace.document(&self.doc_id) {
+                if let Some(target_seq) = doc
+                    .log()
+                    .atoms()
+                    .iter()
+                    .find(|a| a.id == target_id)
+                    .map(|a| a.seq)
+                {
+                    match kind {
+                        AtomKind::Revert => {
+                            rollback_wetness_to_seq(&self.doc_id, target_seq.saturating_sub(1));
+                            rollback_ink_dip_to_seq(&self.doc_id, target_seq.saturating_sub(1));
+                        }
+                        AtomKind::Reapply => {
+                            restore_wetness_to_seq(&self.doc_id, target_seq);
+                            restore_ink_dip_to_seq(&self.doc_id, target_seq);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         self.timings.absorb_commit(&phases);
         Ok(result)
     }
@@ -875,31 +907,33 @@ impl ToolRegistry {
                 )),
             ));
         };
-        // Export failure must not leave a stale target file behind, whichever
-        // gate rejects the call (read-only, role, argument validation, doc
-        // scope, or the export itself). The per-tool guards only run once
-        // dispatch reaches the tool, so the guard lives here, before every
-        // rejection path. Only paths that pass the output sandbox are
-        // armed; an out-of-sandbox path is never deleted.
-        let mut export_guard = match spec.name {
-            "export_project" | "export_png" | "export_svg" => args
-                .get("path")
-                .and_then(Value::as_str)
-                .and_then(|raw| guarded_output_path(ctx, raw).ok())
-                .map(|path| DeleteTargetOnFailure::new(Some(path))),
-            _ => None,
-        };
-        if spec.mutating && ctx.workspace.is_read_only() {
+        let has_side_effects = spec.mutating
+            || matches!(
+                spec.name,
+                "collect_garbage"
+                    | "put_blob"
+                    | "save_palette"
+                    | "import_asset"
+                    | "begin_transaction"
+                    | "commit_transaction"
+                    | "rollback_transaction"
+                    | "discard_stroke"
+                    | "export_book_pngs"
+                    | "export_png"
+                    | "export_svg"
+                    | "export_project"
+            );
+        if has_side_effects && ctx.workspace.is_read_only() {
             return error_response(&err_detail!(
                 PermissionDenied,
-                format!("工作区处于只读模式（--read-only）⇒ 拒绝调用写入工具 {name}")
+                format!("工作区处于只读模式（--read-only）⇒ 拒绝调用有副作用的工具 {name}")
             ));
         }
-        if spec.mutating && !ctx.role.can_edit() {
+        if has_side_effects && !ctx.role.can_edit() {
             return error_response(&err_detail!(
                 PermissionDenied,
                 format!(
-                    "该 token 的角色是 {}，不允许调用会改动文档的工具 {name}（读类工具不受限）",
+                    "该 token 的角色是 {}，不允许调用会改动文档或产生副作用的工具 {name}（读类工具不受限）",
                     ctx.role.as_str()
                 )
             ));
@@ -931,7 +965,15 @@ impl ToolRegistry {
             .workspace
             .document(&ctx.doc_id)
             .map(|document| document.head_seq());
-        let outcome = dispatch(spec, ctx, args);
+        let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            dispatch(spec, ctx, args)
+        })) {
+            Ok(res) => res,
+            Err(_) => Err(err_detail!(
+                PreconditionFailed,
+                format!("工具 {name} 执行发生内部异常，已拦截以保护工作区状态")
+            )),
+        };
         let auto_bake_section = match &outcome {
             Ok(_) => evaluate_auto_bake(ctx, name, head_before),
             Err(_) => None,
@@ -988,11 +1030,7 @@ impl ToolRegistry {
                 format!("tool {name} 失败：{code} {detail}"),
             );
         }
-        if response.get("ok").and_then(Value::as_bool) == Some(true) {
-            if let Some(guard) = &mut export_guard {
-                guard.disarm();
-            }
-        }
+
         response
     }
 }
@@ -2110,9 +2148,9 @@ use tools_tokens::{read_list_tokens, write_issue_token, write_revoke_token};
 #[path = "tools_export_guard.rs"]
 mod tools_export_guard;
 use tools_export_guard::{
-    export_result_lookup, export_result_remember, guarded_output_path, ExportResultKey,
+    export_result_lookup, export_result_remember, ExportResultKey,
 };
-pub(crate) use tools_export_guard::{export_root_for, DeleteTargetOnFailure};
+pub(crate) use tools_export_guard::{export_root_for, guarded_output_path, DeleteTargetOnFailure};
 
 #[path = "tools_package.rs"]
 mod tools_package;
@@ -2357,7 +2395,7 @@ mod audit_security_regression_tests {
         let opened = registry.call(&mut ctx, "new_document", &json!({"doc_id": "doc2"}));
         assert_eq!(opened["ok"], json!(false), "open doc2: {opened}");
         assert_eq!(opened["error_code"], json!("permission_denied"));
-        // A scope-rejected export must not leave the stale target behind.
+        // A scope-rejected export must NOT delete a pre-existing file (prevents cross-doc/unauthorized file deletion).
         let stale = root.join("exports").join("stale.yanshi");
         std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
         std::fs::write(&stale, "old export").unwrap();
@@ -2367,7 +2405,8 @@ mod audit_security_regression_tests {
             &json!({"path": stale.display().to_string(), "doc_id": "doc_nope"}),
         );
         assert_eq!(exported["ok"], json!(false), "export doc_nope: {exported}");
-        assert!(!stale.exists(), "failed export left stale target behind");
+        assert!(stale.exists(), "scope-rejected export must preserve pre-existing target");
+        assert_eq!(std::fs::read_to_string(&stale).unwrap(), "old export");
         let _ = std::fs::remove_dir_all(&root);
     }
 

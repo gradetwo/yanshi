@@ -140,6 +140,9 @@ mod tests {
                 map: std::collections::HashMap::new(),
                 order: std::collections::VecDeque::new(),
             }),
+            event_notify: (Mutex::new(0), std::sync::Condvar::new()),
+            reload_epoch: AtomicU64::new(0),
+            watched_docs: Mutex::new(std::collections::HashSet::new()),
         }
     }
 

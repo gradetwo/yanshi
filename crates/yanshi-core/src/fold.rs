@@ -893,13 +893,12 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
                     "几何操作的新画布尺寸必须 ≥ 1",
                 ));
             }
-            if width > u64::from(u32::MAX) || height > u64::from(u32::MAX) {
+            const MAX_CANVAS_EDGE: u64 = 16_384;
+            if width > MAX_CANVAS_EDGE || height > MAX_CANVAS_EDGE {
                 return Err(err(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "几何操作的新画布尺寸 {width}×{height} 超过 u32 上限 {} \
-                         ⇒ 按 u32 截断会得到一个完全不同的尺寸",
-                        u32::MAX
+                        "几何操作的新画布尺寸 {width}×{height} 超过单边上限 {MAX_CANVAS_EDGE}"
                     ),
                 ));
             }

@@ -1487,6 +1487,7 @@ struct WetnessSnapshot {
 struct WetnessRegistry {
     maps: HashMap<(String, String), LayerWetnessMap>,
     history: HashMap<(String, String), Vec<WetnessSnapshot>>,
+    redo_history: HashMap<(String, String), Vec<WetnessSnapshot>>,
     clock: u64,
 }
 
@@ -1497,6 +1498,7 @@ fn wetness_registry() -> &'static Mutex<WetnessRegistry> {
         Mutex::new(WetnessRegistry {
             maps: HashMap::new(),
             history: HashMap::new(),
+            redo_history: HashMap::new(),
             clock: 0,
         })
     })
@@ -2256,6 +2258,7 @@ pub(super) fn record_wetness_snapshot_for_seq(doc_id: &str, layer_id: &str, seq:
         global_scale: map.global_scale,
         sparse_cells,
     };
+    reg.redo_history.remove(&key);
     let hist = reg.history.entry(key).or_default();
     hist.push(snap);
     if hist.len() > 16 {
@@ -2264,35 +2267,116 @@ pub(super) fn record_wetness_snapshot_for_seq(doc_id: &str, layer_id: &str, seq:
     }
 }
 
+fn apply_wetness_snapshot(reg: &mut WetnessRegistry, key: &(String, String), snap: &WetnessSnapshot) {
+    if let Some(map) = reg.maps.get_mut(key) {
+        if map.grid_w == snap.grid_w && map.grid_h == snap.grid_h {
+            map.cells.fill(0.0);
+            map.global_scale = snap.global_scale;
+            for &(idx, val) in &snap.sparse_cells {
+                if let Some(cell) = map.cells.get_mut(idx as usize) {
+                    *cell = val;
+                }
+            }
+            return;
+        }
+    }
+    let mut cells = vec![0.0_f32; snap.grid_w.saturating_mul(snap.grid_h)];
+    for &(idx, val) in &snap.sparse_cells {
+        if let Some(cell) = cells.get_mut(idx as usize) {
+            *cell = val;
+        }
+    }
+    reg.clock = reg.clock.saturating_add(1);
+    let clock = reg.clock;
+    reg.maps.insert(
+        key.clone(),
+        LayerWetnessMap {
+            grid_w: snap.grid_w,
+            grid_h: snap.grid_h,
+            cells,
+            global_scale: snap.global_scale,
+            stamp: clock,
+        },
+    );
+}
+
 pub(super) fn rollback_wetness_to_seq(doc_id: &str, max_surviving_seq: u64) {
     let Ok(mut reg) = wetness_registry().lock() else {
         return;
     };
-    let keys: Vec<(String, String)> = reg
+    let mut keys: Vec<(String, String)> = reg
         .maps
+        .keys()
+        .chain(reg.history.keys())
+        .filter(|(d, _)| d == doc_id)
+        .cloned()
+        .collect();
+    keys.sort();
+    keys.dedup();
+    for key in keys {
+        let mut popped: Vec<WetnessSnapshot> = Vec::new();
+        let restored = reg.history.get_mut(&key).and_then(|hist| {
+            let mut keep = Vec::with_capacity(hist.len());
+            for snap in hist.drain(..) {
+                if snap.seq <= max_surviving_seq {
+                    keep.push(snap);
+                } else {
+                    popped.push(snap);
+                }
+            }
+            *hist = keep;
+            hist.last().cloned()
+        });
+        if !popped.is_empty() {
+            let redo = reg.redo_history.entry(key.clone()).or_default();
+            for snap in popped.into_iter().rev() {
+                redo.push(snap);
+            }
+            if redo.len() > 16 {
+                let drop_n = redo.len() - 16;
+                redo.drain(0..drop_n);
+            }
+        }
+        if let Some(snap) = restored {
+            apply_wetness_snapshot(&mut reg, &key, &snap);
+        } else {
+            reg.maps.remove(&key);
+        }
+    }
+}
+
+pub(super) fn restore_wetness_to_seq(doc_id: &str, target_seq: u64) {
+    let Ok(mut reg) = wetness_registry().lock() else {
+        return;
+    };
+    let keys: Vec<(String, String)> = reg
+        .redo_history
         .keys()
         .filter(|(d, _)| d == doc_id)
         .cloned()
         .collect();
     for key in keys {
-        let restored = reg.history.get_mut(&key).and_then(|hist| {
-            hist.retain(|s| s.seq <= max_surviving_seq);
-            hist.last().cloned()
-        });
-        if let Some(snap) = restored {
-            if let Some(map) = reg.maps.get_mut(&key) {
-                if map.grid_w == snap.grid_w && map.grid_h == snap.grid_h {
-                    map.cells.fill(0.0);
-                    map.global_scale = snap.global_scale;
-                    for (idx, val) in snap.sparse_cells {
-                        if let Some(cell) = map.cells.get_mut(idx as usize) {
-                            *cell = val;
-                        }
-                    }
+        let mut restored_snaps: Vec<WetnessSnapshot> = Vec::new();
+        if let Some(redo) = reg.redo_history.get_mut(&key) {
+            let mut remaining = Vec::with_capacity(redo.len());
+            for snap in redo.drain(..) {
+                if snap.seq <= target_seq {
+                    restored_snaps.push(snap);
+                } else {
+                    remaining.push(snap);
                 }
             }
-        } else {
-            reg.maps.remove(&key);
+            *redo = remaining;
+        }
+        restored_snaps.sort_by_key(|s| s.seq);
+        if let Some(last) = restored_snaps.last().cloned() {
+            apply_wetness_snapshot(&mut reg, &key, &last);
+            let hist = reg.history.entry(key).or_default();
+            hist.extend(restored_snaps);
+            if hist.len() > 16 {
+                let drop_n = hist.len() - 16;
+                hist.drain(0..drop_n);
+            }
         }
     }
 }
@@ -2358,10 +2442,12 @@ const MAX_INK_DIP_HISTORY: usize = 256;
 struct InkDipEntry {
     current: Option<InkDipState>,
     history: Vec<(u64, Option<InkDipState>)>,
+    redo_history: Vec<(u64, Option<InkDipState>)>,
 }
 
 impl InkDipEntry {
     fn push_history(&mut self, seq: u64, prev: Option<InkDipState>) {
+        self.redo_history.clear();
         if self.history.len() >= MAX_INK_DIP_HISTORY {
             let drain_count = self.history.len() - MAX_INK_DIP_HISTORY + 1;
             self.history.drain(..drain_count);
@@ -2385,7 +2471,14 @@ pub(super) fn rollback_ink_dip_to_seq(doc_id: &str, max_surviving_seq: u64) {
         }
         while let Some(&(seq, _)) = entry.history.last() {
             if seq > max_surviving_seq {
-                if let Some((_, prev)) = entry.history.pop() {
+                if let Some((popped_seq, prev)) = entry.history.pop() {
+                    if popped_seq != u64::MAX {
+                        entry.redo_history.push((popped_seq, entry.current));
+                        if entry.redo_history.len() > MAX_INK_DIP_HISTORY {
+                            let drop_n = entry.redo_history.len() - MAX_INK_DIP_HISTORY;
+                            entry.redo_history.drain(..drop_n);
+                        }
+                    }
                     entry.current = prev;
                 }
             } else {
@@ -2397,6 +2490,35 @@ pub(super) fn rollback_ink_dip_to_seq(doc_id: &str, max_surviving_seq: u64) {
             .is_some_and(|st| st.last_seq > max_surviving_seq)
         {
             entry.current = entry.history.last().and_then(|(_, st)| *st);
+        }
+    }
+}
+
+pub(super) fn restore_ink_dip_to_seq(doc_id: &str, target_seq: u64) {
+    let Some(reg) = INK_DIP_REGISTRY.get() else {
+        return;
+    };
+    let Ok(mut guard) = reg.lock() else {
+        return;
+    };
+    for ((d, _), entry) in guard.iter_mut() {
+        if d != doc_id {
+            continue;
+        }
+        while let Some(&(seq, _)) = entry.redo_history.last() {
+            if seq <= target_seq {
+                if let Some((restored_seq, next_state)) = entry.redo_history.pop() {
+                    let prev = entry.current;
+                    entry.current = next_state;
+                    if entry.history.len() >= MAX_INK_DIP_HISTORY {
+                        let drop_n = entry.history.len() - MAX_INK_DIP_HISTORY + 1;
+                        entry.history.drain(..drop_n);
+                    }
+                    entry.history.push((restored_seq, prev));
+                }
+            } else {
+                break;
+            }
         }
     }
 }

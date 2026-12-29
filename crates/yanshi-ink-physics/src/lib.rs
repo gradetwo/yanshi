@@ -863,8 +863,10 @@ impl InkPhysicsWorld {
         }
         let canvas = self.canvas_physical_spec();
         // 始终以 req.size_px 的物理毫米宽度作为笔宽基准，确保 MCP size 与画布尺度精确一致
-        let req_w_mm = canvas.px_to_mm(req.size_px.max(2.0)).clamp(0.4, 60.0);
-        cfg.max_width_mm = req_w_mm;
+        if !cfg.max_width_mm.is_finite() || cfg.max_width_mm <= 0.0 {
+            let req_w_mm = canvas.px_to_mm(req.size_px.max(2.0)).clamp(0.4, 60.0);
+            cfg.max_width_mm = req_w_mm;
+        }
         // 结合墨色强度调节颜料浓度（淡墨/清墨自然降低 pigment_strength）
         let ink_strength = req
             .fallback_tip_ink
@@ -947,7 +949,7 @@ impl InkPhysicsWorld {
 
         let active_tiles;
         let rgba;
-        let dirty_rect;
+        let mut dirty_rect;
         let leash_report: Option<spectral_engine::LeashStrokeReport>;
         {
             let sw = self.ensure_spectral_layer(req.layer_id, req.paper_kind);
@@ -978,18 +980,71 @@ impl InkPhysicsWorld {
                 true,
             ));
             active_tiles = sw.fluids.len();
-            rgba = if dirty_rect.is_empty() {
-                Vec::new()
+            if dirty_rect.is_empty() {
+                rgba = Vec::new();
             } else {
-                sw.render_rect_transparent_delta_rgba8(
+                let full_rgba = sw.render_rect_transparent_delta_rgba8(
                     x0,
                     y0,
                     x1,
                     y1,
                     pre_snap.as_ref(),
                     is_opaque_mineral,
-                )
-            };
+                );
+                let rw = (x1 - x0) as usize;
+                let rh = (y1 - y0) as usize;
+                let mut t_min_x = rw;
+                let mut t_min_y = rh;
+                let mut t_max_x = 0usize;
+                let mut t_max_y = 0usize;
+                for row in 0..rh {
+                    let row_off = row * rw * 4;
+                    for col in 0..rw {
+                        if full_rgba[row_off + col * 4 + 3] != 0 {
+                            if col < t_min_x {
+                                t_min_x = col;
+                            }
+                            if col + 1 > t_max_x {
+                                t_max_x = col + 1;
+                            }
+                            if row < t_min_y {
+                                t_min_y = row;
+                            }
+                            if row + 1 > t_max_y {
+                                t_max_y = row + 1;
+                            }
+                        }
+                    }
+                }
+                if t_min_x < t_max_x && t_min_y < t_max_y {
+                    let tw = t_max_x - t_min_x;
+                    let th = t_max_y - t_min_y;
+                    if tw == rw && th == rh {
+                        rgba = full_rgba;
+                    } else {
+                        let mut cropped = Vec::with_capacity(tw * th * 4);
+                        for row in t_min_y..t_max_y {
+                            let start = (row * rw + t_min_x) * 4;
+                            cropped.extend_from_slice(&full_rgba[start..start + tw * 4]);
+                        }
+                        dirty_rect = PixelRect {
+                            x0: x0 as i32 + t_min_x as i32,
+                            y0: y0 as i32 + t_min_y as i32,
+                            x1: x0 as i32 + t_max_x as i32,
+                            y1: y0 as i32 + t_max_y as i32,
+                        };
+                        rgba = cropped;
+                    }
+                } else {
+                    dirty_rect = PixelRect {
+                        x0: x0 as i32,
+                        y0: y0 as i32,
+                        x1: x0 as i32,
+                        y1: y0 as i32,
+                    };
+                    rgba = Vec::new();
+                }
+            }
         }
 
         let mut alpha_sum = 0u64;
@@ -1300,7 +1355,7 @@ impl InkPhysicsWorld {
 
         let active_tiles;
         let rgba;
-        let dirty_rect;
+        let mut dirty_rect;
         {
             let sw = self.ensure_spectral_layer(req.layer_id, req.paper_kind);
             // 留足笔腹 + 渗化扩散边距，彻底避免起收笔端被 dirty_rect 裁切
@@ -1342,18 +1397,71 @@ impl InkPhysicsWorld {
             );
 
             active_tiles = sw.fluids.len();
-            rgba = if dirty_rect.is_empty() {
-                Vec::new()
+            if dirty_rect.is_empty() {
+                rgba = Vec::new();
             } else {
-                sw.render_rect_transparent_delta_rgba8(
+                let full_rgba = sw.render_rect_transparent_delta_rgba8(
                     x0,
                     y0,
                     x1,
                     y1,
                     pre_snap.as_ref(),
                     is_opaque_mineral,
-                )
-            };
+                );
+                let rw = (x1 - x0) as usize;
+                let rh = (y1 - y0) as usize;
+                let mut t_min_x = rw;
+                let mut t_min_y = rh;
+                let mut t_max_x = 0usize;
+                let mut t_max_y = 0usize;
+                for row in 0..rh {
+                    let row_off = row * rw * 4;
+                    for col in 0..rw {
+                        if full_rgba[row_off + col * 4 + 3] != 0 {
+                            if col < t_min_x {
+                                t_min_x = col;
+                            }
+                            if col + 1 > t_max_x {
+                                t_max_x = col + 1;
+                            }
+                            if row < t_min_y {
+                                t_min_y = row;
+                            }
+                            if row + 1 > t_max_y {
+                                t_max_y = row + 1;
+                            }
+                        }
+                    }
+                }
+                if t_min_x < t_max_x && t_min_y < t_max_y {
+                    let tw = t_max_x - t_min_x;
+                    let th = t_max_y - t_min_y;
+                    if tw == rw && th == rh {
+                        rgba = full_rgba;
+                    } else {
+                        let mut cropped = Vec::with_capacity(tw * th * 4);
+                        for row in t_min_y..t_max_y {
+                            let start = (row * rw + t_min_x) * 4;
+                            cropped.extend_from_slice(&full_rgba[start..start + tw * 4]);
+                        }
+                        dirty_rect = PixelRect {
+                            x0: x0 as i32 + t_min_x as i32,
+                            y0: y0 as i32 + t_min_y as i32,
+                            x1: x0 as i32 + t_max_x as i32,
+                            y1: y0 as i32 + t_max_y as i32,
+                        };
+                        rgba = cropped;
+                    }
+                } else {
+                    dirty_rect = PixelRect {
+                        x0: x0 as i32,
+                        y0: y0 as i32,
+                        x1: x0 as i32,
+                        y1: y0 as i32,
+                    };
+                    rgba = Vec::new();
+                }
+            }
         }
 
         if let Some(pr) = persistent_res {
@@ -2951,6 +3059,26 @@ impl InkPhysicsWorld {
         let mut semi_dry_px = 0u32;
         let mut dry_px = 0u32;
         let mut active_layers = 0u32;
+        let full_rect_all = PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: cw as i32,
+            y1: ch as i32,
+        };
+        for sw in self.spectral_layers.values_mut() {
+            if !sw.fluids.is_empty() {
+                let sec = seconds.max(0.0);
+                let before_tiles = sw.fluids.len();
+                let steps = ((sec / 0.15).ceil() as usize).clamp(1, 24);
+                let dt_s = (sec / (steps as f32)).clamp(0.02, 0.25);
+                sw.step_fluid(steps, dt_s, true);
+                if sec >= 15.0 {
+                    sw.dry_all_to_fixture(1.0);
+                    total_rec = total_rec.saturating_add(before_tiles);
+                }
+                dirty = dirty.union(full_rect_all);
+            }
+        }
         for layer in self.layers.values_mut() {
             let (d, rec) = two_phase_fluid::advance_drying_layer(layer, cw, ch, &params, seconds);
             dirty = dirty.union(d);

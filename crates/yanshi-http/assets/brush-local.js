@@ -46,8 +46,8 @@ export function paintWithKernel(kernel, req) {
     points: req.points || [],
     size: req.size ?? null,
     color: req.color ?? null,
-    opacity: null,
-    hardness: null,
+    opacity: req.opacity ?? null,
+    hardness: req.hardness ?? null,
     region: { x: req.region.x, y: req.region.y, w: req.region.w, h: req.region.h },
     base: req.base ?? null,
   };

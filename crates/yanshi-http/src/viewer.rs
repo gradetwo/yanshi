@@ -415,6 +415,18 @@ const PAGE_TAIL_A: &str = r##"</head>
   <!-- **显式的"当前视图"导出** ✓：默认那颗导**整幅文档** ✓（P0：旧默认导的是视口 ✗）；
        裁剪成视口仍然有用，但必须由用户点名 ✓。 -->
   <button id="exportPngView">导出当前视图</button>
+  <select id="canvasOps" aria-label="画布与选区操作" title="画布裁剪、旋转、翻转、缩放、扩展与选区变换">
+    <option value="">画布操作…</option>
+    <option value="flip_h">水平翻转画布</option>
+    <option value="flip_v">垂直翻转画布</option>
+    <option value="rotate_90">顺时针旋转 90°</option>
+    <option value="rotate_180">旋转 180°</option>
+    <option value="rotate_270">逆时针旋转 90°</option>
+    <option value="crop">裁剪画布…</option>
+    <option value="scale">缩放画布…</option>
+    <option value="extend">扩展画布边距…</option>
+    <option value="transform_sel">平移当前选区…</option>
+  </select>
   <!-- **显式渲染开关** ✓（(A)⑤）：勾上就走**服务端像素**那条 ✓（= 弱设备回退 ✓）。
        改了会**重载页面** ✓ —— 比热切换简单，也不会有"半客户端半服务端"的中间状态 ✓。 -->
   <label style="display:block;margin-top:8px;font-size:12px"><input type="checkbox" id="useServerRender" /> 用服务端渲染（默认开启；取消勾选 ⇒ 改用内核离线渲染）<span id="serverRenderLocalOnlyHint" hidden>（本部署无服务端，不可用）</span></label>

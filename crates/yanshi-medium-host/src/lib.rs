@@ -240,13 +240,25 @@ fn composite_over(
                 continue;
             }
             let sa = f32::from(sa_u8) / 255.0;
-            let inv = 1.0 - sa;
-            // Exhaustively verified bit-identical to .round().clamp(0.0, 255.0) as u8 across all 256*256*254 inputs
-            d[0] = (f32::from(s[0]) * sa + f32::from(d[0]) * inv + 0.5) as u8;
-            d[1] = (f32::from(s[1]) * sa + f32::from(d[1]) * inv + 0.5) as u8;
-            d[2] = (f32::from(s[2]) * sa + f32::from(d[2]) * inv + 0.5) as u8;
             let da = f32::from(d[3]) / 255.0;
-            d[3] = ((sa + da * inv) * 255.0 + 0.5) as u8;
+            let inv = 1.0 - sa;
+            let out_a = sa + da * inv;
+            if out_a <= 0.0 {
+                d[0] = 0;
+                d[1] = 0;
+                d[2] = 0;
+                d[3] = 0;
+                continue;
+            }
+            // Straight-alpha source-over: keep RGB un-premultiplied so the
+            // later raster-patch blit does not multiply by alpha a second time.
+            for channel in 0..3 {
+                let src = f32::from(s[channel]);
+                let dst = f32::from(d[channel]);
+                let out = (src * sa + dst * da * inv) / out_a;
+                d[channel] = (out + 0.5).clamp(0.0, 255.0) as u8;
+            }
+            d[3] = (out_a * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
         }
     }
 }

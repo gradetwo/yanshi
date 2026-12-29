@@ -139,16 +139,31 @@
     const hashes = new Set();
     for (const atom of atoms) {
       const hash = atom && atom.payload && atom.payload.bitmap && atom.payload.bitmap.blob_hash;
-      if (typeof hash === "string" && hash) hashes.add(hash.replace(/^sha256:/, ""));
+      if (typeof hash === "string" && hash) {
+        hashes.add(hash.startsWith("sha256:") ? hash : "sha256:" + hash);
+      }
+      const refBlobs = atom && atom.refs && Array.isArray(atom.refs.blobs) ? atom.refs.blobs : [];
+      for (const rb of refBlobs) {
+        if (typeof rb === "string" && rb) {
+          hashes.add(rb.startsWith("sha256:") ? rb : "sha256:" + rb);
+        }
+      }
     }
     let loaded = 0;
+    const missingBlobs = [];
     for (const hash of hashes) {
       throwIfAborted(signal);
       try {
         const bytes = await fetchBlob(hash);
-        if (bytes && bytes.length) kernel.blob_put(bytes);
+        if (bytes && bytes.length) {
+          kernel.blob_put(bytes);
+        } else {
+          missingBlobs.push(hash);
+          console.warn(`[timelapse] blob ${hash.slice(0, 15)} 为空或缺失`);
+        }
       } catch (error) {
-        console.warn(`[timelapse] blob ${hash.slice(0, 8)} 取不到 ⇒ 这一笔会缺内容`, error);
+        missingBlobs.push(hash);
+        console.warn(`[timelapse] blob ${hash.slice(0, 15)} 取不到 ⇒ 这一笔会缺内容`, error);
       }
       loaded += 1;
       onProgress(loaded, hashes.size, "取位图");
@@ -274,6 +289,7 @@
       ms: Date.now() - startedAt,
       container: chosen.container,
       codec: chosen.codec,
+      missingBlobs,
     };
   }
 

@@ -417,7 +417,7 @@ const DEAD_PARAMS_CEILING = 52;
 
 | 工具 | 缺 | 未读参数 | 处理 |
 |---|---|---|---|
-| `brush_stroke` | 22 | `brush_params`、`hand_tremor`、`color_breath`、`paint_push`、`dry_brush`、`edge_soft`、`tilt_shade`、`scatter_texture`、`edge`、`path_guide`、`wait_for_render`、`sensors`、`anchor_mode`、`grid_spacing`、`humanize`、`pressure_curve`、`dwell`、`tremor`、`tremor_seed`、`glaze`、`glaze_passes`、`clip_to_selection` | **已知缺口**：本地落笔走内核默认路径，不转发这些笔触参数；不是「服务端已读」的证明 |
+| `brush_stroke` | 21 | `brush_params`、`hand_tremor`、`color_breath`、`paint_push`、`dry_brush`、`edge_soft`、`tilt_shade`、`scatter_texture`、`edge`、`path_guide`、`wait_for_render`、`sensors`、`anchor_mode`、`grid_spacing`、`humanize`、`pressure_curve`、`dwell`、`tremor`、`tremor_seed`、`glaze`、`glaze_passes` | **已知缺口**：本地落笔走内核默认路径，不转发这些笔触参数；不是「服务端已读」的证明。`clip_to_selection` 这个名字现在出现在本地 `medium_stroke` 的 501 分支里，按「生成块外出现次数」口径不再算未读 |
 | `render_region` | 6 | `output_path`、`show_coords`、`include_image`、`max_px`、`active_layer`、`return_image` | 服务端落盘/标注选项；本地只接 bbox |
 | `batch` | 5 | `preview_every_n_strokes`、`preview_interval_ms`、`silent`、`slim_receipt`、`wait_for_render` | 服务端批处理选项；本地 `batch` 只逐条重放 |
 | `brush_preview` | 5 | `brush_params`、`include_image`、`output_path`、`return_image`、`max_px` | 同上 |
@@ -436,7 +436,7 @@ const DEAD_PARAMS_CEILING = 52;
 | `import_asset` | 1 | `overwrite` | 本地只支持 URL/base64 → blob；overwrite 是服务端资产库语义 |
 | `import_image` | 1 | `text_provenance` | 本地 `import_image` 不写文本溯源对象 |
 | `import_project` | 1 | `missing_blob_policy` | 本地只入库 blob/原子 |
-| `scatter_strokes` | 1 | `clip_to_selection` | 本地未接选区裁剪 |
+| `scatter_strokes` | 0 | （无） | `clip_to_selection` 这个名字现在出现在本地 `medium_stroke` 的 501 分支里，按「生成块外出现次数」口径不再算未读；本地仍未接选区裁剪 |
 | `set_brush_dynamics` | 1 | `curve` | 本地 501 |
 | `smudge` | 1 | `deposit` | 本地涂抹参数未接 |
 

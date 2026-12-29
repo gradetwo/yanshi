@@ -458,7 +458,30 @@ pub fn compute_prep_entry(state: &DocumentState, object: &Object) -> PrepEntry {
         })
     };
     let appearance = if matches!(primitive, Primitive::Stroke { .. }) {
-        crate::brush::StrokeAppearance::from_data_if_active(&object.data)
+        let style_data = if object.object_type == yanshi_core::ObjectType::Instance {
+            let mut cur = object;
+            for _ in 0..64 {
+                let Some(mid) = cur
+                    .data
+                    .get("master_ref")
+                    .and_then(|r| r.get("object_id"))
+                    .and_then(serde_json::Value::as_str)
+                else {
+                    break;
+                };
+                let Some(next) = state.objects.get(mid) else {
+                    break;
+                };
+                cur = next;
+                if cur.object_type != yanshi_core::ObjectType::Instance {
+                    break;
+                }
+            }
+            &cur.data
+        } else {
+            &object.data
+        };
+        crate::brush::StrokeAppearance::from_data_if_active(style_data)
     } else {
         None
     };

@@ -1564,7 +1564,7 @@ pub(super) fn write_replay_jsonl(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 || ctx
                     .workspace
                     .document(&ctx.doc_id)
-                    .map(|d| d.pixel_bytes() >= DIRTY_CACHE_FLUSH_BYTES)
+                    .map(|d| d.bitmap_cache_stats().bytes >= DIRTY_CACHE_FLUSH_BYTES)
                     .unwrap_or(false);
             if need_flush {
                 if let Ok(doc) = ctx.workspace.document_mut(&ctx.doc_id) {

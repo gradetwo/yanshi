@@ -201,13 +201,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         "layer_id": layer_id,
         "type": "raster_patch",
         "bitmap": bitmap,
-        "region": {
-            "x": region.x,
-            "y": region.y,
-            "w": region.w,
-            "h": region.h,
-        },
-        "bitmap": bitmap,
         "refs": {"blobs": blob_refs},
         "region": {"x": region.x, "y": region.y, "w": region.w, "h": region.h},
         "width": region.w as u64,
@@ -227,6 +220,12 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         if !source.is_null() {
             payload["source"] = source.clone();
         }
+    }
+    if let Some(gid) = args.get("group_id").and_then(Value::as_str) {
+        payload["group_id"] = json!(gid);
+    }
+    if let Some(lbl) = args.get("label").and_then(Value::as_str) {
+        payload["label"] = json!(lbl);
     }
     if let Some(blend) = args.get("blend") {
         if !blend.is_null() {

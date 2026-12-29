@@ -4,6 +4,7 @@
 #![warn(missing_docs)]
 
 pub mod host_blob;
+#[cfg(feature = "ink-physics")]
 pub mod ink_physics;
 pub mod kernel;
 
@@ -12,6 +13,7 @@ use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 use yanshi_core::Bbox;
 
+#[cfg(feature = "ink-physics")]
 pub use ink_physics::WasmInkWorld;
 pub use kernel::{
     ApplyReport, Kernel, KernelError, KernelStats, RenderResult, DEFAULT_MEMORY_LIMIT,

@@ -33,8 +33,9 @@ esac
 os=$(uname -s 2>/dev/null || echo unknown)
 arch=$(uname -m 2>/dev/null || echo unknown)
 case "$os:$arch" in
-  Linux:x86_64|Linux:amd64)   target=x86_64-unknown-linux-gnu-static ;;
-  Darwin:x86_64)              target=x86_64-apple-darwin ;;
+  Linux:x86_64|Linux:amd64)    target=x86_64-unknown-linux-gnu-static ;;
+  Linux:aarch64|Linux:arm64)   target=aarch64-unknown-linux-gnu ;;
+  Darwin:x86_64)               target=x86_64-apple-darwin ;;
   Darwin:arm64|Darwin:aarch64) target=aarch64-apple-darwin ;;
   *)
     say "✗ 没有这个平台的预编译包：$os / $arch"
@@ -54,7 +55,6 @@ esac
 
 # ---- 2. 找资产 ------------------------------------------------------------------
 api="https://api.github.com/repos/$REPO/releases"
-if [ "$VERSION" = latest ]; then release_url="$api/latest"; else release_url="$api/tags/$VERSION"; fi
 
 fetch() {  # fetch <url>  → stdout
   if command -v curl >/dev/null 2>&1; then
@@ -64,6 +64,19 @@ fetch() {  # fetch <url>  → stdout
 }
 
 say "→ 查 $REPO 的 $VERSION 版本…"
+if [ "$VERSION" = latest ]; then
+  # 跳过 nightly 等非正式版，选最新一个 v* 正式版（避免 nightly 删后重建空窗期失败）。
+  releases_json=$(fetch "$api?per_page=20") || die "拿不到 release 列表（${api}）"
+  latest_v_tag=$(printf '%s' "$releases_json" | tr ',' '
+' | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"v[^"]*"' | sed 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)"//' | head -1)
+  if [ -n "$latest_v_tag" ]; then
+    release_url="$api/tags/$latest_v_tag"
+  else
+    release_url="$api/latest"
+  fi
+else
+  release_url="$api/tags/$VERSION"
+fi
 manifest=$(fetch "$release_url") || die "拿不到 release 信息（${release_url}）"
 
 # 不依赖 jq ✓：直接把 `"browser_download_url": "…"` 抓出来再按后缀筛 ✓

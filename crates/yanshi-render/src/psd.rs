@@ -79,9 +79,14 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
     }
     let compression = u16_at(bytes, at).ok_or_else(|| PsdError::new("缺少压缩方式"))?;
     at += 2;
+    if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
+        return Err(PsdError::new(format!("PSD 尺寸 {width}×{height} 超出安全上限（1..=16384）")));
+    }
     let pixels = (width as usize)
         .checked_mul(height as usize)
-        .ok_or_else(|| PsdError::new("尺寸过大"))?;
+        .filter(|&p| p <= 64_000_000)
+        .ok_or_else(|| PsdError::new("PSD 像素总量超出上限（64M）"))?;
+    let total_channels = channels.max(1) as usize;
     let channels16 = channels.clamp(1, 4) as usize;
     let raw: std::borrow::Cow<'_, [u8]> = match compression {
         0 => {
@@ -92,14 +97,15 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
             std::borrow::Cow::Borrowed(slice)
         }
         1 => {
-            let rows = height as usize * channels16;
-            let lengths_end = at + rows * 2;
+            let total_rows = height as usize * total_channels;
+            let decode_rows = height as usize * channels16;
+            let lengths_end = at + total_rows * 2;
             let lengths_bytes = bytes
                 .get(at..lengths_end)
                 .ok_or_else(|| PsdError::new("RLE 行长度表截断"))?;
             let mut cursor = lengths_end;
             let mut out = Vec::with_capacity(pixels * channels16);
-            for pair in lengths_bytes.chunks_exact(2) {
+            for pair in lengths_bytes[..decode_rows * 2].chunks_exact(2) {
                 let length = u16::from_be_bytes([pair[0], pair[1]]) as usize;
                 let end = cursor + length;
                 let row = bytes
@@ -355,8 +361,15 @@ fn map_blend(mode: ag_psd::psd::BlendMode) -> Option<&'static str> {
         M::Difference => "difference",
         M::LinearDodge => "linear_dodge",
         M::LinearBurn => "subtract", // **∴ 本仓最近的等价物 ✓**（如实：不是逐位等价 ✓）
+        M::ColorBurn => "color_burn",
+        M::HardLight => "hard_light",
         M::SoftLight => "soft_light",
         M::LinearLight => "linear_light",
+        M::Exclusion => "exclusion",
+        M::Hue => "hue",
+        M::Saturation => "saturation",
+        M::Color => "color",
+        M::Luminosity => "luminosity",
         M::PassThrough => "normal", // **∴ 组用 ✓**（本仓没有 pass-through ✓）
         _ => return None,
     })
@@ -448,7 +461,14 @@ fn to_ag_blend(name: &str) -> ag_psd::psd::BlendMode {
         "difference" => M::Difference,
         "soft_light" => M::SoftLight,
         "linear_light" => M::LinearLight,
-        "linear_dodge" => M::LinearDodge,
+        "add" | "linear_dodge" => M::LinearDodge,
+        "color_burn" => M::ColorBurn,
+        "hard_light" => M::HardLight,
+        "exclusion" => M::Exclusion,
+        "hue" => M::Hue,
+        "saturation" => M::Saturation,
+        "color" => M::Color,
+        "luminosity" => M::Luminosity,
         "subtract" => M::LinearBurn,
         _ => M::Normal,
     }

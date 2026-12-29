@@ -535,8 +535,8 @@ impl Renderer {
                                         seed
                                     };
                                     let patch_dims = (
-                                        bbox.w.max(1.0).round() as usize,
-                                        bbox.h.max(1.0).round() as usize,
+                                        (bbox.w.max(1.0).round() as usize).min(2048),
+                                        (bbox.h.max(1.0).round() as usize).min(2048),
                                     );
                                     let reference: Option<Vec<f32>> = if let Some((
                                         axis,
@@ -1406,40 +1406,47 @@ impl Renderer {
                         crate::geometry::dashed_line(&samples, brush.spacing_pixels(), None);
                     let radius = brush.size / 2.0;
                     let origin = layer_buffer.origin();
-                    let mut previous_stamp: Option<(f64, f64)> = None;
-                    for (cx, cy) in stamps.iter().map(|s| (s.0, s.1)) {
+                    for (stamp_index, stamp) in stamps.iter().enumerate() {
+                        let (cx, cy) = (stamp.0, stamp.1);
                         let stamp_offset = if smudging {
-                            match previous_stamp {
-                                Some((px, py)) => {
-                                    let dx = cx - px;
-                                    let dy = cy - py;
-                                    let length = (dx * dx + dy * dy).sqrt();
-                                    if length <= 1e-9 {
-                                        previous_stamp = Some((cx, cy));
-                                        continue;
-                                    }
-                                    let back = smudge_length.max(1.0);
-                                    (-dx / length * back, -dy / length * back)
-                                }
-                                None => {
-                                    previous_stamp = Some((cx, cy));
+                            let (dx, dy) = if stamp_index == 0 {
+                                if stamps.len() < 2 {
                                     continue;
                                 }
+                                (stamps[1].0 - cx, stamps[1].1 - cy)
+                            } else {
+                                (
+                                    cx - stamps[stamp_index - 1].0,
+                                    cy - stamps[stamp_index - 1].1,
+                                )
+                            };
+                            let length = (dx * dx + dy * dy).sqrt();
+                            if length <= 1e-9 {
+                                continue;
                             }
+                            let back = smudge_length.max(1.0);
+                            (-dx / length * back, -dy / length * back)
                         } else {
                             offset
                         };
-                        previous_stamp = Some((cx, cy));
-                        let sx = cx + stamp_offset.0 - origin.0 as f64;
-                        let sy = cy + stamp_offset.1 - origin.1 as f64;
-                        if sx < 0.0 || sy < 0.0 {
-                            continue;
-                        }
-                        let (sx, sy) = (sx as u32, sy as u32);
-                        if sx >= source.width() || sy >= source.height() {
-                            continue;
-                        }
-                        let sampled = source.pixel(sx, sy);
+                        let inv_step = 1.0 / (layer_buffer.step().max(1) as f64);
+                        let sx = (cx + stamp_offset.0 - origin.0 as f64) * inv_step;
+                        let sy = (cy + stamp_offset.1 - origin.1 as f64) * inv_step;
+                        let sampled = if smudging {
+                            match sample_smudge_neighbourhood(&source, sx, sy) {
+                                Some(pixel) => pixel,
+                                None => continue,
+                            }
+                        } else {
+                            if sx < 0.0 || sy < 0.0 {
+                                continue;
+                            }
+                            let (ix, iy) = (sx.round() as u32, sy.round() as u32);
+                            if ix >= source.width() || iy >= source.height() {
+                                continue;
+                            }
+                            source.pixel(ix, iy)
+                        };
                         if sampled[3] <= 0.0 {
                             continue;
                         }
@@ -1822,5 +1829,49 @@ impl Renderer {
             probe_objects.report();
         }
         Ok(())
+    }
+}
+
+/// Average a small neighbourhood around a smudge sample so a single pixel
+/// cannot stamp a hard scalloped blotch across a colour boundary.
+fn sample_smudge_neighbourhood(
+    source: &crate::buffer::Buffer,
+    sx: f64,
+    sy: f64,
+) -> Option<[f32; 4]> {
+    if !sx.is_finite() || !sy.is_finite() {
+        return None;
+    }
+    let cx = sx.round() as i32;
+    let cy = sy.round() as i32;
+    let mut sum = [0.0f32; 4];
+    let mut weight = 0.0f32;
+    for dy in -2..=2 {
+        for dx in -2..=2 {
+            let x = cx + dx;
+            let y = cy + dy;
+            if x < 0 || y < 0 {
+                continue;
+            }
+            let pixel = source.pixel(x as u32, y as u32);
+            if pixel[3] <= 0.0 {
+                continue;
+            }
+            let w = 1.0 / (1.0 + (dx * dx + dy * dy) as f32);
+            for channel in 0..4 {
+                sum[channel] += pixel[channel] * w;
+            }
+            weight += w;
+        }
+    }
+    if weight <= 0.0 {
+        None
+    } else {
+        Some([
+            sum[0] / weight,
+            sum[1] / weight,
+            sum[2] / weight,
+            sum[3] / weight,
+        ])
     }
 }

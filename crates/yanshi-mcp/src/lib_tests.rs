@@ -445,35 +445,17 @@ fn serve_loop_reads_and_writes_lines() {
 
 /// 第 1440 轮审计：文件存储失败曾**静默**回退内存 ⇒ 承诺的「警告」必须有信号。
 #[test]
-fn file_store_fallback_warns_instead_of_failing_silently() {
-    let root = std::env::temp_dir().join(format!(
-        "yanshi-mcp-fallback-{}.not-a-dir",
-        std::process::id()
-    ));
-    std::fs::write(&root, b"i am a file, not a directory").unwrap();
-    let before = yanshi_server::diagnostics::log_lines().len();
-    let _server = Server::new(McpOptions {
-        root: Some(root.clone()),
-        doc_id: "doc_fallback".to_owned(),
+fn file_store_init_error_fails_startup_instead_of_falling_back_to_memory() {
+    let dir = std::env::temp_dir().join(format!("yanshi-mcp-fallback-{}.not-a-dir", std::process::id()));
+    std::fs::write(&dir, b"not a directory").expect("write marker file");
+    let res = Server::new(McpOptions {
+        root: Some(dir.clone()),
         ..McpOptions::default()
-    })
-    .expect("测试用的 Server 应能建成");
-    let lines = yanshi_server::diagnostics::log_lines();
-    assert!(
-        lines.len() > before,
-        "回退必须在诊断环里留下一行（静默回退 = 本仓禁忌）"
-    );
-    let marker = root.file_name().unwrap().to_string_lossy().to_string();
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.contains(&marker) && line.contains("回退")),
-        "警告行要点名失败的 root 与「回退」，实测 {lines:?} 里没有"
-    );
-    std::fs::remove_file(&root).ok();
+    });
+    let _ = std::fs::remove_file(&dir);
+    assert!(res.is_err(), "--root 初始化失败时必须报错退出，不得静默回退到内存");
 }
 
-/// P-13（paint-fix-p7）：写锁冲突时 `Server::new` 必须**启动失败**，不回退内存。
 #[test]
 fn write_lock_conflict_fails_startup_instead_of_falling_back_to_memory() {
     let mut child = std::process::Command::new("sleep")
@@ -645,8 +627,8 @@ fn ux04_protocol_negotiation_and_capabilities() {
     let reply: Value = serde_json::from_str(&reply_str).expect("parse init reply");
     assert_eq!(reply["result"]["protocolVersion"], "2025-03-26");
     assert!(reply["result"]["capabilities"]["resources"].is_object());
-    assert!(reply["result"]["capabilities"]["prompts"].is_object());
-    assert!(reply["result"]["capabilities"]["logging"].is_object());
+    assert!(reply["result"]["capabilities"]["prompts"].is_null());
+    assert!(reply["result"]["capabilities"]["logging"].is_null());
     let res_str = server
         .handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#)
         .expect("resources/list");

@@ -347,7 +347,7 @@ jobs:
           if gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release delete nightly --yes --cleanup-tag --repo "$GITHUB_REPOSITORY"
           fi
-          gh release create nightly --title "nightly" --notes "$NOTES" --target "${GITHUB_SHA}" --repo "$GITHUB_REPOSITORY"
+          gh release create nightly --title "nightly" --notes "$NOTES" --target "${GITHUB_SHA}" --prerelease --latest=false --repo "$GITHUB_REPOSITORY"
           shopt -s nullglob
           for f in $(find artifacts \( -name '*.tar.gz' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' \) | sort); do
             gh release upload nightly "$f" --repo "$GITHUB_REPOSITORY"

@@ -157,6 +157,136 @@ pub fn clip_bbox_early_out(
     sx + sw <= mx0 || mx0 + mw <= sx || sy + sh <= my0 || my0 + mh <= sy
 }
 
+/// Clip a straight-alpha RGBA patch to a named selection.
+///
+/// `origin_*` is the patch top-left in document pixels. Returns how many
+/// previously inked pixels were cleared.
+pub(super) fn clip_straight_rgba_to_selection(
+    ctx: &mut ToolContext<'_>,
+    selection_id: &str,
+    origin_x: f64,
+    origin_y: f64,
+    width: usize,
+    height: usize,
+    rgba: &mut [u8],
+) -> Result<usize> {
+    if rgba.len() < width.saturating_mul(height).saturating_mul(4) {
+        return Err(err_detail!(
+            InvalidArgument,
+            "clip_to_selection 的补丁尺寸与像素缓冲不一致"
+        ));
+    }
+    let state = document_state(ctx)?;
+    let mut alive: Vec<_> = state
+        .selections
+        .values()
+        .filter(|selection| !selection.is_deleted())
+        .collect();
+    alive.sort_by(|a, b| a.created_by.as_str().cmp(b.created_by.as_str()));
+    let has_chain = alive.iter().any(|selection| selection.mode != "new");
+    let want_combined = selection_id == "combined"
+        || (matches!(selection_id, "1" | "true" | "latest" | "all")
+            && alive.len() >= 2
+            && has_chain);
+    let combined = if want_combined {
+        let mut set = yanshi_render::selection::SelectionSet::new();
+        for selection in &alive {
+            set.push(yanshi_render::selection::SelectionShape::from_selection(
+                selection,
+            ));
+        }
+        Some(set)
+    } else {
+        None
+    };
+    let resolved_id = if matches!(selection_id, "1" | "true" | "latest" | "all") {
+        alive
+            .last()
+            .map(|selection| selection.id.clone())
+            .ok_or_else(|| {
+                err_detail!(
+                    ReferenceNotFound,
+                    "找不到可裁剪的选区 latest ⇒ 现有：（一个都没有）"
+                )
+            })?
+    } else {
+        selection_id.to_owned()
+    };
+    if combined.is_none() && !state.selections.contains_key(&resolved_id) {
+        let names: Vec<_> = alive.iter().map(|selection| selection.id.clone()).collect();
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!(
+                "找不到可裁剪的选区 {selection_id} ⇒ 现有：{}",
+                if names.is_empty() {
+                    "（一个都没有）".to_owned()
+                } else {
+                    names.join(", ")
+                }
+            )
+        ));
+    }
+    let invert = if combined.is_some() {
+        false
+    } else {
+        state
+            .selections
+            .get(&resolved_id)
+            .map(|selection| selection.invert)
+            .unwrap_or(false)
+    };
+    let mask = if combined.is_none() {
+        Some(precompute_clip_mask(ctx, &resolved_id)?)
+    } else {
+        None
+    };
+    let mut dropped = 0usize;
+    for y in 0..height {
+        for x in 0..width {
+            let document_x = origin_x + x as f64;
+            let document_y = origin_y + y as f64;
+            let mut coverage = if let Some(set) = combined.as_ref() {
+                f64::from(set.coverage(document_x, document_y)).clamp(0.0, 1.0)
+            } else if let Some(mask) = mask.as_ref() {
+                let column = document_x.floor() as i32 - mask.x0;
+                let row = document_y.floor() as i32 - mask.y0;
+                if column >= 0
+                    && row >= 0
+                    && (column as u32) < mask.width
+                    && (row as u32) < mask.height
+                {
+                    f64::from(
+                        mask.data[row as usize * mask.width as usize + column as usize]
+                            .clamp(0.0, 1.0),
+                    )
+                } else {
+                    0.0
+                }
+            } else {
+                1.0
+            };
+            if invert {
+                coverage = 1.0 - coverage;
+            }
+            let index = (y * width + x) * 4;
+            if coverage <= 0.0 {
+                if rgba[index + 3] != 0 {
+                    dropped += 1;
+                }
+                rgba[index] = 0;
+                rgba[index + 1] = 0;
+                rgba[index + 2] = 0;
+                rgba[index + 3] = 0;
+            } else if coverage < 1.0 {
+                rgba[index + 3] = (f64::from(rgba[index + 3]) * coverage)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Ok(dropped)
+}
+
 pub(super) fn parse_prim_shape(v: &Value, tool: &str) -> Result<PrimShape> {
     if v.get("geometry").is_some() || v.get("bbox").is_some() {
         bail_invalid!("{tool} 的 `shape` 用的是**平铺**形式：{{\"type\":\"rect\",\"x\":…,\"y\":…,\"w\":…,\"h\":…}} ／ {{\"type\":\"circle\",\"x\":…,\"y\":…,\"r\":…}} ／ {{\"type\":\"polygon\",\"points\":[[x,y],…]}} ✓ （`kind` 可以与 `type` 互换 ✓，但**不要**用 `bbox`／`geometry` ✗），而这次收到的是 `draw_shape.geometry` 那一套 ⇒ **不猜、不兜底成 (0,0,100,100)**（那会擦错地方还回 `ok:true` ✗）");

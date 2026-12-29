@@ -1,5 +1,5 @@
 
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 export const FORMAT_VERSION = 1;
 const DB_NAME = "yanshi-online";
 
@@ -8,9 +8,15 @@ export function open() {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
+      let atomStore;
       if (!db.objectStoreNames.contains("atoms")) {
-        const s = db.createObjectStore("atoms", { keyPath: "id" });
-        s.createIndex("by_doc_seq", "id", { unique: false });
+        atomStore = db.createObjectStore("atoms", { keyPath: "id" });
+        atomStore.createIndex("by_doc_seq", "id", { unique: false });
+      } else {
+        atomStore = req.transaction.objectStore("atoms");
+      }
+      if (!atomStore.indexNames.contains("by_doc_seq_compound")) {
+        atomStore.createIndex("by_doc_seq_compound", ["doc", "seq"], { unique: false });
       }
       if (!db.objectStoreNames.contains("blobs")) {
         db.createObjectStore("blobs", { keyPath: "hash" });
@@ -61,8 +67,20 @@ export async function putAtom(db, doc, atom) {
 }
 
 export async function atomsOf(db, doc) {
-  const all = await wrap(tx(db, "atoms", "readonly").getAll());
-  return all.filter((r) => r.doc === doc).sort((a, b) => a.seq - b.seq);
+  const store = tx(db, "atoms", "readonly");
+  if (store.indexNames && store.indexNames.contains("by_doc_seq_compound")
+      && typeof IDBKeyRange !== "undefined") {
+    const range = IDBKeyRange.bound([doc, -Infinity], [doc, Infinity]);
+    const rows = await wrap(store.index("by_doc_seq_compound").getAll(range));
+    return (rows || []).sort((a, b) => a.seq - b.seq);
+  }
+  const all = await wrap(store.getAll());
+  return (all || []).filter((r) => r.doc === doc).sort((a, b) => a.seq - b.seq);
+}
+
+export async function allAtoms(db) {
+  const rows = await wrap(tx(db, "atoms", "readonly").getAll());
+  return rows || [];
 }
 
 export async function readSnapshot(db, doc, expectedSeq) {
@@ -93,10 +111,18 @@ export async function writeSnapshot(db, doc, seq, snapshot) {
 }
 
 export async function putBlob(db, hash, bytes) {
-  await wrap(tx(db, "blobs", "readwrite").put({ hash, bytes, at: Date.now() }));
+  const stored = bytes instanceof Uint8Array
+    ? bytes
+    : (ArrayBuffer.isView(bytes)
+        ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+        : new Uint8Array(bytes || []));
+  await wrap(tx(db, "blobs", "readwrite").put({ hash, bytes: stored, at: Date.now() }));
   return hash;
 }
 
 export function getBlob(db, hash) {
-  return wrap(tx(db, "blobs", "readonly").get(hash)).then((r) => (r ? r.bytes : null));
+  return wrap(tx(db, "blobs", "readonly").get(hash)).then((r) => {
+    if (!r || !r.bytes) return null;
+    return r.bytes instanceof Uint8Array ? r.bytes : new Uint8Array(r.bytes);
+  });
 }

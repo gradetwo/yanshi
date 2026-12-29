@@ -74,7 +74,6 @@ brush_preview.brush_params
 brush_preview.output_path
 collect_diagnostics.include_thumbnail
 collect_diagnostics.max_bytes
-scatter_strokes.clip_to_selection
 
 # ── ⑩ `brush_stroke`：本地落笔走内核默认路径，不转发这 22 个笔触参数 ✓ ──
 #     这是**已知缺口**（不是「服务端已读」的证明）：本地画布参数来自笔刷文件与
@@ -99,7 +98,6 @@ brush_stroke.tremor
 brush_stroke.tremor_seed
 brush_stroke.glaze
 brush_stroke.glaze_passes
-brush_stroke.clip_to_selection
 
 # ── 服务端水墨物理/书法参数：本地内核未实现，PWA 落笔不读（服务端才生效）──
 brush_stroke.preserve_stroke_width

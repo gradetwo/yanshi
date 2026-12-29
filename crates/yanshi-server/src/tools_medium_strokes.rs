@@ -417,6 +417,22 @@ pub(super) fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         },
         base.as_deref(),
     )?;
+    let mut rgba = rgba;
+    let clip_id = optional_str(args, "clip_to_selection").filter(|id| !id.trim().is_empty());
+    let mut painted_pixels_raw = None;
+    if let Some(id) = clip_id.as_deref() {
+        let before = count_painted_and_delta(base.as_deref(), &rgba);
+        painted_pixels_raw = Some(before.painted);
+        clip_straight_rgba_to_selection(
+            ctx,
+            id,
+            region.x,
+            region.y,
+            region.w as usize,
+            region.h as usize,
+            &mut rgba,
+        )?;
+    }
     let symmetry = parse_symmetry_arg(args)?;
     let composite = ctx.workspace.store().put(&rgba)?;
     let spec = yanshi_medium_host::spec(&medium).expect("paint_stroke 已经校验过介质名");
@@ -450,7 +466,24 @@ pub(super) fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         }
     }
     if symmetry != yanshi_render::Symmetry::None {
-        let mirrored = mirror_rgba(&rgba, planned.w as u32, planned.h as u32, symmetry);
+        let mut mirrored = mirror_rgba(&rgba, planned.w as u32, planned.h as u32, symmetry);
+        if let Some(id) = clip_id.as_deref() {
+            let mirrored_origin = match symmetry {
+                yanshi_render::Symmetry::Vertical => {
+                    (canvas_width - planned.x - planned.w, planned.y)
+                }
+                _ => (planned.x, canvas_height - planned.y - planned.h),
+            };
+            clip_straight_rgba_to_selection(
+                ctx,
+                id,
+                mirrored_origin.0,
+                mirrored_origin.1,
+                planned.w as usize,
+                planned.h as usize,
+                &mut mirrored,
+            )?;
+        }
         let mirrored_blob = ctx.workspace.store().put(&mirrored)?;
         let mirrored_region = match symmetry {
             yanshi_render::Symmetry::Vertical => json!({
@@ -508,7 +541,11 @@ pub(super) fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         push_warning(&mut value, warning);
     }
     value["painted_pixels"] = json!(painted_pixels);
-    value["painted_pixels_raw"] = json!(painted_pixels);
+    value["painted_pixels_raw"] = json!(painted_pixels_raw.unwrap_or(painted_pixels));
+    if let Some(id) = clip_id {
+        value["clip_to_selection"] = json!(id);
+        value["painted_pixels_clipped"] = json!(painted_pixels);
+    }
     value["paint_delta"] = json!(paint_delta);
     value["paint_delta_median"] = json!(paint_distribution.median);
     value["paint_delta_p90"] = json!(paint_distribution.p90);

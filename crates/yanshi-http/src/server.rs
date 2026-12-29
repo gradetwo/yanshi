@@ -278,6 +278,12 @@ pub struct ServerState {
     pub blob_roots_cache: Mutex<BlobRootsCache>,
     /// **派生 blob 登记表** ✓（审计 P1 存量 5.5）：`hash ⇒ 产出它的文档`（FIFO 淘汰，不整表清空）。
     derived_blobs: Mutex<DerivedBlobsCache>,
+    /// 事件通知条件变量（提交原子或 `--watch` 重载时唤醒 WebSocket 推送线程，避免空闲轮询抢写锁）。
+    pub event_notify: (Mutex<u64>, std::sync::Condvar),
+    /// `--watch` 文档重载纪元（共享监听线程重载文档后递增，供 WebSocket 连接重新订阅）。
+    pub reload_epoch: AtomicU64,
+    /// 已启动共享 `--watch` 后台监听线程的文档集合（按文档共享，避免每连接重复重载）。
+    pub watched_docs: Mutex<std::collections::HashSet<String>>,
 }
 
 impl std::fmt::Debug for ServerState {
@@ -293,6 +299,92 @@ impl std::fmt::Debug for ServerState {
 }
 
 impl ServerState {
+    /// 递增事件版本号并唤醒等待推送的 WebSocket 连接。
+    pub fn notify_events(&self) {
+        if let Ok(mut ver) = self.event_notify.0.lock() {
+            *ver = ver.wrapping_add(1);
+            self.event_notify.1.notify_all();
+        }
+    }
+
+    /// 确保指定文档在 `--watch` 模式下仅有一个共享的后台日志监听线程。
+    pub fn ensure_doc_watcher(state: &Arc<ServerState>, doc_id: &str) {
+        if !state.options.watch {
+            return;
+        }
+        let Some(root) = state.options.root.clone() else {
+            return;
+        };
+        let should_spawn = state
+            .watched_docs
+            .lock()
+            .map(|mut set| set.insert(doc_id.to_owned()))
+            .unwrap_or(false);
+        if !should_spawn {
+            return;
+        }
+        let watch_state = Arc::clone(state);
+        let watch_doc = doc_id.to_owned();
+        let interval = Duration::from_millis(state.options.push_interval_ms.max(25));
+        thread::spawn(move || {
+            let log = root.join("docs").join(&watch_doc).join("atoms.jsonl");
+            let head = watch_state
+                .workspace
+                .read()
+                .ok()
+                .and_then(|w| w.document(&watch_doc).map(|d| d.head_seq()))
+                .unwrap_or(0);
+            let mut tail = yanshi_core::watch::TailFollower::new_after(&log, head);
+            while !watch_state.shutdown.load(Ordering::SeqCst) {
+                thread::sleep(interval);
+                match tail.poll() {
+                    Err(error) => {
+                        eprintln!(
+                            "yanshi-serve --watch: 轮询 {watch_doc}/atoms.jsonl 失败: {error}"
+                        );
+                    }
+                    Ok(polled) => {
+                        if !polled.atoms.is_empty() || polled.skipped > 0 {
+                            if polled.skipped > 0 {
+                                eprintln!(
+                                    "yanshi-serve --watch: 跳过 {} 条坏行（{watch_doc}/atoms.jsonl）⇒ 重载文档以对齐磁盘",
+                                    polled.skipped
+                                );
+                            }
+                            let reloaded = if let Ok(mut workspace) = watch_state.workspace.write() {
+                                if let Err(error) = workspace.reload_document(&watch_doc) {
+                                    eprintln!(
+                                        "yanshi-serve --watch: 重载 {watch_doc} 失败: {error}"
+                                    );
+                                    false
+                                } else if let Ok(document) = workspace.document_mut(&watch_doc) {
+                                    for atom in &polled.atoms {
+                                        document.broadcaster_mut().publish_atom(atom);
+                                    }
+                                    true
+                                } else {
+                                    eprintln!(
+                                        "yanshi-serve --watch: 重载后取不到文档 {watch_doc}（可能已被删除）"
+                                    );
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if reloaded {
+                                watch_state.reload_epoch.fetch_add(1, Ordering::SeqCst);
+                                watch_state.notify_events();
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(mut set) = watch_state.watched_docs.lock() {
+                set.remove(&watch_doc);
+            }
+        });
+    }
+
     /// **blob 是否被指定文档的日志引用** ✓（审计 P1 存量 5.5；调用方必须持工作区锁 ✓）。
     fn blob_referenced(
         &self,
@@ -498,6 +590,15 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
             *dir = assets_resolved.as_ref().map(|root| root.join(sub));
         }
     }
+    if options.wasm_dir.as_ref() == defaults.wasm_dir.as_ref()
+        && !options.wasm_dir.as_ref().is_some_and(|dir| dir.is_dir())
+    {
+        if let Some(candidate) = assets_resolved.as_ref().map(|root| root.join("wasm")) {
+            if candidate.is_dir() {
+                options.wasm_dir = Some(candidate);
+            }
+        }
+    }
     let workspace = match &options.root {
         Some(root) if options.read_only => {
             Workspace::with_read_only_file_store(root.clone(), settings.clone()).map_err(|err| {
@@ -556,6 +657,9 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
             map: std::collections::HashMap::new(),
             order: std::collections::VecDeque::new(),
         }),
+        event_notify: (Mutex::new(0), std::sync::Condvar::new()),
+        reload_epoch: AtomicU64::new(0),
+        watched_docs: Mutex::new(std::collections::HashSet::new()),
     });
 
     let listener = TcpListener::bind(&options.bind)?;
@@ -596,8 +700,14 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
             }
             let state = Arc::clone(&accept_state);
             thread::spawn(move || {
-                let _ = handle_connection(state.clone(), stream);
-                state.connections.fetch_sub(1, Ordering::SeqCst);
+                struct ConnGuard(Arc<ServerState>);
+                impl Drop for ConnGuard {
+                    fn drop(&mut self) {
+                        self.0.connections.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                let _conn_guard = ConnGuard(state.clone());
+                let _ = handle_connection(state, stream);
             });
         }
     });
@@ -647,7 +757,7 @@ fn handle_connection(state: Arc<ServerState>, stream: TcpStream) -> std::io::Res
         } else {
             route(&state, &request)
         };
-        let response = response.maybe_gzip(request.header("accept-encoding"));
+        let response = response.maybe_etag_and_gzip(&request.path, request.header("if-none-match"), request.header("accept-encoding"));
         if is_head {
             response.write_head(&mut writer, keep_alive)?;
         } else {
@@ -1062,6 +1172,7 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
             Ok(pair) => pair,
             Err(error) => return Response::from_error(&error),
         };
+        drop(workspace);
         return Response::json(
             200,
             &json!({"ok": true, "doc_id": doc_id, "token": token.as_str(),
@@ -1105,8 +1216,11 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
             ))
         }
     };
-    if let Some(response) = require_write_access(state, request) {
-        return response;
+    let read_only_viewer_open = state.options.read_only && matches!(requested_role, Role::Viewer);
+    if !read_only_viewer_open {
+        if let Some(response) = require_write_access(state, request) {
+            return response;
+        }
     }
     if matches!(requested_role, Role::Owner) {
         if let Some(key) = expected_api_key() {
@@ -1139,12 +1253,28 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
             spec.background = background.clone();
         }
     }
-    if let Err(error) = workspace.open_or_create(spec, &actor, "session:web") {
+    if read_only_viewer_open {
+        if !workspace.document_exists(&doc_id) {
+            return crate::http::not_found(format!(
+                "只读模式下文档 {doc_id} 不存在，无法新建"
+            ));
+        }
+        if let Err(error) = workspace.open_document(&doc_id) {
+            return Response::from_error(&error);
+        }
+    } else if let Err(error) = workspace.open_or_create(spec, &actor, "session:web") {
         return Response::from_error(&error);
     }
-    let (token, evicted) = match workspace.issue_token(&doc_id, &actor, requested_role) {
-        Ok(pair) => pair,
-        Err(error) => return Response::from_error(&error),
+    let (token, evicted) = if read_only_viewer_open {
+        let Ok(document) = workspace.document_mut(&doc_id) else {
+            return crate::http::not_found(format!("文档 {doc_id} 未打开"));
+        };
+        document.authority_mut().issue(&actor, Role::Viewer)
+    } else {
+        match workspace.issue_token(&doc_id, &actor, requested_role) {
+            Ok(pair) => pair,
+            Err(error) => return Response::from_error(&error),
+        }
     };
     let summary = workspace
         .summary_json(&doc_id)
@@ -1310,6 +1440,18 @@ fn authorize(
         .map(|text| yanshi_server::CapabilityToken::parse(&text))
         .transpose()
         .map_err(|error| Response::from_error(&error))?;
+    {
+        let workspace = state
+            .workspace
+            .read()
+            .map_err(|_| internal("工作区锁中毒"))?;
+        if let Some(doc) = workspace.document(doc_id) {
+            return doc
+                .authority()
+                .authorize(token.as_ref(), TransportKind::Http, "local:http")
+                .map_err(|error| Response::from_error(&error));
+        }
+    }
     let mut workspace = state
         .workspace
         .write()
@@ -1332,6 +1474,18 @@ fn authorize_with_token(
                 .map_err(|error| Response::from_error(&error))?,
         )
     };
+    {
+        let workspace = state
+            .workspace
+            .read()
+            .map_err(|_| internal("工作区锁中毒"))?;
+        if let Some(doc) = workspace.document(doc_id) {
+            return doc
+                .authority()
+                .authorize(token.as_ref(), TransportKind::Http, "local:http")
+                .map_err(|error| Response::from_error(&error));
+        }
+    }
     let mut workspace = state
         .workspace
         .write()
@@ -1373,27 +1527,56 @@ fn diagnostics_route(state: &ServerState, request: &Request) -> Response {
         Ok(principal) => principal,
         Err(response) => return response,
     };
-    let Ok(mut workspace) = state.workspace.write() else {
-        return internal("工作区锁中毒");
-    };
-    if workspace.document(&doc_id).is_none() {
-        let spec = NewDocument::new(doc_id.clone(), state.options.width, state.options.height);
-        if let Err(error) = workspace.open_or_create(spec, "local:http", "session:http") {
-            return Response::from_error(&error);
+    let bundle = {
+        let maybe_read = if let Ok(workspace) = state.workspace.read() {
+            if workspace.document(&doc_id).is_some() {
+                let facts = web_diagnostics_facts(state, request, &principal, workspace.len());
+                Some(yanshi_server::diagnostics::collect(
+                    &workspace,
+                    &yanshi_server::DiagnosticsRequest {
+                        doc_id: doc_id.clone(),
+                        facts,
+                        limits: yanshi_server::Limits::default(),
+                        include_other_docs: matches!(principal.role, yanshi_server::Role::Owner),
+                    },
+                ))
+            } else {
+                None
+            }
+        } else {
+            return internal("工作区锁中毒");
+        };
+        let collected = match maybe_read {
+            Some(res) => res,
+            None => {
+                let Ok(mut workspace) = state.workspace.write() else {
+                    return internal("工作区锁中毒");
+                };
+                if workspace.document(&doc_id).is_none() {
+                    let spec =
+                        NewDocument::new(doc_id.clone(), state.options.width, state.options.height);
+                    if let Err(error) =
+                        workspace.open_or_create(spec, "local:http", "session:http")
+                    {
+                        return Response::from_error(&error);
+                    }
+                }
+                let facts = web_diagnostics_facts(state, request, &principal, workspace.len());
+                yanshi_server::diagnostics::collect(
+                    &workspace,
+                    &yanshi_server::DiagnosticsRequest {
+                        doc_id: doc_id.clone(),
+                        facts,
+                        limits: yanshi_server::Limits::default(),
+                        include_other_docs: matches!(principal.role, yanshi_server::Role::Owner),
+                    },
+                )
+            }
+        };
+        match collected {
+            Ok(bundle) => bundle,
+            Err(error) => return Response::from_error(&error),
         }
-    }
-    let facts = web_diagnostics_facts(state, request, &principal, workspace.len());
-    let bundle = match yanshi_server::diagnostics::collect(
-        &workspace,
-        &yanshi_server::DiagnosticsRequest {
-            doc_id: doc_id.clone(),
-            facts,
-            limits: yanshi_server::Limits::default(),
-            include_other_docs: matches!(principal.role, yanshi_server::Role::Owner),
-        },
-    ) {
-        Ok(bundle) => bundle,
-        Err(error) => return Response::from_error(&error),
     };
     let zip = match bundle.zip() {
         Ok(zip) => zip,
@@ -1498,6 +1681,7 @@ fn close_document(state: &ServerState, request: &Request, doc_id: &str) -> Respo
         .list_documents()
         .map(|documents| documents.iter().any(|summary| summary.doc_id == doc_id))
         .unwrap_or(false);
+    drop(workspace);
     Response::json(
         200,
         &json!({
@@ -1541,7 +1725,9 @@ fn delete_document(state: &ServerState, request: &Request, doc_id: &str) -> Resp
     let Ok(mut workspace) = state.workspace.write() else {
         return internal("工作区锁中毒");
     };
-    match workspace.delete_document(doc_id) {
+    let deleted = workspace.delete_document(doc_id);
+    drop(workspace);
+    match deleted {
         Ok(value) => Response::json(200, &value),
         Err(error) => Response::from_error(&error),
     }
@@ -1646,9 +1832,25 @@ fn tool_call_with(
         None
     };
 
-    if state.options.read_only && state.registry.get(name).is_some_and(|spec| spec.mutating) {
+    let has_side_effects = state.registry.get(name).is_some_and(|spec| spec.mutating)
+        || matches!(
+            name,
+            "collect_garbage"
+                | "put_blob"
+                | "save_palette"
+                | "import_asset"
+                | "begin_transaction"
+                | "commit_transaction"
+                | "rollback_transaction"
+                | "discard_stroke"
+                | "export_book_pngs"
+                | "export_png"
+                | "export_svg"
+                | "export_project"
+        );
+    if state.options.read_only && has_side_effects {
         return crate::http::forbidden(format!(
-            "服务处于只读模式（--read-only）⇒ 拒绝写入类工具 `{name}`"
+            "服务处于只读模式（--read-only）⇒ 拒绝有副作用的工具 `{name}`"
         ));
     }
     let Ok(mut workspace) = state.workspace.write() else {
@@ -1686,11 +1888,18 @@ fn tool_call_with(
     }
     let owner = principal.role.can_revert_others();
     let diagnostics_facts = web_diagnostics_facts(state, request, &principal, workspace.len());
+    let http_session = {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        request.token().unwrap_or_default().hash(&mut h);
+        principal.actor.hash(&mut h);
+        format!("session:http:{:016x}", h.finish())
+    };
     let mut context = ToolContext::new(
         &mut workspace,
         doc_id.clone(),
         principal.actor.clone(),
-        "session:http",
+        &http_session,
     )
     .with_owner(owner)
     .with_role(principal.role)
@@ -1702,6 +1911,9 @@ fn tool_call_with(
     let value = state.registry.call(&mut context, name, &arguments);
     drop(context);
     drop(workspace);
+    if has_side_effects {
+        state.notify_events();
+    }
     let mut value = if state.options.rewrite_blob_urls {
         let origin = request_origin(state, request);
         rewrite_blob_urls(
@@ -2110,13 +2322,21 @@ fn atom_submit(state: &ServerState, request: &Request) -> Response {
         }
     }
     let owner = principal.role.can_revert_others();
-    match workspace.commit(&doc_id, atom, &principal.actor, owner) {
+    let committed = match workspace.commit(&doc_id, atom, &principal.actor, owner) {
         Ok(result) => {
-            let mut value = yanshi_server::tools::commit_response(&result, None, None, Vec::new());
-            if let Some(appended) = workspace
+            let appended = workspace
                 .document(&doc_id)
-                .and_then(|document| document.log().by_seq(result.seq).cloned())
-            {
+                .and_then(|document| document.log().by_seq(result.seq).cloned());
+            Ok((result, appended))
+        }
+        Err(error) => Err(error),
+    };
+    drop(workspace);
+    match committed {
+        Ok((result, appended)) => {
+            state.notify_events();
+            let mut value = yanshi_server::tools::commit_response(&result, None, None, Vec::new());
+            if let Some(appended) = appended {
                 value["atom"] = json!(appended);
             }
             let origin = request_origin(state, request);

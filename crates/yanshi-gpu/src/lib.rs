@@ -569,15 +569,17 @@ impl Quantizer {
                 );
                 readback_timed_out = true;
             }
-            if !readback_timed_out {
-                let map_failed = map_error.lock().map(|cell| cell.is_some()).unwrap_or(false);
-                if map_failed {
-                    eprintln!("  ⏭ GPU map 失败（设备丢失？）⇒ 本次按不可用处理 ⇒ 调用方回退 CPU");
-                } else {
-                    let mapped = slice.get_mapped_range();
-                    out.extend_from_slice(&mapped);
-                }
+            if readback_timed_out {
+                readback.unmap();
+                return Err("GPU readback timed out (30s)".to_owned());
             }
+            let map_failed = map_error.lock().map(|cell| cell.is_some()).unwrap_or(false);
+            if map_failed {
+                readback.unmap();
+                return Err("GPU readback buffer map failed".to_owned());
+            }
+            let mapped = slice.get_mapped_range();
+            out.extend_from_slice(&mapped);
         }
         readback.unmap();
         if pool_on {

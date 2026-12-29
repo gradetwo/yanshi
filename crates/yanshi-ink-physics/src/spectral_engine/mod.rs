@@ -1155,7 +1155,7 @@ impl SpectralInkWorld {
             }
             self.bake_missing_substrates(&needed_subs);
 
-            // 若走 GPU 路径，先按槽位对齐方式预分配即将渗入的边界邻瓦片，再单次提交多步 GPU 驻留演进
+            // 若走 GPU 路径，先按槽位对齐方式预分配即将渗入的边界邻瓦片，再单次提交多步 GPU 驻留演进（干湿带钉扎已同步至 WGSL）
             if !matches!(self.backend_preference, ComputeBackendPreference::ForceCpu) {
                 for &(nc, slots) in &border_spawns {
                     if !self.fluids.contains_key(&nc) {
@@ -1204,18 +1204,16 @@ impl SpectralInkWorld {
                 });
                 let max_batch = if all_active_neighbors_present { 128 } else { 8 };
                 let chunk = remaining.min(max_batch);
-                if !uniforms.is_dry_band_pinning() {
-                    if let Some(backend) = gpu_backend::try_step_pme_fluid_gpu(
-                        self.backend_preference,
-                        &mut self.fluids,
-                        &self.substrates,
-                        uniforms,
-                        chunk,
-                    ) {
-                        self.last_backend.set(backend);
-                        remaining -= chunk;
-                        continue;
-                    }
+                if let Some(backend) = gpu_backend::try_step_pme_fluid_gpu(
+                    self.backend_preference,
+                    &mut self.fluids,
+                    &self.substrates,
+                    uniforms,
+                    chunk,
+                ) {
+                    self.last_backend.set(backend);
+                    remaining -= chunk;
+                    continue;
                 }
             }
 
@@ -1412,28 +1410,27 @@ impl SpectralInkWorld {
                 pixels: Vec::new(),
             };
         }
-        if !self.physics_tuning.km_dark_bypass_and_opaque_split {
-            if let Some((pixels, backend)) = gpu_backend::try_snapshot_km8_gpu(
-                self.backend_preference,
-                &self.paper_spec,
-                &self.fixtures,
-                &self.fluids,
+        if let Some((pixels, backend)) = gpu_backend::try_snapshot_km8_gpu(
+            self.backend_preference,
+            &self.paper_spec,
+            &self.fixtures,
+            &self.fluids,
+            x0,
+            y0,
+            x1,
+            y1,
+            paper_lin,
+            self.physics_tuning.km_dark_bypass_and_opaque_split,
+        ) {
+            self.last_backend.set(backend);
+            return SpectralRectSnapshot {
                 x0,
                 y0,
-                x1,
-                y1,
+                w,
+                h,
                 paper_lin,
-            ) {
-                self.last_backend.set(backend);
-                return SpectralRectSnapshot {
-                    x0,
-                    y0,
-                    w,
-                    h,
-                    paper_lin,
-                    pixels,
-                };
-            }
+                pixels,
+            };
         }
         self.last_backend.set(ActiveComputeBackend::Cpu);
         let mut pixels = vec![paper_lin; w * h];
@@ -1499,24 +1496,23 @@ impl SpectralInkWorld {
         let paper_lin = pre
             .map(|s| s.paper_lin)
             .unwrap_or_else(|| paper_observed_linear_srgb(&self.paper_spec));
-        if !self.physics_tuning.km_dark_bypass_and_opaque_split {
-            if let Some((gpu_rgba, backend)) = gpu_backend::try_render_km8_gpu(
-                self.backend_preference,
-                &self.paper_spec,
-                &self.fixtures,
-                &self.fluids,
-                x0,
-                y0,
-                x1,
-                y1,
-                paper_lin,
-                pre,
-                true,
-                opaque_mineral_mode,
-            ) {
-                self.last_backend.set(backend);
-                return gpu_rgba;
-            }
+        if let Some((gpu_rgba, backend)) = gpu_backend::try_render_km8_gpu(
+            self.backend_preference,
+            &self.paper_spec,
+            &self.fixtures,
+            &self.fluids,
+            x0,
+            y0,
+            x1,
+            y1,
+            paper_lin,
+            pre,
+            true,
+            opaque_mineral_mode,
+            self.physics_tuning.km_dark_bypass_and_opaque_split,
+        ) {
+            self.last_backend.set(backend);
+            return gpu_rgba;
         }
         self.last_backend.set(ActiveComputeBackend::Cpu);
         let mut rgba = vec![0u8; w * h * 4];
@@ -1652,24 +1648,23 @@ impl SpectralInkWorld {
         let h = y1.saturating_sub(y0) as usize;
         let paper_lin = paper_observed_linear_srgb(&self.paper_spec);
         if w > 0 && h > 0 {
-            if !self.physics_tuning.km_dark_bypass_and_opaque_split {
-                if let Some((gpu_rgba, backend)) = gpu_backend::try_render_km8_gpu(
-                    self.backend_preference,
-                    &self.paper_spec,
-                    &self.fixtures,
-                    &self.fluids,
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    paper_lin,
-                    None,
-                    false,
-                    false,
-                ) {
-                    self.last_backend.set(backend);
-                    return gpu_rgba;
-                }
+            if let Some((gpu_rgba, backend)) = gpu_backend::try_render_km8_gpu(
+                self.backend_preference,
+                &self.paper_spec,
+                &self.fixtures,
+                &self.fluids,
+                x0,
+                y0,
+                x1,
+                y1,
+                paper_lin,
+                None,
+                false,
+                false,
+                self.physics_tuning.km_dark_bypass_and_opaque_split,
+            ) {
+                self.last_backend.set(backend);
+                return gpu_rgba;
             }
             self.last_backend.set(ActiveComputeBackend::Cpu);
         }

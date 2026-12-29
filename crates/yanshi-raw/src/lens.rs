@@ -537,7 +537,8 @@ pub fn warp_source_coord(
     height: usize,
     crop_scale: f32,
 ) -> (f32, f32) {
-    let (cx, cy, half_diag) = frame_geometry(width, height);
+    let (cx, cy, _half_diag) = frame_geometry(width, height);
+    let half_short = ((width.min(height) as f32) * 0.5).max(1.0);
     let ox = cx + (x - cx) / crop_scale;
     let oy = cy + (y - cy) / crop_scale;
     match *model {
@@ -546,8 +547,9 @@ pub fn warp_source_coord(
             tca,
             crop_ratio: s,
         } => {
-            let dx = (ox - cx) / half_diag * s;
-            let dy = (oy - cy) / half_diag * s;
+            // Lensfun PTLens / TCA coordinates normalize r = 1.0 at half the short side.
+            let dx = (ox - cx) / half_short * s;
+            let dy = (oy - cy) / half_short * s;
             let r = (dx * dx + dy * dy).sqrt();
             let poly = (1.0 - a - b - c) + c * r + b * r * r + a * r * r * r;
             let poly = poly.max(0.05);
@@ -574,7 +576,7 @@ pub fn warp_source_coord(
                 sx *= factor;
                 sy *= factor;
             }
-            (cx + sx / s * half_diag, cy + sy / s * half_diag)
+            (cx + sx / s * half_short, cy + sy / s * half_short)
         }
         WarpModel::OpcodeWarp { ref sets, center } => {
             let ocx = center[0] * (width as f32 - 1.0);
@@ -757,13 +759,25 @@ mod tests {
 
     #[test]
     fn barrel_distortion_needs_crop_above_one() {
-        let model = WarpModel::PtlensTca {
-            ptlens: [-0.2, 0.0, 0.0],
+        // Under Lensfun half-short-side normalization, r = 1.0 on the inscribed circle:
+        // positive PTLens terms sample beyond corners and require crop_scale > 1.0.
+        let pincushion = WarpModel::PtlensTca {
+            ptlens: [0.2, 0.0, 0.0],
             tca: None,
             crop_ratio: 1.0,
         };
-        let scale = auto_crop_scale(&model, 201, 201);
+        let scale = auto_crop_scale(&pincushion, 201, 201);
         assert!(scale > 1.0 && scale <= 4.0, "scale={scale}");
+
+        // On a 3:2 frame (300x200), (cx, 0) lies at r = 1.0 (half-short-side), where poly == 1.0.
+        let model = WarpModel::PtlensTca {
+            ptlens: [-0.1, 0.05, 0.0],
+            tca: None,
+            crop_ratio: 1.0,
+        };
+        let (cx, cy, _) = frame_geometry(300, 200);
+        let (sx, sy) = warp_source_coord(&model, 1, cx, cy - 100.0, 300, 200, 1.0);
+        assert!((sx - cx).abs() < 1e-3 && (sy - (cy - 100.0)).abs() < 1e-3);
     }
 
     #[test]

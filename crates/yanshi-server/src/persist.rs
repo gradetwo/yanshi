@@ -322,6 +322,35 @@ impl FileStore {
         fs::rename(&temporary, &path).map_err(|error| io_error(&path, error))
     }
 
+    /// 启动时加载 `<root>/stash/*.json` 中持久化的悬空变更集。
+    pub fn load_all_stashes(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, crate::service::Stash>> {
+        let mut out = std::collections::BTreeMap::new();
+        let dir = self.root.join("stash");
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(error) => return Err(io_error(&dir, error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|error| io_error(&dir, error))?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).map_err(|error| io_error(&path, error))?;
+            let stash: crate::service::Stash = serde_json::from_str(&text).map_err(|error| {
+                io_error(
+                    &path,
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+                )
+            })?;
+            out.insert(stash.id.clone(), stash);
+        }
+        Ok(out)
+    }
+
     /// 删除一个悬空变更集的文件 ✓（重放成功或用户丢弃 ✓）。
     pub fn remove_stash(&self, stash_id: &str) -> Result<()> {
         self.ensure_writable("remove_stash")?;
@@ -461,7 +490,7 @@ impl FileStore {
             f.write_all(&bytes)
                 .map_err(|error| io_error(&temporary, error))?;
             if fsync_enabled() {
-                let _ = f.sync_data();
+                f.sync_data().map_err(|error| io_error(&temporary, error))?;
             }
         }
         fs::rename(&temporary, &path).map_err(|error| io_error(&path, error))?;
@@ -487,7 +516,7 @@ impl FileStore {
         // 注：std::fs::File::flush 为 no-op；如需强刷盘防 OS 崩溃丢尾原子，请设置 YANSHI_FSYNC=1
         file.flush().map_err(|error| io_error(&path, error))?;
         if fsync_enabled() {
-            let _ = file.sync_data();
+            file.sync_data().map_err(|error| io_error(&path, error))?;
         }
         Ok(())
     }
@@ -659,6 +688,8 @@ impl FileStore {
         let mut line = String::new();
         let mut index: usize = 0;
         let mut broken: Option<(usize, String)> = None;
+        let mut valid_offset: u64 = 0;
+        let mut cursor: u64 = 0;
         loop {
             line.clear();
             let read = reader
@@ -667,18 +698,35 @@ impl FileStore {
             if read == 0 {
                 break;
             }
+            cursor = cursor.saturating_add(read as u64);
             index += 1;
             let trimmed = line.trim();
             if trimmed.is_empty() {
+                if broken.is_none() {
+                    valid_offset = cursor;
+                }
                 continue;
             }
             if let Some((broken_index, message)) = &broken {
                 crate::tools::bail_invalid!("原子日志第 {broken_index} 行损坏: {message}");
             }
             match serde_json::from_str::<Atom>(trimmed) {
-                Ok(atom) => atoms.push(atom),
+                Ok(atom) => {
+                    atoms.push(atom);
+                    valid_offset = cursor;
+                }
                 Err(error) => {
                     broken = Some((index, error.to_string()));
+                }
+            }
+        }
+        drop(reader);
+        if broken.is_some() && !self.is_read_only() {
+            self.close_journal_handle(doc_id);
+            if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
+                let _ = file.set_len(valid_offset);
+                if fsync_enabled() {
+                    let _ = file.sync_data();
                 }
             }
         }
@@ -798,15 +846,26 @@ impl FileStore {
         Ok(atoms)
     }
 
-    /// 写入文档元数据。
+    /// 写入文档元数据（临时文件 + 原子重命名）。
     pub fn save_meta(&self, meta: &DocumentMeta) -> Result<()> {
+        self.ensure_writable("save_meta")?;
         let dir = self.doc_dir(&meta.doc_id);
         fs::create_dir_all(&dir).map_err(|error| io_error(&dir, error))?;
         let path = self.meta_path(&meta.doc_id);
         let text = serde_json::to_string_pretty(meta).map_err(|error| {
             crate::tools::err_detail!(InvalidArgument, format!("元数据序列化失败: {error}"))
         })?;
-        fs::write(&path, text).map_err(|error| io_error(&path, error))?;
+        let temporary = path.with_extension("json.tmp");
+        {
+            let mut f =
+                fs::File::create(&temporary).map_err(|error| io_error(&temporary, error))?;
+            f.write_all(text.as_bytes())
+                .map_err(|error| io_error(&temporary, error))?;
+            if fsync_enabled() {
+                f.sync_data().map_err(|error| io_error(&temporary, error))?;
+            }
+        }
+        fs::rename(&temporary, &path).map_err(|error| io_error(&path, error))?;
         Ok(())
     }
 
