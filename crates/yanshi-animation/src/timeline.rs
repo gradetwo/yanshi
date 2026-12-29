@@ -3771,6 +3771,88 @@ pub fn morph_rocket(cx: f32, cy: f32, scale: f32) -> Vec<[f32; 2]> {
     raw.iter().map(|[x, y]| [cx + x * scale, cy + y * scale]).collect()
 }
 
+
+/// 将任意折线/闭合多边形按等弧长均匀重采样为 `target_count` 个顶点，消除不同顶点数形状形变时的顶点堆积。
+#[must_use]
+pub fn morph_resample_polygon(points: &[[f32; 2]], target_count: usize, closed: bool) -> Vec<[f32; 2]> {
+    let n = points.len();
+    let count = target_count.max(2);
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![points[0]; count];
+    }
+    let segs = if closed { n } else { n - 1 };
+    let mut cum = Vec::with_capacity(segs + 1);
+    cum.push(0.0_f32);
+    let mut total = 0.0_f32;
+    for i in 0..segs {
+        let a = points[i];
+        let b = points[(i + 1) % n];
+        let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        total += len;
+        cum.push(total);
+    }
+    if total <= 1e-6 {
+        return vec![points[0]; count];
+    }
+    let mut out = Vec::with_capacity(count);
+    let denom = if closed { count as f32 } else { (count - 1).max(1) as f32 };
+    let mut seg_idx = 0usize;
+    for k in 0..count {
+        let target_d = (k as f32 / denom) * total;
+        while seg_idx + 1 < segs && cum[seg_idx + 1] < target_d {
+            seg_idx += 1;
+        }
+        let d0 = cum[seg_idx];
+        let d1 = cum[seg_idx + 1];
+        let t = if (d1 - d0) > 1e-6 { ((target_d - d0) / (d1 - d0)).clamp(0.0, 1.0) } else { 0.0 };
+        let a = points[seg_idx];
+        let b = points[(seg_idx + 1) % n];
+        out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+    out
+}
+
+/// 在保持闭合多边形几何不变的前提下，搜索最优循环起始索引与绕向（顺/逆时针），
+/// 使 `candidate` 到 `reference` 的逐点总位移平方和最小，彻底消除形变过程中的“拧麻花”翻转伪影。
+#[must_use]
+pub fn morph_align_phase(reference: &[[f32; 2]], candidate: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let n = reference.len();
+    if n == 0 || candidate.len() != n {
+        return candidate.to_vec();
+    }
+    let mut best_cost = f32::INFINITY;
+    let mut best_shift = 0usize;
+    let mut best_rev = false;
+    for rev in [false, true] {
+        for shift in 0..n {
+            let mut cost = 0.0_f32;
+            for i in 0..n {
+                let ci = if rev { (n + shift - i) % n } else { (i + shift) % n };
+                let dx = reference[i][0] - candidate[ci][0];
+                let dy = reference[i][1] - candidate[ci][1];
+                cost += dx * dx + dy * dy;
+                if cost >= best_cost {
+                    break;
+                }
+            }
+            if cost < best_cost {
+                best_cost = cost;
+                best_shift = shift;
+                best_rev = rev;
+            }
+        }
+    }
+    (0..n)
+        .map(|i| {
+            let ci = if best_rev { (n + best_shift - i) % n } else { (i + best_shift) % n };
+            candidate[ci]
+        })
+        .collect()
+}
+
 /// 矢量形状平滑形变（`TrackKind::VectorMorph`）流式构建器。
 #[derive(Debug, Clone)]
 pub struct VectorMorphBuilder {
@@ -3838,6 +3920,22 @@ impl VectorMorphBuilder {
 
     pub fn outer_glow(mut self, color: [u8; 4], radius_px: f32, intensity: f32) -> Self {
         self.glow = Some(crate::text_and_fx::OuterGlow { color, radius_px, intensity });
+        self
+    }
+
+    /// 统一将所有关键帧多边形等弧长重采样为 `target_vertices` 个顶点，并按时间顺序做最优相位/绕向对齐，消除形变扭曲。
+    pub fn normalize_keyframes(mut self, target_vertices: usize) -> Self {
+        self.keyframes.sort_by(|a, b| a.frame.partial_cmp(&b.frame).unwrap_or(std::cmp::Ordering::Equal));
+        let count = target_vertices.max(3);
+        for kf in &mut self.keyframes {
+            kf.points = morph_resample_polygon(&kf.points, count, self.closed);
+        }
+        if self.closed && self.keyframes.len() >= 2 {
+            for i in 1..self.keyframes.len() {
+                let prev = self.keyframes[i - 1].points.clone();
+                self.keyframes[i].points = morph_align_phase(&prev, &self.keyframes[i].points);
+            }
+        }
         self
     }
 
@@ -4065,5 +4163,22 @@ mod wiggle_tests {
         assert!((proj.camera.x.keyframes[0].frame - 12.0).abs() < 1e-4);
         assert!((proj.camera.x.keyframes[1].frame - 24.0).abs() < 1e-4);
         assert!(!proj.markers.is_empty(), "beat markers should be generated");
+    }
+
+    #[test]
+    fn morph_resample_and_phase_align_prevent_twist() {
+        let circle = morph_circle(100.0, 100.0, 50.0, 24);
+        let star = morph_star(100.0, 100.0, 60.0, 25.0, 5);
+        assert_ne!(circle.len(), star.len());
+        let resampled_star = morph_resample_polygon(&star, 24, true);
+        assert_eq!(resampled_star.len(), 24);
+        // Reverse & shift circle to simulate opposite winding
+        let mut twisted = circle.clone();
+        twisted.reverse();
+        twisted.rotate_left(9);
+        let aligned = morph_align_phase(&circle, &twisted);
+        let cost_before: f32 = circle.iter().zip(&twisted).map(|(a, b)| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sum();
+        let cost_after: f32 = circle.iter().zip(&aligned).map(|(a, b)| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sum();
+        assert!(cost_after < 1e-2 && cost_after < cost_before * 0.01, "expected twist eliminated: before={cost_before}, after={cost_after}");
     }
 }

@@ -48,6 +48,31 @@ pub struct CameraShake {
     pub seed: u64,
 }
 
+fn default_follow_damping() -> f32 { 0.65 }
+fn default_follow_weight() -> f32 { 1.0 }
+
+/// 摄影机自动跟随目标轨道配置（支持平滑阻尼滞后、安全死区与构图偏移）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraFollowConfig {
+    /// 被跟随的目标图层轨道 ID（`Track::id`）。
+    pub target_track_id: String,
+    /// 构图水平偏移（像素，正值使镜头中心偏右，目标偏左；默认 0.0）。
+    #[serde(default)]
+    pub offset_x: f32,
+    /// 构图垂直偏移（像素，默认 0.0）。
+    #[serde(default)]
+    pub offset_y: f32,
+    /// 跟随平滑阻尼（`0.0` 严格锁死目标，`0.65` 电影级柔顺跟拍，`0.92` 强惯性滞后）。
+    #[serde(default = "default_follow_damping")]
+    pub damping: f32,
+    /// 中心死区半径（像素）：目标在死区内微动时不拉动镜头，避免画面琐碎晃动。
+    #[serde(default)]
+    pub deadzone_px: f32,
+    /// 跟随混合权重（`0.0..=1.0`，`1.0` 完全跟随，`0.5` 与手写镜头关键帧各占一半）。
+    #[serde(default = "default_follow_weight")]
+    pub weight: f32,
+}
+
 /// 2D 虚拟摄影机轨道（支持推拉摇移、旋转、景深焦点控制、程序化冲击震动与手持漂移）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Camera2D {
@@ -72,6 +97,9 @@ pub struct Camera2D {
     /// 常驻手持摄影漂移频率（Hz；0.0 时默认 1.4Hz）。
     #[serde(default)]
     pub handheld_freq_hz: f32,
+    /// 可选目标轨道跟拍配置（渲染合成时自动平滑追踪目标图层世界坐标）。
+    #[serde(default)]
+    pub follow: Option<CameraFollowConfig>,
 }
 
 impl Default for Camera2D {
@@ -108,6 +136,7 @@ impl Camera2D {
             shakes: Vec::new(),
             handheld_amp_px: 0.0,
             handheld_freq_hz: 0.0,
+            follow: None,
         }
     }
 
@@ -141,6 +170,7 @@ impl Camera2D {
             shakes: Vec::new(),
             handheld_amp_px: 0.0,
             handheld_freq_hz: 0.0,
+            follow: None,
         }
     }
 
@@ -154,6 +184,13 @@ impl Camera2D {
     pub fn with_handheld(mut self, amp_px: f32, freq_hz: f32) -> Self {
         self.handheld_amp_px = amp_px.max(0.0);
         self.handheld_freq_hz = freq_hz.max(0.0);
+        self
+    }
+
+    /// 启用目标轨道平滑跟拍（链式构造）。
+    #[must_use]
+    pub fn with_follow(mut self, cfg: CameraFollowConfig) -> Self {
+        self.follow = Some(cfg);
         self
     }
 
@@ -234,6 +271,26 @@ impl CameraSample {
         }
         ((layer_depth - self.focus_depth).abs() * self.dof_strength).clamp(0.0, 24.0)
     }
+
+    /// 将目标轨道的世界坐标 `(target_x, target_y)` 按死区与权重混合到当前摄影机中心。
+    pub fn apply_follow_target(&mut self, target_x: f32, target_y: f32, cfg: &CameraFollowConfig) {
+        let w = cfg.weight.clamp(0.0, 1.0);
+        if w <= 1e-4 {
+            return;
+        }
+        let desired_x = target_x + cfg.offset_x;
+        let desired_y = target_y + cfg.offset_y;
+        let dx = desired_x - self.x;
+        let dy = desired_y - self.y;
+        let dist = (dx * dx + dy * dy).sqrt();
+        let dz = cfg.deadzone_px.max(0.0);
+        if dist <= dz || dist <= 1e-5 {
+            return;
+        }
+        let move_frac = ((dist - dz) / dist) * w;
+        self.x += dx * move_frac;
+        self.y += dy * move_frac;
+    }
 }
 
 #[cfg(test)]
@@ -293,5 +350,30 @@ mod tests {
         let d0 = hh.sample(4.5);
         let d1 = hh.sample(16.5);
         assert!((d0.x - d1.x).abs() > 0.05 || (d0.y - d1.y).abs() > 0.05);
+    }
+
+    #[test]
+    fn camera_follow_respects_deadzone_offset_and_weight() {
+        let mut cam = Camera2D::centered(1000, 600);
+        let cfg = CameraFollowConfig {
+            target_track_id: "hero".to_owned(),
+            offset_x: 20.0,
+            offset_y: -10.0,
+            damping: 0.5,
+            deadzone_px: 30.0,
+            weight: 0.5,
+        };
+        cam = cam.with_follow(cfg.clone());
+        let mut s_in = cam.sample(0.0);
+        // target at (500, 300) + (20, -10) = (520, 290), dist = 22.36 <= deadzone 30 -> no move
+        s_in.apply_follow_target(500.0, 300.0, &cfg);
+        assert!((s_in.x - 500.0).abs() < 1e-4);
+        assert!((s_in.y - 300.0).abs() < 1e-4);
+
+        // target far away at (700, 310) -> desired (720, 300), dx = 220, outside deadzone 30 -> excess 190 * 0.5 = 95
+        let mut s_out = cam.sample(0.0);
+        s_out.apply_follow_target(700.0, 310.0, &cfg);
+        assert!((s_out.x - 595.0).abs() < 1e-3, "got x={}", s_out.x);
+        assert!((s_out.y - 300.0).abs() < 1e-3, "got y={}", s_out.y);
     }
 }

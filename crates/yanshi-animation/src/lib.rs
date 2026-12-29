@@ -40,11 +40,11 @@ pub mod warp_and_vfx;
 pub use text_and_fx::{CastShadow, ChromaKey, DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleKind, Reflection, RimLight, TextAlign, TextStaggerMode, TrackColorAdjust};
 pub mod timeline;
 
-pub use camera::{Camera2D, CameraSample, CameraShake};
+pub use camera::{Camera2D, CameraFollowConfig, CameraSample, CameraShake};
 pub use compositor::{audit_project_diagnostics, audit_project_visual_collisions, AnimationEngine, ProjectDiagnostics};
 pub use asset_prep::{audit_image_cutout_artifacts, extract_clean_cutout, extract_clean_cutout_opts, CutoutOptions, extract_ink_wash_layer, auto_color_match_to_background, bleed_seam_padding, clean_enclosed_white_holes, flip_rgba_horizontal, prepare_puppet_parts, sample_bg_env_tint, slice_character_sheet_auto, slice_sprite_sheet_aligned, PuppetPrepReport, SpriteSliceOptions, SpriteSliceResult};
 pub use foley::{render_foley_wav, FoleyCue, FoleyKind};
-pub use export::{build_jianying_draft_json, build_otio_timeline_json, collect_qa_key_frames, export_animation, export_animation_with_audio, export_qa_contact_sheet, export_qa_sequence_sheet, export_qa_sheet, AudioClip, ExportError, ExportFormat, ExportOptions, ExportReport};
+pub use export::{build_jianying_draft_json, build_otio_timeline_json, collect_qa_key_frames, detect_available_hw_encoders, export_animation, export_animation_with_audio, export_qa_contact_sheet, export_qa_sequence_sheet, export_qa_sheet, resolve_video_encoder, AudioClip, ExportError, ExportFormat, ExportOptions, ExportReport, HardwareEncoderMode};
 pub use pv_kit::{build_anime_blink_track, build_hair_sway_mesh_warp, build_pv_camera, BeatGrid, PvCameraPreset};
 pub use sakuga::{analyze_timing_from_frames, analyze_timing_from_video, apply_smear_frame, add_sakuga_impact_beat, rasterize_cel_fx, rasterize_impact_frame, CelFxKind, CelFxParams, CelSpan, ExposureCadence, ImpactFrameParams, ImpactFrameStyle, SakugaTimingSheet, SmearConfig};
 pub use puppet25d::{AnimePortraitAssets, AnimePortraitRigBuilder, ParamBinding, ParamTarget, PartMesh, PartTexture, Puppet25D, PuppetParam, PuppetPart, PuppetPhysics};
@@ -67,7 +67,7 @@ pub use sequencer::{CrossTransition, CrossTransitionKind, export_shot_sequence, 
 pub use atmosphere_and_gauges::{CableParams, GaugeKind, GoboPattern, GoboShadowParams, PointLightParams, ProceduralGaugeParams, RainGlassParams, SmokeFlowParams, WaterReflectionParams};
 pub use warp_and_vfx::{apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays, render_custom_sprite_particles, MeshWarp, MeshWarpKeyframe, PerspectiveQuad, VolumetricRaysParams};
 pub use timeline::{
-    ComicPanelBuilder, LipSyncTrackBuilder, ParticleTrackBuilder, VectorMorphBuilder, morph_circle, morph_rocket, morph_rounded_rect, morph_star, PostProcessKeyframe, SlotAsset, SlotCue, SpeechBubbleBuilder, SpeechBubbleStyle, SpriteFacing, SubtitleTrackBuilder, TextTrackBuilder, WalkOnGroundPlane,
+    ComicPanelBuilder, LipSyncTrackBuilder, ParticleTrackBuilder, VectorMorphBuilder, morph_align_phase, morph_circle, morph_resample_polygon, morph_rocket, morph_rounded_rect, morph_star, PostProcessKeyframe, SlotAsset, SlotCue, SpeechBubbleBuilder, SpeechBubbleStyle, SpriteFacing, SubtitleTrackBuilder, TextTrackBuilder, WalkOnGroundPlane,
     decode_base64, encode_base64, AnimationProject, BlendMode, CelFrame, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, Oscillate2D, WindWarp, PostProcess, LoopMode, morph_droplet, morph_flying_bird, morph_full_moon, morph_lotus_petal, morph_seed, MorphKeyframe, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind,
     RevealMask, TimelineMarker, Track, TrackKind, TransitionClip, TransitionKind, VectorShape,

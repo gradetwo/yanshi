@@ -326,6 +326,7 @@ pub fn import_spine_json_scaled(
                     target_y: AnimTrack::from_keyframes(def_y, kfs_y),
                     // Spine Y-up bendPositive=true corresponds to negative clockwise angle in Y-down
                     bend_dir: if ik.bend_positive { -1.0 } else { 1.0 },
+                    weight: AnimTrack::constant(1.0),
                 });
             }
         }

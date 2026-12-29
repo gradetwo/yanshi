@@ -168,10 +168,27 @@ pub struct TwoBoneIkConstraint {
     /// 关节弯曲方向：`1.0` 或 `-1.0`。
     #[serde(default = "default_bend_dir")]
     pub bend_dir: f32,
+    /// 可关键帧动画化的 FK↔IK 混合权重（`0.0` 纯 FK，`1.0` 纯 IK，默认常量 `1.0`）。
+    #[serde(default = "default_ik_weight_track")]
+    pub weight: AnimTrack<f32>,
 }
 
 fn default_bend_dir() -> f32 {
     1.0
+}
+
+fn default_ik_weight_track() -> AnimTrack<f32> {
+    AnimTrack::constant(1.0)
+}
+
+fn blend_angle_shortest_deg(a: f32, b: f32, t: f32) -> f32 {
+    let mut diff = (b - a) % 360.0;
+    if diff > 180.0 {
+        diff -= 360.0;
+    } else if diff < -180.0 {
+        diff += 360.0;
+    }
+    a + diff * t.clamp(0.0, 1.0)
 }
 
 /// 多骨链 FABRIK IK 约束（借鉴 SkelForm，适合脊柱、猫尾、触手、多节手臂伸展）。
@@ -526,6 +543,100 @@ pub struct PoseSnapshot {
     /// 可选联动表情/手型槽位切换（`bone_id -> slot_name`）。
     #[serde(default)]
     pub slots: BTreeMap<String, String>,
+}
+
+fn mirror_bone_id_lr(id: &str) -> String {
+    if let Some(rest) = id.strip_suffix("_l") {
+        return format!("{rest}_r");
+    }
+    if let Some(rest) = id.strip_suffix("_r") {
+        return format!("{rest}_l");
+    }
+    if let Some(rest) = id.strip_suffix("_L") {
+        return format!("{rest}_R");
+    }
+    if let Some(rest) = id.strip_suffix("_R") {
+        return format!("{rest}_L");
+    }
+    if let Some(rest) = id.strip_prefix("left_") {
+        return format!("right_{rest}");
+    }
+    if let Some(rest) = id.strip_prefix("right_") {
+        return format!("left_{rest}");
+    }
+    if let Some(rest) = id.strip_prefix("l_") {
+        return format!("r_{rest}");
+    }
+    if let Some(rest) = id.strip_prefix("r_") {
+        return format!("l_{rest}");
+    }
+    if id.contains("Left") {
+        return id.replace("Left", "Right");
+    }
+    if id.contains("Right") {
+        return id.replace("Right", "Left");
+    }
+    id.to_owned()
+}
+
+impl PoseSnapshot {
+    /// 生成左右镜像姿态（自动互换 `left_`/`right_`、`_l`/`_r`、`Left`/`Right` 骨骼 ID，并翻转角度与水平位移）。
+    #[must_use]
+    pub fn mirror_lr(&self) -> Self {
+        let mut bones = BTreeMap::new();
+        for (bid, pose) in &self.bones {
+            let mirrored_id = mirror_bone_id_lr(bid);
+            bones.insert(
+                mirrored_id,
+                BonePose {
+                    angle_deg: pose.angle_deg.map(|a| -a),
+                    offset_x: pose.offset_x.map(|x| -x),
+                    offset_y: pose.offset_y,
+                    scale_x: pose.scale_x,
+                    scale_y: pose.scale_y,
+                },
+            );
+        }
+        let mut slots = BTreeMap::new();
+        for (bid, slot) in &self.slots {
+            slots.insert(mirror_bone_id_lr(bid), slot.clone());
+        }
+        Self { bones, slots }
+    }
+
+    /// 在两个姿态快照之间按权重 `t`（`0.0..=1.0`）线性插值，生成中间过渡姿态。
+    #[must_use]
+    pub fn blend(&self, other: &Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let lerp_opt = |a: Option<f32>, b: Option<f32>, def: f32| -> Option<f32> {
+            match (a, b) {
+                (Some(va), Some(vb)) => Some(va + (vb - va) * t),
+                (Some(va), None) => Some(va + (def - va) * t),
+                (None, Some(vb)) => Some(def + (vb - def) * t),
+                (None, None) => None,
+            }
+        };
+        let mut bones = BTreeMap::new();
+        for key in self.bones.keys().chain(other.bones.keys()) {
+            if bones.contains_key(key) {
+                continue;
+            }
+            let a = self.bones.get(key).cloned().unwrap_or_default();
+            let b = other.bones.get(key).cloned().unwrap_or_default();
+            bones.insert(
+                key.clone(),
+                BonePose {
+                    angle_deg: lerp_opt(a.angle_deg, b.angle_deg, 0.0),
+                    offset_x: lerp_opt(a.offset_x, b.offset_x, 0.0),
+                    offset_y: lerp_opt(a.offset_y, b.offset_y, 0.0),
+                    scale_x: lerp_opt(a.scale_x, b.scale_x, 1.0),
+                    scale_y: lerp_opt(a.scale_y, b.scale_y, 1.0),
+                },
+            );
+        }
+        let slots = if t < 0.5 { self.slots.clone() } else { other.slots.clone() };
+        Self { bones, slots }
+    }
 }
 
 /// 单个姿态关键帧事件：在 `frame` 帧引用 `Rig2D::pose_library` 中的命名姿态。
@@ -1416,6 +1527,10 @@ impl Rig2D {
         // 第二遍：应用 2-Bone Analytical IK 约束并重算 FK
         if !self.ik_constraints.is_empty() {
             for ik in &self.ik_constraints {
+                let ik_w = ik.weight.sample(frame).clamp(0.0, 1.0);
+                if ik_w <= 1e-4 {
+                    continue;
+                }
                 let Some(upper_def) = self.bones.iter().find(|b| b.id == ik.upper_bone_id) else {
                     continue;
                 };
@@ -1446,8 +1561,20 @@ impl Rig2D {
                 );
                 let clamped_upper = upper_def.clamp_local_angle(upper_world_deg - parent_world_angle);
                 let clamped_lower = lower_def.clamp_local_angle(lower_rel_deg);
-                local_angles.insert(ik.upper_bone_id.clone(), clamped_upper);
-                local_angles.insert(ik.lower_bone_id.clone(), clamped_lower);
+                let fk_upper = local_angles.get(&ik.upper_bone_id).copied().unwrap_or(0.0);
+                let fk_lower = local_angles.get(&ik.lower_bone_id).copied().unwrap_or(0.0);
+                let blended_upper = if ik_w >= 0.999 {
+                    clamped_upper
+                } else {
+                    upper_def.clamp_local_angle(blend_angle_shortest_deg(fk_upper, clamped_upper, ik_w))
+                };
+                let blended_lower = if ik_w >= 0.999 {
+                    clamped_lower
+                } else {
+                    lower_def.clamp_local_angle(blend_angle_shortest_deg(fk_lower, clamped_lower, ik_w))
+                };
+                local_angles.insert(ik.upper_bone_id.clone(), blended_upper);
+                local_angles.insert(ik.lower_bone_id.clone(), blended_lower);
                 solved = self.solve_fk(&local_angles, Some(frame), xform_ref);
             }
         }
@@ -1805,6 +1932,7 @@ mod tests {
                 target_x: AnimTrack::constant(175.0),
                 target_y: AnimTrack::constant(140.0),
                 bend_dir: 1.0,
+                weight: AnimTrack::constant(1.0),
             }],
             ..Default::default()
         };
@@ -2027,6 +2155,7 @@ mod tests {
                 target_x: AnimTrack::constant(100.0),
                 target_y: AnimTrack::constant(165.0),
                 bend_dir: -1.0, // Deliberately wrong backward bend!
+                weight: AnimTrack::constant(1.0),
             }],
             ..Default::default()
         };
@@ -2104,5 +2233,54 @@ mod tests {
         assert!((p15["leg"].world_angle_deg - 120.0).abs() < 0.2);
         assert!((p5["arm"].world_angle_deg - (-45.0)).abs() < 0.2);
         assert_eq!(rig.active_pose_slot("head", 5.0), Some("smile"));
+    }
+
+    #[test]
+    fn two_bone_ik_weight_blends_smoothly_and_pose_mirrors() {
+        let mut rig = Rig2D {
+            bones: vec![
+                BoneDef::new("upper", None, 0.0, 0.0, 100.0, AnimTrack::constant(0.0)),
+                BoneDef::new("lower", Some("upper"), 100.0, 0.0, 100.0, AnimTrack::constant(0.0)),
+            ],
+            ik_constraints: vec![TwoBoneIkConstraint {
+                upper_bone_id: "upper".into(),
+                lower_bone_id: "lower".into(),
+                target_x: AnimTrack::constant(0.0),
+                target_y: AnimTrack::constant(140.0),
+                bend_dir: 1.0,
+                weight: AnimTrack::from_keyframes(
+                    0.0,
+                    vec![
+                        crate::keyframe::Keyframe::new(0.0, 0.0, Easing::Linear),
+                        crate::keyframe::Keyframe::new(10.0, 1.0, Easing::Linear),
+                    ],
+                ),
+            }],
+            ..Default::default()
+        };
+        let p_fk = rig.evaluate(0.0);
+        let p_mid = rig.evaluate(5.0);
+        let p_ik = rig.evaluate(10.0);
+        // At frame 0 (weight=0), pure FK points along +X (end_x ~ 200, end_y ~ 0)
+        assert!((p_fk["lower"].end_x - 200.0).abs() < 1e-2);
+        // At frame 10 (weight=1), pure IK reaches (0, 140)
+        assert!((p_ik["lower"].end_x - 0.0).abs() < 1.0);
+        assert!((p_ik["lower"].end_y - 140.0).abs() < 1.0);
+        // At frame 5 (weight=0.5), upper angle is strictly halfway between FK and IK
+        let a_fk = p_fk["upper"].world_angle_deg;
+        let a_mid = p_mid["upper"].world_angle_deg;
+        let a_ik = p_ik["upper"].world_angle_deg;
+        assert!(a_mid > a_fk + 5.0 && a_mid < a_ik - 5.0, "expected blended angle: fk={a_fk}, mid={a_mid}, ik={a_ik}");
+
+        // PoseSnapshot mirror_lr & blend
+        let mut pose_a = PoseSnapshot::default();
+        pose_a.bones.insert("arm_l".into(), BonePose { angle_deg: Some(30.0), offset_x: Some(10.0), ..Default::default() });
+        let mirrored = pose_a.mirror_lr();
+        assert_eq!(mirrored.bones["arm_r"].angle_deg, Some(-30.0));
+        assert_eq!(mirrored.bones["arm_r"].offset_x, Some(-10.0));
+        let blended = pose_a.blend(&mirrored, 0.5);
+        assert_eq!(blended.bones["arm_l"].angle_deg, Some(15.0));
+        assert_eq!(blended.bones["arm_r"].angle_deg, Some(-15.0));
+        let _ = &mut rig;
     }
 }

@@ -1826,6 +1826,22 @@ fn parse_camera_preset_arg(val: &Value) -> Result<PvCameraPreset> {
     }
 }
 
+fn parse_hw_encoder_arg(args: &Map<String, Value>) -> yanshi_animation::HardwareEncoderMode {
+    match args
+        .get("hw_encoder")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("auto") => yanshi_animation::HardwareEncoderMode::Auto,
+        Some("nvenc" | "nvidia") => yanshi_animation::HardwareEncoderMode::Nvenc,
+        Some("videotoolbox" | "vt" | "apple") => yanshi_animation::HardwareEncoderMode::VideoToolbox,
+        Some("vaapi") => yanshi_animation::HardwareEncoderMode::Vaapi,
+        Some("qsv" | "quicksync") => yanshi_animation::HardwareEncoderMode::Qsv,
+        _ => yanshi_animation::HardwareEncoderMode::SoftwareOnly,
+    }
+}
+
 /// 从 MCP 参数解析外部 BGM / 配音音轨（支持 `audio_path` 简写与 `audio_tracks` 数组）。
 fn parse_audio_tracks_arg(ctx: &ToolContext<'_>, args: &Map<String, Value>) -> Result<Vec<AudioClip>> {
     let mut clips = Vec::new();
@@ -1886,6 +1902,10 @@ fn parse_audio_tracks_arg(ctx: &ToolContext<'_>, args: &Map<String, Value>) -> R
                 speed: obj.get("speed").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.5, 2.0) as f32,
                 duck_on_dialogue: obj.get("duck_on_dialogue").and_then(Value::as_bool).unwrap_or(false),
                 is_dialogue: obj.get("is_dialogue").and_then(Value::as_bool).unwrap_or(false),
+                highpass_hz: obj.get("highpass_hz").and_then(Value::as_f64).map(|v| v as f32),
+                lowpass_hz: obj.get("lowpass_hz").and_then(Value::as_f64).map(|v| v as f32),
+                reverb_mix: obj.get("reverb_mix").and_then(Value::as_f64).map(|v| v as f32),
+                pitch_semitones: obj.get("pitch_semitones").and_then(Value::as_f64).map(|v| v as f32),
             });
         }
     }
@@ -4262,7 +4282,9 @@ pub(super) fn write_set_animation_keyframe(
         let has_shake_or_handheld = args.get("add_shake").is_some()
             || args.get("clear_shakes").and_then(Value::as_bool).unwrap_or(false)
             || args.get("handheld_amp_px").is_some()
-            || args.get("handheld_freq_hz").is_some();
+            || args.get("handheld_freq_hz").is_some()
+            || args.get("follow_track_id").is_some()
+            || args.get("clear_follow").and_then(Value::as_bool).unwrap_or(false);
         if let Some(cp_val) = args.get("camera_preset").filter(|v| !v.is_null()) {
             let preset = parse_camera_preset_arg(cp_val)?;
             return store_with_project_mut(&doc_key, |proj| {
@@ -4306,6 +4328,28 @@ pub(super) fn write_set_animation_keyframe(
                 if let Some(freq) = args.get("handheld_freq_hz").and_then(Value::as_f64) {
                     proj.camera.handheld_freq_hz = freq.max(0.0) as f32;
                 }
+                if args.get("clear_follow").and_then(Value::as_bool).unwrap_or(false) {
+                    proj.camera.follow = None;
+                }
+                if let Some(tid) = args
+                    .get("follow_track_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    let offset_x = args.get("follow_offset_x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let offset_y = args.get("follow_offset_y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let damping = args.get("follow_damping").and_then(Value::as_f64).unwrap_or(0.65).clamp(0.0, 0.95) as f32;
+                    let deadzone_px = args.get("follow_deadzone_px").and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as f32;
+                    let weight = args.get("follow_weight").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 1.0) as f32;
+                    proj.camera.follow = Some(yanshi_animation::CameraFollowConfig {
+                        target_track_id: tid.to_owned(),
+                        offset_x,
+                        offset_y,
+                        damping,
+                        deadzone_px,
+                        weight,
+                    });
+                }
                 Ok(json!({
                     "ok": true,
                     "doc_id": doc_key,
@@ -4313,6 +4357,7 @@ pub(super) fn write_set_animation_keyframe(
                     "shakes_count": proj.camera.shakes.len(),
                     "handheld_amp_px": proj.camera.handheld_amp_px,
                     "handheld_freq_hz": proj.camera.handheld_freq_hz,
+                    "follow_track_id": proj.camera.follow.as_ref().map(|f| f.target_track_id.as_str()),
                 }))
             });
         }
@@ -4957,6 +5002,9 @@ pub(super) fn write_export_animation_video(
                 format,
                 scale,
                 crf,
+                target_lufs: args.get("audio_target_lufs").and_then(Value::as_f64).map(|v| v as f32),
+                hw_encoder: parse_hw_encoder_arg(args),
+                video_bitrate_kbps: args.get("video_bitrate_kbps").and_then(Value::as_u64).map(|v| v as u32),
                 ..Default::default()
             },
             Some(&cache_dir),
@@ -5129,6 +5177,8 @@ pub(super) fn write_export_animation_video(
             start_frame,
             end_frame,
             target_lufs: args.get("audio_target_lufs").and_then(Value::as_f64).map(|v| v as f32),
+            hw_encoder: parse_hw_encoder_arg(args),
+            video_bitrate_kbps: args.get("video_bitrate_kbps").and_then(Value::as_u64).map(|v| v as u32),
         };
         if audio_tracks.is_empty() {
             export_animation(engine, &guarded, opts)
@@ -6296,5 +6346,22 @@ mod tests {
         assert_eq!(snap["ok"], json!(true), "snap_to_bpm failed: {snap}");
         assert!(snap["snapped_keyframes"].as_u64().unwrap_or(0) >= 1);
         assert!(snap["markers_count"].as_u64().unwrap_or(0) >= 1);
+
+        // Camera follow_track_id & clear_follow 验证
+        let flw = reg.call(&mut ctx1_b, "set_animation_keyframe", &json!({
+            "target": "camera",
+            "follow_track_id": "lead_cloud",
+            "follow_damping": 0.7,
+            "follow_deadzone_px": 24.0,
+            "follow_offset_x": 15.0
+        }));
+        assert_eq!(flw["ok"], json!(true), "camera follow failed: {flw}");
+        assert_eq!(flw["follow_track_id"], json!("lead_cloud"));
+        let clr = reg.call(&mut ctx1_b, "set_animation_keyframe", &json!({
+            "target": "camera",
+            "clear_follow": true
+        }));
+        assert_eq!(clr["ok"], json!(true), "camera clear_follow failed: {clr}");
+        assert!(clr["follow_track_id"].is_null());
     }
 }

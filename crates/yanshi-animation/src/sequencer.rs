@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 
 use crate::compositor::{apply_transitions_slice_in_place, AnimationEngine};
-use crate::export::{append_ffmpeg_audio_args, AudioClip, ExportError, ExportFormat, ExportOptions};
+use crate::export::{append_ffmpeg_audio_args, append_ffmpeg_video_args, AudioClip, ExportError, ExportFormat, ExportOptions};
 use crate::media::{load_subtitles, SubtitleCue};
 use crate::text_and_fx::rasterize_subtitle_rgba;
 use crate::timeline::{AnimationProject, TransitionClip};
@@ -469,77 +469,7 @@ pub fn export_shot_sequence(
             ]);
             let total_dur_sec = total_frames as f32 / fps.max(1) as f32;
             let _has_audio = append_ffmpeg_audio_args(&mut cmd, &seq.audio_tracks, total_dur_sec, opts.format, opts.target_lufs);
-            match opts.format {
-                ExportFormat::Mp4H264 => {
-                    cmd.args([
-                        "-c:v",
-                        "libx264",
-                        "-preset",
-                        "medium",
-                        "-crf",
-                        &opts.crf.clamp(10, 32).to_string(),
-                        "-pix_fmt",
-                        "yuv420p",
-                        "-movflags",
-                        "+faststart",
-                    ]);
-                }
-                ExportFormat::WebmVp9Alpha => {
-                    cmd.args([
-                        "-c:v",
-                        "libvpx-vp9",
-                        "-pix_fmt",
-                        "yuva420p",
-                        "-b:v",
-                        "0",
-                        "-crf",
-                        &opts.crf.clamp(12, 40).to_string(),
-                    ]);
-                }
-                ExportFormat::Mp4Hevc10Bit => {
-                    cmd.args([
-                        "-c:v",
-                        "libx265",
-                        "-preset",
-                        "medium",
-                        "-crf",
-                        &opts.crf.clamp(0, 51).to_string(),
-                        "-pix_fmt",
-                        "yuv420p10le",
-                        "-tag:v",
-                        "hvc1",
-                        "-colorspace",
-                        "bt709",
-                        "-color_primaries",
-                        "bt709",
-                        "-color_trc",
-                        "bt709",
-                        "-color_range",
-                        "tv",
-                        "-movflags",
-                        "+faststart",
-                    ]);
-                }
-                ExportFormat::AnimatedWebp => {
-                    let q = (100u32.saturating_sub(opts.crf.min(51) * 2)).clamp(30, 95);
-                    cmd.args([
-                        "-c:v",
-                        "libwebp_anim",
-                        "-lossless",
-                        "0",
-                        "-q:v",
-                        &q.to_string(),
-                        "-loop",
-                        "0",
-                        "-pix_fmt",
-                        "yuva420p",
-                    ]);
-                }
-                ExportFormat::ProRes4444Alpha => {
-                    cmd.args(["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le"]);
-                }
-                _ => unreachable!(),
-            }
+            let _enc = append_ffmpeg_video_args(&mut cmd, opts);
             cmd.arg(output_path)
                 .stdin(Stdio::piped())
                 .stderr(Stdio::piped());

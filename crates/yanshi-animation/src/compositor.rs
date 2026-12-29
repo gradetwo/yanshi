@@ -708,6 +708,57 @@ impl AnimationEngine {
         let h = self.project.height;
         let fps = self.project.fps.max(1) as f32;
         let mut cam = self.project.camera.sample(frame_f);
+        let track_map_for_follow: Option<BTreeMap<&str, &Track>> = self.project.camera.follow.as_ref().map(|_| {
+            self.project
+                .tracks
+                .iter()
+                .map(|t| (t.id.as_str(), t))
+                .collect()
+        });
+        if let (Some(follow_cfg), Some(tmap)) = (self.project.camera.follow.as_ref(), track_map_for_follow.as_ref()) {
+            if tmap.contains_key(follow_cfg.target_track_id.as_str()) {
+                let damp = follow_cfg.damping.clamp(0.0, 0.95);
+                let (fx, fy) = if damp <= 0.01 {
+                    let mut tmp_cache = BTreeMap::new();
+                    let (aff, _, _) = eval_track_hierarchy(
+                        follow_cfg.target_track_id.as_str(),
+                        frame_f,
+                        fps,
+                        tmap,
+                        &mut tmp_cache,
+                        0,
+                    );
+                    (aff.tx, aff.ty)
+                } else {
+                    // 确定性指数滑动平均（向过去回溯最多 16 帧），无状态且并行安全
+                    let mut sum_x = 0.0_f32;
+                    let mut sum_y = 0.0_f32;
+                    let mut w_sum = 0.0_f32;
+                    let mut w_cur = 1.0_f32;
+                    for k in 0..16u32 {
+                        let sf = (frame_f - k as f32).max(0.0);
+                        let mut tmp_cache = BTreeMap::new();
+                        let (aff, _, _) = eval_track_hierarchy(
+                            follow_cfg.target_track_id.as_str(),
+                            sf,
+                            fps,
+                            tmap,
+                            &mut tmp_cache,
+                            0,
+                        );
+                        sum_x += aff.tx * w_cur;
+                        sum_y += aff.ty * w_cur;
+                        w_sum += w_cur;
+                        w_cur *= damp;
+                        if sf <= 0.0 || w_cur < 1e-3 {
+                            break;
+                        }
+                    }
+                    if w_sum > 1e-6 { (sum_x / w_sum, sum_y / w_sum) } else { (cam.x, cam.y) }
+                };
+                cam.apply_follow_target(fx, fy, follow_cfg);
+            }
+        }
         let active_pp = self
             .project
             .post_process
