@@ -3692,68 +3692,105 @@ fn rasterize_gradient_polygon(
     let len_sq = (dx * dx + dy * dy).max(1e-4);
     let rad = len_sq.sqrt();
 
-    let eval_stop = |t: f32| -> [u8; 4] {
-        let tc = t.clamp(0.0, 1.0);
-        if stops.len() == 1 || tc <= stops[0].0 {
-            return stops[0].1;
-        }
-        for pair in stops.windows(2) {
-            let (t0, c0) = pair[0];
-            let (t1, c1) = pair[1];
-            if tc <= t1 {
-                let f = ((tc - t0) / (t1 - t0).max(1e-5)).clamp(0.0, 1.0);
-                return [
-                    (c0[0] as f32 + (c1[0] as f32 - c0[0] as f32) * f).round() as u8,
-                    (c0[1] as f32 + (c1[1] as f32 - c0[1] as f32) * f).round() as u8,
-                    (c0[2] as f32 + (c1[2] as f32 - c0[2] as f32) * f).round() as u8,
-                    (c0[3] as f32 + (c1[3] as f32 - c0[3] as f32) * f).round() as u8,
-                ];
-            }
-        }
-        stops[stops.len() - 1].1
-    };
-
-    let pip = |px: f32, py: f32| -> bool {
-        let mut inside = false;
-        let n = points.len();
-        let mut j = n - 1;
-        for i in 0..n {
-            let xi = points[i][0];
-            let yi = points[i][1];
-            let xj = points[j][0];
-            let yj = points[j][1];
-            if ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-7) + xi) {
-                inside = !inside;
-            }
-            j = i;
-        }
-        inside
-    };
-
-    const OFFSETS: [[f32; 2]; 4] = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]];
-    for y in iy0..=iy1 {
-        for x in ix0..=ix1 {
-            let mut hits = 0u32;
-            for [ox, oy] in OFFSETS {
-                if pip(x as f32 + ox, y as f32 + oy) {
-                    hits += 1;
+    // 保证色标按位置升序，并预计算 256 槽 1D 渐变查找表
+    let mut sorted_stops: Vec<(f32, [u8; 4])> = stops.to_vec();
+    sorted_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    const RAMP_N: usize = 256;
+    let mut ramp = [[0u8; 4]; RAMP_N];
+    let last_stop = sorted_stops[sorted_stops.len() - 1];
+    for (i, slot) in ramp.iter_mut().enumerate() {
+        let tc = (i as f32) / ((RAMP_N - 1) as f32);
+        *slot = if sorted_stops.len() == 1 || tc <= sorted_stops[0].0 {
+            sorted_stops[0].1
+        } else if tc >= last_stop.0 {
+            last_stop.1
+        } else {
+            let mut out_c = last_stop.1;
+            for pair in sorted_stops.windows(2) {
+                let (t0, c0) = pair[0];
+                let (t1, c1) = pair[1];
+                if tc <= t1 {
+                    let f = ((tc - t0) / (t1 - t0).max(1e-5)).clamp(0.0, 1.0);
+                    out_c = [
+                        (c0[0] as f32 + (c1[0] as f32 - c0[0] as f32) * f).round() as u8,
+                        (c0[1] as f32 + (c1[1] as f32 - c0[1] as f32) * f).round() as u8,
+                        (c0[2] as f32 + (c1[2] as f32 - c0[2] as f32) * f).round() as u8,
+                        (c0[3] as f32 + (c1[3] as f32 - c0[3] as f32) * f).round() as u8,
+                    ];
+                    break;
                 }
             }
+            out_c
+        };
+    }
+
+    // 2×2 超采样扫描线求交填充：O(H * 2N + filled_pixels)
+    let span_w = (ix1 - ix0 + 1) as usize;
+    let mut cov_row = vec![0u8; span_w];
+    let mut xs: Vec<f32> = Vec::with_capacity(points.len());
+    let n = points.len();
+    let ix0_f = ix0 as f32;
+    let inv_rad = 1.0 / rad.max(1e-4);
+    let inv_len_sq = 1.0 / len_sq;
+    let ramp_max = (RAMP_N - 1) as f32;
+
+    for y in iy0..=iy1 {
+        cov_row.fill(0);
+        for &oy in &[0.25f32, 0.75f32] {
+            let py = y as f32 + oy;
+            xs.clear();
+            let mut j = n - 1;
+            for i in 0..n {
+                let yi = points[i][1];
+                let yj = points[j][1];
+                if (yi > py) != (yj > py) {
+                    let xi = points[i][0];
+                    let xj = points[j][0];
+                    xs.push((xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
+                }
+                j = i;
+            }
+            if xs.len() < 2 {
+                continue;
+            }
+            xs.sort_unstable_by(|a, b| a.total_cmp(b));
+            let mut k = 0;
+            while k + 1 < xs.len() {
+                let xl = xs[k];
+                let xr = xs[k + 1];
+                let s0 = (xl - 0.25 - ix0_f).ceil().max(0.0) as usize;
+                let e0 = (xr - 0.25 - ix0_f).ceil().clamp(0.0, span_w as f32) as usize;
+                for c in &mut cov_row[s0.min(span_w)..e0] {
+                    *c += 1;
+                }
+                let s1 = (xl - 0.75 - ix0_f).ceil().max(0.0) as usize;
+                let e1 = (xr - 0.75 - ix0_f).ceil().clamp(0.0, span_w as f32) as usize;
+                for c in &mut cov_row[s1.min(span_w)..e1] {
+                    *c += 1;
+                }
+                k += 2;
+            }
+        }
+
+        let py = y as f32 + 0.5;
+        let py_dy = (py - p0[1]) * dy;
+        let py_off = py - p0[1];
+        let py_off2 = py_off * py_off;
+        for (ox_i, &hits) in cov_row.iter().enumerate() {
             if hits == 0 {
                 continue;
             }
-            let cov = hits as f32 * 0.25;
+            let x = ix0 + ox_i as u32;
             let px = x as f32 + 0.5;
-            let py = y as f32 + 0.5;
             let t = if radial {
-                ((px - p0[0]).hypot(py - p0[1]) / rad).clamp(0.0, 1.0)
+                let px_off = px - p0[0];
+                ((px_off * px_off + py_off2).sqrt() * inv_rad).clamp(0.0, 1.0)
             } else {
-                (((px - p0[0]) * dx + (py - p0[1]) * dy) / len_sq).clamp(0.0, 1.0)
+                (((px - p0[0]) * dx + py_dy) * inv_len_sq).clamp(0.0, 1.0)
             };
-            let c = eval_stop(t);
-            let sa = (c[3] as f32 / 255.0) * cov;
-            if sa > 1e-4 {
-                blend_pixel_src_over(buf, w, x, y, c, cov);
+            let c = ramp[(t * ramp_max).round() as usize];
+            if c[3] > 0 {
+                blend_pixel_src_over(buf, w, x, y, c, hits as f32 * 0.25);
             }
         }
     }

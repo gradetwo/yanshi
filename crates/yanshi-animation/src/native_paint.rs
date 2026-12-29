@@ -409,39 +409,65 @@ impl NativePaintCanvas {
         let span_y = (max_y - min_y).max(1.0);
         let n = points.len();
 
-        let inside = |sx: f32, sy: f32| -> bool {
-            let mut c = false;
-            let mut j = n - 1;
-            for i in 0..n {
-                let (xi, yi) = (points[i][0], points[i][1]);
-                let (xj, yj) = (points[j][0], points[j][1]);
-                if ((yi > sy) != (yj > sy)) && (sx < (xj - xi) * (sy - yi) / (yj - yi + 1e-12) + xi) {
-                    c = !c;
-                }
-                j = i;
-            }
-            c
-        };
+        if ix0 >= ix1 || iy0 >= iy1 {
+            return self;
+        }
+        let span_w = (ix1 - ix0) as usize;
+        let mut cov_row = vec![0u8; span_w];
+        let mut xs: Vec<f32> = Vec::with_capacity(n);
+        let ix0_f = ix0 as f32;
 
+        // 2×2 超采样扫描线求交填充
         for y in iy0..iy1 {
             let t = ((y as f32 + 0.5 - min_y) / span_y).clamp(0.0, 1.0);
             let col = lerp_u8_rgba(top_color, bottom_color, t);
+            if col[3] == 0 {
+                continue;
+            }
+            cov_row.fill(0);
+            for &sy in &[0.25f32, 0.75f32] {
+                let py = y as f32 + sy;
+                xs.clear();
+                let mut j = n - 1;
+                for i in 0..n {
+                    let yi = points[i][1];
+                    let yj = points[j][1];
+                    if (yi > py) != (yj > py) {
+                        let xi = points[i][0];
+                        let xj = points[j][0];
+                        xs.push((xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
+                    }
+                    j = i;
+                }
+                if xs.len() < 2 {
+                    continue;
+                }
+                xs.sort_unstable_by(|a, b| a.total_cmp(b));
+                let mut k = 0;
+                while k + 1 < xs.len() {
+                    let xl = xs[k];
+                    let xr = xs[k + 1];
+                    let s0 = (xl - 0.25 - ix0_f).ceil().max(0.0) as usize;
+                    let e0 = (xr - 0.25 - ix0_f).ceil().clamp(0.0, span_w as f32) as usize;
+                    for c in &mut cov_row[s0.min(span_w)..e0] {
+                        *c += 1;
+                    }
+                    let s1 = (xl - 0.75 - ix0_f).ceil().max(0.0) as usize;
+                    let e1 = (xr - 0.75 - ix0_f).ceil().clamp(0.0, span_w as f32) as usize;
+                    for c in &mut cov_row[s1.min(span_w)..e1] {
+                        *c += 1;
+                    }
+                    k += 2;
+                }
+            }
             let lr = srgb_to_linear(col[0] as f32 / 255.0);
             let lg = srgb_to_linear(col[1] as f32 / 255.0);
             let lb = srgb_to_linear(col[2] as f32 / 255.0);
             let base_a = col[3] as f32 / 255.0;
-            for x in ix0..ix1 {
-                let mut hits = 0u32;
-                for sy in [0.25f32, 0.75] {
-                    for sx in [0.25f32, 0.75] {
-                        if inside(x as f32 + sx, y as f32 + sy) {
-                            hits += 1;
-                        }
-                    }
-                }
+            for (dx, &hits) in cov_row.iter().enumerate() {
                 if hits > 0 {
                     let a = base_a * (hits as f32 * 0.25);
-                    self.buffer.blend(x, y, [lr * a, lg * a, lb * a, a]);
+                    self.buffer.blend(ix0 + dx as u32, y, [lr * a, lg * a, lb * a, a]);
                 }
             }
         }
