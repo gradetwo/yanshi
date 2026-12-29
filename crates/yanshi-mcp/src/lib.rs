@@ -1,7 +1,7 @@
 //! # 偃师 Yanshi MCP stdio 服务器
 
 use serde_json::{json, Value};
-use std::io::{BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use yanshi_server::DocumentSettings;
 use yanshi_server::Workspace;
 use yanshi_server::{Profile, ToolContext, ToolRegistry, ToolsListQuery};
@@ -14,6 +14,10 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", 
 pub const SERVER_NAME: &str = "yanshi-mcp";
 /// 服务器版本。
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// stdio JSON-RPC 单行上限。`batch` 一次塞几百笔时很容易超过旧的 64 KiB。
+pub const MAX_STDIO_LINE_BYTES: usize = 8 * 1024 * 1024;
+/// 超长且迟迟没有行尾时，最多再丢这么多字节，避免一行吃光内存。
+pub const MAX_STDIO_DISCARD_BYTES: usize = 16 * 1024 * 1024;
 
 /// JSON-RPC 错误码。
 pub mod error_code {
@@ -877,40 +881,84 @@ pub fn serve<R: Read, W: Write>(
         }
     }
     let mut reader = BufReader::new(reader);
-    const MAX_LINE: usize = 64 * 1024;
-    const MAX_DISCARD: usize = 1024 * 1024;
     loop {
         let mut bytes: Vec<u8> = Vec::new();
-        let mut one = [0u8; 1];
         let mut over_limit = false;
         let mut discarded: usize = 0;
         loop {
-            let read = std::io::Read::read(&mut reader, &mut one)?;
-            if read == 0 {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
                 break;
             }
             if over_limit {
-                discarded += 1;
-                if one[0] == b'\n' {
+                if let Some(pos) = available.iter().position(|byte| *byte == b'\n') {
+                    discarded += pos + 1;
+                    reader.consume(pos + 1);
+                    if discarded > MAX_STDIO_DISCARD_BYTES {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!(
+                                "MCP 输入行超过 {MAX_STDIO_LINE_BYTES} 字节上限且随后 {MAX_STDIO_DISCARD_BYTES} 字节内无行尾 ⇒ 拒绝继续读（否则一行就能把内存吃光）"
+                            ),
+                        ));
+                    }
                     break;
                 }
-                if discarded > MAX_DISCARD {
+                discarded += available.len();
+                let consumed = available.len();
+                reader.consume(consumed);
+                if discarded > MAX_STDIO_DISCARD_BYTES {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
                         format!(
-                            "MCP 输入行超过 {MAX_LINE} 字节上限且随后 {MAX_DISCARD} 字节内无行尾 ⇒ 拒绝继续读（否则一行就能把内存吃光）"
+                            "MCP 输入行超过 {MAX_STDIO_LINE_BYTES} 字节上限且随后 {MAX_STDIO_DISCARD_BYTES} 字节内无行尾 ⇒ 拒绝继续读（否则一行就能把内存吃光）"
                         ),
                     ));
                 }
                 continue;
             }
-            bytes.push(one[0]);
-            if one[0] == b'\n' {
+            if let Some(pos) = available.iter().position(|byte| *byte == b'\n') {
+                let take = pos + 1;
+                let room = MAX_STDIO_LINE_BYTES.saturating_sub(bytes.len());
+                if take > room {
+                    bytes.extend_from_slice(&available[..room.min(available.len())]);
+                    discarded = take - room;
+                    over_limit = true;
+                    reader.consume(take);
+                    if discarded > MAX_STDIO_DISCARD_BYTES {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!(
+                                "MCP 输入行超过 {MAX_STDIO_LINE_BYTES} 字节上限且随后 {MAX_STDIO_DISCARD_BYTES} 字节内无行尾 ⇒ 拒绝继续读（否则一行就能把内存吃光）"
+                            ),
+                        ));
+                    }
+                } else {
+                    bytes.extend_from_slice(&available[..take]);
+                    reader.consume(take);
+                }
                 break;
             }
-            if bytes.len() > MAX_LINE {
+            let room = MAX_STDIO_LINE_BYTES.saturating_sub(bytes.len());
+            if available.len() > room {
+                bytes.extend_from_slice(&available[..room]);
+                discarded = available.len() - room;
                 over_limit = true;
+                let consumed = available.len();
+                reader.consume(consumed);
+                if discarded > MAX_STDIO_DISCARD_BYTES {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!(
+                            "MCP 输入行超过 {MAX_STDIO_LINE_BYTES} 字节上限且随后 {MAX_STDIO_DISCARD_BYTES} 字节内无行尾 ⇒ 拒绝继续读（否则一行就能把内存吃光）"
+                        ),
+                    ));
+                }
+                continue;
             }
+            bytes.extend_from_slice(available);
+            let consumed = available.len();
+            reader.consume(consumed);
         }
         if bytes.is_empty() && !over_limit {
             break;
@@ -923,7 +971,7 @@ pub fn serve<R: Read, W: Write>(
                 "error": {
                     "code": error_code::INVALID_REQUEST,
                     "message": format!(
-                        "MCP 输入行超过 {MAX_LINE} 字节上限，该行已被丢弃，未落下任何原子；请拆成更小的 batch 后重发"
+                        "MCP 输入行超过 {MAX_STDIO_LINE_BYTES} 字节上限，该行已被丢弃，未落下任何原子；请拆成更小的 batch 后重发"
                     ),
                 },
             });

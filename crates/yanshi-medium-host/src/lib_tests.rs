@@ -37,17 +37,17 @@ mod tests {
     fn the_brush_texture_has_layers() {
         let points = vec![(16.0, 16.0, 1.0), (28.0, 22.0, 1.0), (40.0, 30.0, 1.0)];
         let (_, rgba) = paint_stroke("oil", &points, 26.0, [0.8, 0.2, 0.1, 1.0], 1.0, 0.4).unwrap();
-        let mut shades: Vec<u16> = rgba
+        let mut alphas: Vec<u8> = rgba
             .chunks_exact(4)
             .filter(|pixel| pixel[3] > 0)
-            .map(|pixel| u16::from(pixel[0]) + u16::from(pixel[1]) + u16::from(pixel[2]))
+            .map(|pixel| pixel[3])
             .collect();
-        shades.sort_unstable();
-        shades.dedup();
+        alphas.sort_unstable();
+        alphas.dedup();
         assert!(
-            shades.len() > 4,
-            "笔痕应当有层次（实测 {} 种）",
-            shades.len()
+            alphas.len() > 4,
+            "笔痕应当有层次（实测 {} 种 alpha）",
+            alphas.len()
         );
     }
 
@@ -428,6 +428,38 @@ mod interpolation_tests {
         let ink = rgba.chunks_exact(4).filter(|pixel| pixel[3] > 8).count();
         assert!(ink > 0, "应当有墨");
         eprintln!("  密集输入：40 个点、间距 2px ⇒ 上墨 {ink} 像素（未额外补间 ✓）");
+    }
+
+    /// Semi-transparent oil pixels must keep the tip RGB (straight alpha).
+    /// Premultiplied storage would darken fringe RGB toward zero and, after the
+    /// raster-patch blit multiplied by alpha again, leave visible stroke seams.
+    #[test]
+    fn oil_stroke_pixels_keep_straight_tip_rgb() {
+        let points = vec![(40.0, 40.0, 1.0), (80.0, 40.0, 1.0)];
+        let tip = [0.80_f32, 0.20, 0.10, 1.0];
+        let (_bbox, rgba) = paint_stroke("oil", &points, 28.0, tip, 1.0, 0.0).unwrap();
+        let expect = [
+            (tip[0] * 255.0).round() as i32,
+            (tip[1] * 255.0).round() as i32,
+            (tip[2] * 255.0).round() as i32,
+        ];
+        let mut checked = 0usize;
+        let mut worst = 0i32;
+        for pixel in rgba.chunks_exact(4) {
+            let a = pixel[3];
+            if !(40..=180).contains(&a) {
+                continue;
+            }
+            checked += 1;
+            for c in 0..3 {
+                worst = worst.max((i32::from(pixel[c]) - expect[c]).abs());
+            }
+        }
+        assert!(checked > 10, "need fringe pixels, got {checked}");
+        assert!(
+            worst <= 12,
+            "fringe RGB drifted from tip by {worst} (premultiplied storage would darken with alpha)"
+        );
     }
 }
 
