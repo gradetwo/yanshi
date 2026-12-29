@@ -21,14 +21,16 @@ if ($Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') {
     throw "Invalid YANSHI_REPO (expected owner/name): $Repo"
 }
 
-$ApiUrl = if ($Version -eq "latest") {
-    "https://api.github.com/repos/$Repo/releases/latest"
-} else {
-    "https://api.github.com/repos/$Repo/releases/tags/$Version"
-}
-
 Write-Host "-> Checking release $Version on $Repo..."
-$Release = Invoke-RestMethod -Uri $ApiUrl -Headers @{ "User-Agent" = "yanshi-installer" }
+if ($Version -eq "latest") {
+    $Releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=20" -Headers @{ "User-Agent" = "yanshi-installer" }
+    $Release = $Releases | Where-Object { (-not $_.prerelease) -and (-not $_.draft) -and ($_.tag_name -like "v*") } | Select-Object -First 1
+    if (-not $Release) {
+        $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "yanshi-installer" }
+    }
+} else {
+    $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$Version" -Headers @{ "User-Agent" = "yanshi-installer" }
+}
 $PkgAsset = $Release.assets | Where-Object { $_.name -like "*-$Target.tar.gz" -or $_.name -like "*-$Target.zip" } | Select-Object -First 1
 $SumsAsset = $Release.assets | Where-Object { $_.name -eq "SHA256SUMS" } | Select-Object -First 1
 

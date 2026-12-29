@@ -498,6 +498,15 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
             *dir = assets_resolved.as_ref().map(|root| root.join(sub));
         }
     }
+    if options.wasm_dir.as_ref() == defaults.wasm_dir.as_ref()
+        && !options.wasm_dir.as_ref().is_some_and(|dir| dir.is_dir())
+    {
+        if let Some(candidate) = assets_resolved.as_ref().map(|root| root.join("wasm")) {
+            if candidate.is_dir() {
+                options.wasm_dir = Some(candidate);
+            }
+        }
+    }
     let workspace = match &options.root {
         Some(root) if options.read_only => {
             Workspace::with_read_only_file_store(root.clone(), settings.clone()).map_err(|err| {

@@ -92,9 +92,11 @@ See [Operations, MCP Client Configs & Troubleshooting](docs/troubleshooting.md) 
 Knobs: `YANSHI_VERSION=v0.2.1` (default `latest`), `YANSHI_PREFIX`, `YANSHI_BIN_DIR`, and
 `YANSHI_DRY_RUN=1` to print the plan without touching the disk.
 
-**Not covered by a prebuilt package:** Linux arm64, and Windows. On those, build from source
-(`cargo build --release -p yanshi-http -p yanshi-mcp`, or `make release`) — or unpack the
-`…-x86_64-pc-windows-msvc.tar.gz` asset from the [releases page](https://github.com/gradetwo/yanshi/releases) by hand.
+**Prebuilt packages cover:** Linux x86_64 (`x86_64-unknown-linux-gnu-static`), Linux arm64
+(`aarch64-unknown-linux-gnu`), macOS Intel & Apple Silicon, and Windows x86_64
+(`x86_64-pc-windows-msvc`, via the PowerShell one-liner above or the `.msi`/`.tar.gz` assets on the
+[releases page](https://github.com/gradetwo/yanshi/releases)). On other platforms, build from source
+(`cargo build --release -p yanshi-http -p yanshi-mcp`, or `make release`).
 
 ## Quick start
 

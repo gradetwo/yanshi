@@ -1047,10 +1047,11 @@ export async function makeLocalApi(db) {
       return null;
     }
   }
-  async function __serverAtoms(doc) {
+  let __activeReqToken = "";
+  async function __serverAtoms(doc, reqToken) {
     try {
       const stats = (typeof window !== "undefined" && window.yanshiStats) || {};
-      const token = stats.token || "";
+      const token = reqToken || __activeReqToken || stats.token || "";
       if (!token || !doc) return null;
       const init = {};
       if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
@@ -1083,6 +1084,14 @@ export async function makeLocalApi(db) {
       if (rows) return rows;
     }
     return await atomsOfLocal(db, doc);
+  }
+  let __p2UidSeq = 0;
+  function p2UniqueId(prefix) {
+    __p2UidSeq = (__p2UidSeq + 1) & 0xffff;
+    const ts = Date.now().toString(36).padStart(9, "0").toUpperCase();
+    const seqHex = __p2UidSeq.toString(36).padStart(4, "0").toUpperCase();
+    const rnd = Math.floor(Math.random() * 0x100000).toString(36).padStart(4, "0").toUpperCase();
+    return (prefix || "01LOC") + ts + seqHex + rnd;
   }
   async function putAtom(db, doc, atom) {
     if (atom && atom.payload && typeof atom.payload === "object"
@@ -3190,8 +3199,46 @@ async function withKernel(doc, fn) {
     if (path === "/get_preferences") {
       return json({ ok: true, preferences: await p1ReadPreferences(handle, body), server: false });
     }
-    if (path === "/list_effects") {
-      return json({ ok: true, effects: [] });
+    if (path === "/list_effects" || path === "/api/effects") {
+      const localEffects = [
+        { name: "brightness_contrast", kind: "adjustment", label: "亮度 / 对比度" },
+        { name: "exposure", kind: "adjustment", label: "曝光" },
+        { name: "hue_saturation", kind: "adjustment", label: "色相 / 饱和度" },
+        { name: "levels", kind: "adjustment", label: "色阶" },
+        { name: "curves", kind: "adjustment", label: "曲线" },
+        { name: "color_balance", kind: "adjustment", label: "色彩平衡" },
+        { name: "vibrance", kind: "adjustment", label: "自然饱和度" },
+        { name: "black_and_white", kind: "adjustment", label: "黑白" },
+        { name: "shadows_highlights", kind: "adjustment", label: "阴影 / 高光" },
+        { name: "invert", kind: "adjustment", label: "反相" },
+        { name: "gaussian_blur", kind: "filter", label: "高斯模糊" },
+        { name: "sharpen", kind: "filter", label: "锐化" },
+        { name: "unsharp_mask", kind: "filter", label: "USM 锐化" },
+        { name: "vignette", kind: "filter", label: "暗角" },
+      ];
+      return json({ ok: true, effects: localEffects, adjustments: localEffects.filter((e) => e.kind === "adjustment"), filters: localEffects.filter((e) => e.kind === "filter"), server: false });
+    }
+    if (req.method === "GET" && path.startsWith("/api/blob/")) {
+      const rawHash = decodeURIComponent(path.slice("/api/blob/".length));
+      const storeMod = await import("./store.js");
+      let bytes = await storeMod.getBlob(handle, rawHash);
+      if (!bytes && !rawHash.startsWith("sha256:")) {
+        bytes = await storeMod.getBlob(handle, "sha256:" + rawHash);
+      }
+      if (!bytes && rawHash.startsWith("sha256:")) {
+        bytes = await storeMod.getBlob(handle, rawHash.slice(7));
+      }
+      if (!bytes) {
+        return json({ ok: false, error: "blob_not_found", hash: rawHash, server: false }, 404);
+      }
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          "content-type": "application/octet-stream",
+          "cache-control": "private, max-age=31536000, immutable",
+          "x-yanshi-source": "local-idb-blob",
+        },
+      });
     }
     if (path === "/list_brushes") {
       return json({ ok: true, brushes: [] });
@@ -3224,7 +3271,7 @@ async function withKernel(doc, fn) {
       })();
       if (!blobHash) throw new Error("kernel returned no blob hash");
       const storeMod = await import("./store.js");
-      await storeMod.putBlob(handle, blobHash, Array.from(bytes));
+      await storeMod.putBlob(handle, blobHash, bytes);
       return json({ ok: true, blob_hash: blobHash, size: bytes.length,
                     mime_type: "image/x-yanshi-raw", server: false });
     }
@@ -3271,16 +3318,73 @@ async function withKernel(doc, fn) {
       try { blobHash = await p2cPutCompositeBlob(bytes); }
       catch (err) { return p2cKernel501(err); }
       const storeMod = await import("./store.js");
-      await storeMod.putBlob(handle, blobHash, Array.from(bytes));
+      await storeMod.putBlob(handle, blobHash, bytes);
       return json({ ok: true, blob_hash: blobHash, size: bytes.length,
                     mime_type: typeof body.mime_type === "string" ? body.mime_type : "image/png",
                     source: hasB64 ? "base64" : "url", server: false });
     }
+    if (req.method === "DELETE" && path.startsWith("/api/documents/")) {
+      const targetId = decodeURIComponent(path.slice("/api/documents/".length));
+      if (!targetId) return p2Bad("document_id 必填");
+      const { tx: txFn, wrap: wrapFn } = await import("./store.js");
+      const existingAtoms = await atomsOf(handle, targetId);
+      const existingMeta = await wrapFn(txFn(handle, "docs", "readonly").get(targetId));
+      if (!existingAtoms.length && !existingMeta) {
+        return p2Missing("文档 " + targetId + " 不存在");
+      }
+      for (const r of existingAtoms) {
+        await wrapFn(txFn(handle, "atoms", "readwrite").delete(r.id));
+      }
+      await wrapFn(txFn(handle, "docs", "readwrite").delete(targetId));
+      const oldK = kernels.get(targetId);
+      if (oldK && oldK.k && typeof oldK.k.free === "function") { try { oldK.k.free(); } catch (e) {} }
+      kernels.delete(targetId);
+      return json({ ok: true, server: false, document_id: targetId, atoms_deleted: existingAtoms.length });
+    }
     if (path === "/api/documents") {
+      if (req.method === "GET") {
+        const { tx: txFn, wrap: wrapFn } = await import("./store.js");
+        const metas = await wrapFn(txFn(handle, "docs", "readonly").getAll());
+        const documents = [];
+        for (const m of metas || []) {
+          const id = m.doc;
+          const rows = await atomsOf(handle, id);
+          const { w, h } = p2cDocSize(rows);
+          const st = p2cState(rows);
+          documents.push({ doc_id: id, width: w, height: h,
+                           layers: st.layers.length, objects: st.objects.length,
+                           head_seq: m.seq ?? 0 });
+        }
+        return json({ ok: true, server: false, documents, count: documents.length });
+      }
       const docId = body.doc_id || `local-${Date.now().toString(36)}`;
+      const copyFrom = typeof body.copy_from === "string" && body.copy_from.trim() ? body.copy_from.trim() : null;
+      if (copyFrom) {
+        const srcRows = await atomsOf(handle, copyFrom);
+        if (!srcRows.length) return p2Missing("源文档 " + copyFrom + " 不存在或为空");
+        let w = 1024, h = 1024;
+        for (const r of srcRows) {
+          const cloned = JSON.parse(JSON.stringify(r.atom));
+          cloned.id = p2UniqueId("01CPY");
+          if (cloned.kind === "create_document" && cloned.payload) {
+            cloned.payload.doc_id = docId;
+            if (cloned.payload.width) w = cloned.payload.width;
+            if (cloned.payload.height) h = cloned.payload.height;
+          }
+          await putAtom(handle, docId, cloned);
+        }
+        return json({ ok: true, doc_id: docId, token: "local", copied_from: copyFrom,
+                      atoms: srcRows.length, width: w, height: h, server: false });
+      }
+      const existing = await atomsOf(handle, docId);
+      if (existing.length > 0) {
+        const { w, h } = p2cDocSize(existing);
+        return json({ ok: true, doc_id: docId, token: "local", server: false,
+                      width: w, height: h, existing: true });
+      }
       await putAtom(handle, docId, {
         actor: "human:web",
-        id: "01LOCAL" + String(Date.now()).padStart(13, "0"),
+        id: p2UniqueId("01LOC"),
         kind: "create_document",
         payload: {
           background: { a: 255, b: 255, g: 255, r: 255 },
@@ -3402,10 +3506,14 @@ async function withKernel(doc, fn) {
         for (const atom of list) {
           last = await putAtom(handle, doc, p2bTag({ ...atom, seq: undefined }));
         }
-        return json({ ok: true, seq: last, count: list.length, server: false });
+        return json({ ok: true, seq: last, head_seq: last, count: list.length, server: false });
       }
       const list = await atomsOf(handle, doc);
-      return json({ ok: true, atoms: list.map((r) => r.atom), count: list.length, server: false });
+      const headSeq = list.length ? Number(list[list.length - 1].seq || 0) : 0;
+      const sinceRaw = q.get("since") ?? q.get("since_seq");
+      const since = sinceRaw != null && sinceRaw !== "" ? Math.max(0, Math.floor(Number(sinceRaw) || 0)) : 0;
+      const filtered = since > 0 ? list.filter((r) => Number(r.seq || 0) > since) : list;
+      return json({ ok: true, atoms: filtered.map((r) => r.atom), count: filtered.length, head_seq: headSeq, server: false });
     }
 
     if (path === "/api/tools/get_preferences") {
@@ -4183,7 +4291,7 @@ async function withKernel(doc, fn) {
         const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
         const blobHash = "sha256:" + hex;
         const { putBlob } = await import("./store.js");
-        await putBlob(handle, blobHash, Array.from(png));
+        await putBlob(handle, blobHash, png);
         const thumbUrl = URL.createObjectURL(new Blob([png], { type: "image/png" }));
         const preview = { ok: true, brush: brushName, width: w, height: h,
                           painted_pixels: painted, steps: localPts.length,
@@ -4485,7 +4593,7 @@ async function withKernel(doc, fn) {
           "内核 blob_put 未返回哈希 ⇒ 本地不猜", null);
       }
       const { putBlob } = await import("./store.js");
-      await putBlob(handle, blobHash, Array.from(png));
+      await putBlob(handle, blobHash, png);
       const maskAtom = p2Envelope("create_mask", {
         mask_id: maskId,
         shape: { kind: "rect", bbox: { x: 0, y: 0, w: canvasW, h: canvasH } },
@@ -5045,7 +5153,7 @@ async function withKernel(doc, fn) {
       try { const o = JSON.parse(raw); if (o && o.blob_hash) blobHash = String(o.blob_hash); } catch (e) {}
       if (!blobHash) throw new Error("内核未返回 blob hash");
       const { putBlob } = await import("./store.js");
-      await putBlob(handle, blobHash, Array.from(rgba));
+      await putBlob(handle, blobHash, rgba);
       const seq = await putAtom(handle, doc, p2Envelope("import_image", {
         type: "raster_patch",
         bitmap: { blob_hash: blobHash, mime_type: "image/x-yanshi-raw", size: rgba.length },
@@ -6225,9 +6333,9 @@ async function withKernel(doc, fn) {
     }
 
     if (path === "/api/tools/medium_stroke") {
-      const _p = [args.layer_id, args.medium, args.points, args.size, args.color, args.color_to,
-                  args.color_space, args.color_mixing, args.smooth, args.symmetry, args.load,
-                  args.wetness, args.texture, args.clip_to_selection, args.object_id];
+      const _p = [body.layer_id, body.medium, body.points, body.size, body.color, body.color_to,
+                  body.color_space, body.color_mixing, body.smooth, body.symmetry, body.load,
+                  body.wetness, body.texture, body.clip_to_selection, body.object_id];
       void _p;
       return json({ ok: false, error: "not_implemented_locally", endpoint: "/api/tools/medium_stroke",
                     reason: "medium_stroke：服务端用介质插件宿主（yanshi_medium_host）逐笔渲染成位图再提交 import_image；" +
@@ -6235,106 +6343,106 @@ async function withKernel(doc, fn) {
                     server: false }, 501);
     }
     if (path === "/api/tools/wash_region") {
-      const _p = [args.layer_id, args.region, args.from_color, args.color, args.to_color, args.ink_tone, args.angle_deg, args.opacity, args.feather_px, args.bleed_radius_px, args.paper_type, args.cloud_reserve, args.pigment_mix, args.seed, args.preview, args.wait_for_render];
+      const _p = [body.layer_id, body.region, body.from_color, body.color, body.to_color, body.ink_tone, body.angle_deg, body.opacity, body.feather_px, body.bleed_radius_px, body.paper_type, body.cloud_reserve, body.pigment_mix, body.seed, body.preview, body.wait_for_render];
       void _p;
-      return { ok: false, error_code: "unsupported_in_local_pwa", detail: "wash_region 需连接服务端水墨引擎执行" };
+      return p2ToolFailure(501, "unsupported_in_local_pwa", "wash_region 需连接服务端水墨引擎执行");
     }
     if (path === "/api/tools/stamp_seal") {
-      const _p = [args.layer_id, args.text, args.x, args.y, args.size, args.style, args.shape, args.color, args.carve_wear, args.oil_bleed, args.companion_text, args.opaque_cinnabar, args.seed, args.preview, args.wait_for_render];
+      const _p = [body.layer_id, body.text, body.x, body.y, body.size, body.style, body.shape, body.color, body.carve_wear, body.oil_bleed, body.companion_text, body.opaque_cinnabar, body.seed, body.preview, body.wait_for_render];
       void _p;
-      return { ok: false, error_code: "unsupported_in_local_pwa", detail: "stamp_seal 需连接服务端篆刻引擎执行" };
+      return p2ToolFailure(501, "unsupported_in_local_pwa", "stamp_seal 需连接服务端篆刻引擎执行");
     }
     if (path === "/api/tools/chinese_mount") {
-      const _p = [args.mode, args.format, args.border_color, args.border_width, args.grid_style, args.columns, args.line_alpha, args.layer_id, args.preview, args.wait_for_render];
+      const _p = [body.mode, body.format, body.border_color, body.border_width, body.grid_style, body.columns, body.line_alpha, body.layer_id, body.preview, body.wait_for_render];
       void _p;
-      return { ok: false, error_code: "unsupported_in_local_pwa", detail: "chinese_mount 需连接服务端装裱与留白分析引擎执行" };
+      return p2ToolFailure(501, "unsupported_in_local_pwa", "chinese_mount 需连接服务端装裱与留白分析引擎执行");
     }
     if (path === "/api/tools/dip_ink") {
-      const _p = [args.brush_slot, args.water_load, args.belly_ink, args.tip_ink, args.tip_color, args.belly_color, args.pigment_type, args.wipe_excess, args.reshape_tip];
+      const _p = [body.brush_slot, body.water_load, body.belly_ink, body.tip_ink, body.tip_color, body.belly_color, body.pigment_type, body.wipe_excess, body.reshape_tip];
       void _p;
-      return { ok: false, error_code: "unsupported_in_local_pwa", detail: "dip_ink 需连接服务端 V4 水墨物理引擎执行" };
+      return p2ToolFailure(501, "unsupported_in_local_pwa", "dip_ink 需连接服务端 V4 水墨物理引擎执行");
     }
     if (path === "/api/tools/apply_alum") {
-      const _p = [args.layer_id, args.points, args.region, args.size, args.radius, args.strength, args.paper_type];
+      const _p = [body.layer_id, body.points, body.region, body.size, body.radius, body.strength, body.paper_type];
       void _p;
-      return { ok: false, error_code: "unsupported_in_local_pwa", detail: "apply_alum 需连接服务端 V4 胶矾阻流引擎执行" };
+      return p2ToolFailure(501, "unsupported_in_local_pwa", "apply_alum 需连接服务端 V4 胶矾阻流引擎执行");
     }
     if (path === "/api/tools/analyze_ink_structure") {
-      const _p = [args.doc_id, args.layer_id, args.path, args.region];
+      const _p = [body.doc_id, body.layer_id, body.path, body.region];
       void _p;
-      return { ok: false, error_code: "unsupported_in_local_pwa", detail: "analyze_ink_structure 需连接服务端水墨结构分析引擎执行" };
+      return p2ToolFailure(501, "unsupported_in_local_pwa", "analyze_ink_structure 需连接服务端水墨结构分析引擎执行");
     }
     if (path === "/api/tools/query_wetness_window") {
-      const _p = [args.layer_id, args.region, args.couple_layers];
+      const _p = [body.layer_id, body.region, body.couple_layers];
       void _p;
-      return { ok: false, error_code: "unsupported_in_local_pwa", detail: "query_wetness_window 需连接服务端 V4 物理水墨引擎执行" };
+      return p2ToolFailure(501, "unsupported_in_local_pwa", "query_wetness_window 需连接服务端 V4 物理水墨引擎执行");
     }
     if (path === "/api/tools/advance_drying") {
-      const _p = [args.layer_id, args.all_layers, args.seconds, args.blot_strength];
+      const _p = [body.layer_id, body.all_layers, body.seconds, body.blot_strength];
       void _p;
-      return { ok: false, error_code: "unsupported_in_local_pwa", detail: "advance_drying 需连接服务端 V4 物理水墨引擎执行" };
+      return p2ToolFailure(501, "unsupported_in_local_pwa", "advance_drying 需连接服务端 V4 物理水墨引擎执行");
     }
     if (path === "/api/tools/ink_wash_patch") {
-      const _iwp = [args.layer_id, args.polygon, args.holes, args.flow_axis_deg, args.color, args.ink_type, args.pigment_type, args.opacity, args.ink_gradient, args.wet_ink, args.water, args.paper_type, args.blend_mode, args.wet_overlap_ceiling, args.gravity_tilt, args.couple_layers, args.couple_alum_layers, args.couple_wetness_layers, args.object_id, args.preview, args.aged_warmth, args.max_active_fluid_tiles, args.wait_for_render];
+      const _iwp = [body.layer_id, body.polygon, body.holes, body.flow_axis_deg, body.color, body.ink_type, body.pigment_type, body.opacity, body.ink_gradient, body.wet_ink, body.water, body.paper_type, body.blend_mode, body.wet_overlap_ceiling, body.gravity_tilt, body.couple_layers, body.couple_alum_layers, body.couple_wetness_layers, body.object_id, body.preview, body.aged_warmth, body.max_active_fluid_tiles, body.wait_for_render];
       void _iwp;
-      return { ok: false, error_code: "unsupported_in_local_pwa", detail: "ink_wash_patch 需连接服务端 V4 物理水墨引擎执行" };
+      return p2ToolFailure(501, "unsupported_in_local_pwa", "ink_wash_patch 需连接服务端 V4 物理水墨引擎执行");
     }
     if (path === "/api/tools/layout_calligraphy_sheet") {
-      const _lcs = [args.canvas_w, args.canvas_h, args.columns_text, args.style, args.margin, args.seed, args.format, args.colophon_text, args.enable_grouping, args.include_timelapse, args.timelapse_duration_ms];
+      const _lcs = [body.canvas_w, body.canvas_h, body.columns_text, body.style, body.margin, body.seed, body.format, body.colophon_text, body.enable_grouping, body.include_timelapse, body.timelapse_duration_ms];
       void _lcs;
-      return { ok: false, error_code: "unsupported_in_local_pwa", detail: "layout_calligraphy_sheet 需连接服务端或 WASM V5 书法章法引擎执行" };
+      return p2ToolFailure(501, "unsupported_in_local_pwa", "layout_calligraphy_sheet 需连接服务端或 WASM V5 书法章法引擎执行");
     }
     if (path === "/api/tools/plan_calligraphy_strokes") {
       const req = {
-        text: args.text ?? "",
-        script: args.script ?? "kaishu",
-        master: args.master ?? null,
-        practice_mode: args.practice_mode ?? null,
-        material_override: args.material_override ?? null,
-        canvas_w: args.canvas_w ?? 1024,
-        canvas_h: args.canvas_h ?? 1024,
-        layout_mode: args.layout_mode ?? null,
-        format: args.format ?? null,
-        char_size_px: args.char_size_px ?? null,
-        origin_x: args.origin_x ?? null,
-        origin_y: args.origin_y ?? null,
-        include_airborne: Boolean(args.include_airborne),
-        sample_step_px: args.sample_step_px ?? null,
-        seed: args.seed ?? 7000,
-        list_masters: Boolean(args.list_masters),
-        compare_strokes: args.compare_strokes ?? null,
-        colophon_text: args.colophon_text ?? null,
-        colophon_script: args.colophon_script ?? null,
-        enable_inter_char_qiansi: args.enable_inter_char_qiansi ?? null,
-        blend_masters: args.blend_masters ?? null,
-        dna_override: args.dna_override ?? null,
-        extract_from_samples: args.extract_from_samples ?? null,
-        column_spacing_px: args.column_spacing_px ?? null,
-        row_spacing_px: args.row_spacing_px ?? null,
-        target_box: args.target_box ?? null,
-        enable_intra_char_qiansi: args.enable_intra_char_qiansi ?? null,
-        dip_every_n_chars: args.dip_every_n_chars ?? null,
-        reference_layer_id: args.reference_layer_id ?? null,
-        reference_bbox: args.reference_bbox ?? null,
-        script_variant: args.script_variant ?? null,
+        text: body.text ?? "",
+        script: body.script ?? "kaishu",
+        master: body.master ?? null,
+        practice_mode: body.practice_mode ?? null,
+        material_override: body.material_override ?? null,
+        canvas_w: body.canvas_w ?? 1024,
+        canvas_h: body.canvas_h ?? 1024,
+        layout_mode: body.layout_mode ?? null,
+        format: body.format ?? null,
+        char_size_px: body.char_size_px ?? null,
+        origin_x: body.origin_x ?? null,
+        origin_y: body.origin_y ?? null,
+        include_airborne: Boolean(body.include_airborne),
+        sample_step_px: body.sample_step_px ?? null,
+        seed: body.seed ?? 7000,
+        list_masters: Boolean(body.list_masters),
+        compare_strokes: body.compare_strokes ?? null,
+        colophon_text: body.colophon_text ?? null,
+        colophon_script: body.colophon_script ?? null,
+        enable_inter_char_qiansi: body.enable_inter_char_qiansi ?? null,
+        blend_masters: body.blend_masters ?? null,
+        dna_override: body.dna_override ?? null,
+        extract_from_samples: body.extract_from_samples ?? null,
+        column_spacing_px: body.column_spacing_px ?? null,
+        row_spacing_px: body.row_spacing_px ?? null,
+        target_box: body.target_box ?? null,
+        enable_intra_char_qiansi: body.enable_intra_char_qiansi ?? null,
+        dip_every_n_chars: body.dip_every_n_chars ?? null,
+        reference_layer_id: body.reference_layer_id ?? null,
+        reference_bbox: body.reference_bbox ?? null,
+        script_variant: body.script_variant ?? null,
       };
       const wasmMod = typeof window !== "undefined" ? window.__yanshiWasm : null;
       if (wasmMod && typeof wasmMod.plan_calligraphy_strokes_json === "function") {
-        return JSON.parse(wasmMod.plan_calligraphy_strokes_json(JSON.stringify(req)));
+        return json(JSON.parse(wasmMod.plan_calligraphy_strokes_json(JSON.stringify(req))));
       }
-      return { ok: false, error_code: "unsupported_in_local_pwa", detail: "plan_calligraphy_strokes 需连接服务端或加载 WASM V7 书法骨架引擎执行" };
+      return p2ToolFailure(501, "unsupported_in_local_pwa", "plan_calligraphy_strokes 需连接服务端或加载 WASM V7 书法骨架引擎执行");
     }
     if (path === "/api/tools/plan_xieyi_strokes") {
-      const subject = String(args.subject || "tree_branches").trim().toLowerCase();
-      const layerId = String(args.layer_id || "ink_main");
-      const bbox = Array.isArray(args.bbox) && args.bbox.length >= 4
-        ? args.bbox.slice(0, 4).map(Number)
+      const subject = String(body.subject || "tree_branches").trim().toLowerCase();
+      const layerId = String(body.layer_id || "ink_main");
+      const bbox = Array.isArray(body.bbox) && body.bbox.length >= 4
+        ? body.bbox.slice(0, 4).map(Number)
         : [160, 140, 680, 720];
-      const style = String(args.style || (subject === "bamboo" ? "upright" : "lujiao"));
-      const density = Math.max(0.3, Math.min(2.0, Number(args.density ?? 1.0) || 1.0));
-      const scale = Math.max(0.4, Math.min(2.5, Number(args.scale ?? 1.0) || 1.0));
-      const inkColor = String(args.ink_color || "#1A1816");
-      const seed = Number(args.seed ?? 1300) || 1300;
+      const style = String(body.style || (subject === "bamboo" ? "upright" : "lujiao"));
+      const density = Math.max(0.3, Math.min(2.0, Number(body.density ?? 1.0) || 1.0));
+      const scale = Math.max(0.4, Math.min(2.5, Number(body.scale ?? 1.0) || 1.0));
+      const inkColor = String(body.ink_color || "#1A1816");
+      const seed = Number(body.seed ?? 1300) || 1300;
       const [bx, by, bw, bh] = bbox;
       const strokes = [{
         index: 0,
@@ -6355,8 +6463,9 @@ async function withKernel(doc, fn) {
           ]
         }
       }];
-      return {
+      return json({
         ok: true,
+        server: false,
         subject,
         style,
         bbox,
@@ -6365,29 +6474,29 @@ async function withKernel(doc, fn) {
         total_strokes: strokes.length,
         stage_counts: { gou: 1, cun: 0, ran: 0, dian: 0 },
         strokes,
-      };
+      });
     }
     if (path === "/api/tools/write_calligraphy") {
       const _wc = [
-        args.layer_id, args.text, args.script, args.master, args.practice_mode,
-        args.material_override, args.canvas_w, args.canvas_h, args.layout_mode,
-        args.format, args.char_size_px, args.origin_x, args.origin_y,
-        args.sample_step_px, args.seed, args.auto_dip, args.brush_slot,
-        args.color, args.wait_for_render, args.include_plan,
-        args.colophon_text, args.colophon_script, args.enable_inter_char_qiansi, args.blend_masters,
-        args.dna_override, args.grid_style, args.seal_text, args.yinshou_seal_text,
-        args.zizhang_seal_text, args.yajiao_seal_text, args.punctuation_style, args.include_airborne,
-        args.column_spacing_px, args.row_spacing_px, args.target_box, args.avoid_existing_ink,
-        args.reference_layer_id, args.reference_image_path, args.reference_bbox, args.enable_intra_char_qiansi,
-        args.dip_every_n_chars, args.ink_floor, args.reservoir_capacity, args.depletion_scale,
-        args.ink_color, args.opacity, args.water_load, args.dry_edge_crispness,
-        args.ink_floor_luma, args.script_variant, args.use_leash, args.leash_cfg,
+        body.layer_id, body.text, body.script, body.master, body.practice_mode,
+        body.material_override, body.canvas_w, body.canvas_h, body.layout_mode,
+        body.format, body.char_size_px, body.origin_x, body.origin_y,
+        body.sample_step_px, body.seed, body.auto_dip, body.brush_slot,
+        body.color, body.wait_for_render, body.include_plan,
+        body.colophon_text, body.colophon_script, body.enable_inter_char_qiansi, body.blend_masters,
+        body.dna_override, body.grid_style, body.seal_text, body.yinshou_seal_text,
+        body.zizhang_seal_text, body.yajiao_seal_text, body.punctuation_style, body.include_airborne,
+        body.column_spacing_px, body.row_spacing_px, body.target_box, body.avoid_existing_ink,
+        body.reference_layer_id, body.reference_image_path, body.reference_bbox, body.enable_intra_char_qiansi,
+        body.dip_every_n_chars, body.ink_floor, body.reservoir_capacity, body.depletion_scale,
+        body.ink_color, body.opacity, body.water_load, body.dry_edge_crispness,
+        body.ink_floor_luma, body.script_variant, body.use_leash, body.leash_cfg,
       ];
       void _wc;
-      return { ok: false, error_code: "unsupported_in_local_pwa", detail: "write_calligraphy 需连接服务端 V7.1 物理书法闭环引擎执行" };
+      return p2ToolFailure(501, "unsupported_in_local_pwa", "write_calligraphy 需连接服务端 V7.1 物理书法闭环引擎执行");
     }
     if (path === "/api/tools/scatter_strokes") {
-      const _scatterInk = [args.ink_mode, args.ink_tone, args.wet_ink];
+      const _scatterInk = [body.ink_mode, body.ink_tone, body.wet_ink];
       void _scatterInk;
       const layerId = body.layer_id;
       if (typeof layerId !== "string" || !layerId) return p2Bad("layer_id 必填（字符串）");
@@ -7256,7 +7365,7 @@ async function withKernel(doc, fn) {
         return json({ ok: false, error: "kernel_unavailable", endpoint: path,
                       reason: "内核 blob_put 未返回哈希 ⇒ 本地不猜 ✗", server: false }, 501);
       }
-      await putBlob(handle, blobHash, Array.from(rgba));
+      await putBlob(handle, blobHash, rgba);
       const rows = await atomsOf(handle, doc);
       const neutral = p2Neutralized(rows);
       const layerId = typeof body.layer_id === "string" ? body.layer_id : null;
@@ -7336,7 +7445,7 @@ async function withKernel(doc, fn) {
         let blobHash = raw;
         try { const o = JSON.parse(raw); if (o && o.blob_hash) blobHash = String(o.blob_hash); } catch (e) {}
         const { putBlob } = await import("./store.js");
-        await putBlob(handle, blobHash, Array.from(bytes));
+        await putBlob(handle, blobHash, bytes);
         return json({ ok: true, server: false, kind, name, source, blob_hash: blobHash, size: bytes.length,
                       note: source === "upload"
                         ? "已存进本地 blob 库的是你上传的字节（与前端与服务端口径一致）；texture_background 可直接用该 blob"
@@ -7593,8 +7702,7 @@ async function withKernel(doc, fn) {
         if (!Number.isInteger(n) || n < 0) return p2Bad("ttl_seconds 必须是非负整数");
         ttlSeconds = n;
       }
-      const rows = await atomsOf(handle, doc);
-      const scan = await p2ScanOrphanBlobs(handle, rows.map((r) => r.atom));
+      const scan = await p2ScanOrphanBlobs(handle);
       const now = Date.now();
       let expired = scan.orphans;
       let keptFresh = [];
@@ -7640,8 +7748,18 @@ async function withKernel(doc, fn) {
         if (!Number.isInteger(n) || n < 0) return p2Bad("ttl_days 必须是非负整数");
         ttlDays = n;
       }
-      const rows = await atomsOf(handle, doc);
-      const scan = await p2ScanOrphanBlobs(handle, rows.map((r) => r.atom));
+      const scan = await p2ScanOrphanBlobs(handle);
+      const now = Date.now();
+      const ttlMs = ttlDays * 86_400_000;
+      const collectible = [];
+      let collectibleBytes = 0;
+      for (const orphan of scan.orphans) {
+        const ageMs = typeof orphan.at === "number" ? (now - orphan.at) : Infinity;
+        if (ttlDays === 0 || ageMs >= ttlMs) {
+          collectible.push(orphan);
+          collectibleBytes += orphan.size;
+        }
+      }
       if (!dryRun) {
         if (!confirm) {
           return p2Bad("回收是不可逆的：需要 dry_run: false 与 confirm: true 同时给");
@@ -7653,25 +7771,25 @@ async function withKernel(doc, fn) {
       }
       let removed = 0, freedBytes = 0;
       if (!dryRun) {
-        const done = await p2DeleteOrphanBlobs(handle, scan.orphans);
+        const done = await p2DeleteOrphanBlobs(handle, collectible);
         removed = done.removed; freedBytes = done.freed;
       }
       return json({ ok: true, server: false, doc_id: doc,
-                    dry_run: dryRun, ttl_days: ttlDays, ttl_applied: false,
-                    documents_considered: 1,
+                    dry_run: dryRun, ttl_days: ttlDays, ttl_applied: true,
+                    documents_considered: scan.documentsConsidered,
                     active: { blobs: scan.activeCount, bytes: scan.activeBytes },
                     history: { blobs: 0, bytes: 0 },
                     orphan: { blobs: scan.orphans.length, bytes: scan.orphanBytes },
-                    collectible: { blobs: scan.orphans.length, bytes: scan.orphanBytes },
+                    collectible: { blobs: collectible.length, bytes: collectibleBytes },
                     cold: { blobs: 0, bytes: 0 },
                     blobs: scan.blobs.length, bytes: scan.totalBytes,
                     referenced: scan.refs.size,
                     unreferenced: scan.orphans.length, unreferenced_bytes: scan.orphanBytes,
                     removed, freed_bytes: freedBytes,
-                    derived_from: "atoms",
+                    derived_from: "all_docs_atoms",
                     note: dryRun
-                      ? "试运行：只报告，不删除、不降冷（加 dry_run:false 与 confirm:true 才真删）"
-                      : "已删除无引用 blob；本地无冷存储分层 ⇒ 降冷不可用" });
+                      ? "试运行：已扫描全部文档并按 TTL 计算可回收条目（加 dry_run:false 与 confirm:true 才真删）"
+                      : "已删除全部文档均无引用且超过 TTL 的 blob；本地无冷存储分层 ⇒ 降冷不可用" });
     }
 
     if (path === "/api/tools/get_inflight") {
@@ -8373,7 +8491,7 @@ async function withKernel(doc, fn) {
         let newHash = raw;
         try { const o = JSON.parse(raw); if (o && o.blob_hash) newHash = String(o.blob_hash); } catch (e) {}
         const { putBlob } = await import("./store.js");
-        await putBlob(handle, newHash, Array.from(rgba));
+        await putBlob(handle, newHash, rgba);
         const newData = { ...data,
           bitmap: { blob_hash: newHash, mime_type: "image/x-yanshi-raw", size: rgba.length } };
         const seq = await putAtom(handle, doc, p2Envelope("supersede", {
@@ -8616,8 +8734,23 @@ async function withKernel(doc, fn) {
             + "本地内核没有擦除系数缓冲／`blend:\"erase\"` 合成 ⇒ **没有写入任何原子**（画布保持原样）。"
             + "否则「擦除」会被静默降级成「覆盖」。请在联网（服务端）模式下用它。");
         }
-        const pts = Array.isArray(body.points) ? body.points : [];
-        if (pts.length === 0) throw new Error("points 为空 ⇒ 没有可落的笔");
+        for (const extraKey of ["dry_brush", "color_to", "smooth"]) {
+          if (body[extraKey] !== undefined && body[extraKey] !== null && body[extraKey] !== false && body[extraKey] !== 0) {
+            return p2ToolFailure(501, "not_implemented_locally",
+              "本地笔刷内核不支持 " + extraKey + " ⇒ 请去掉该参数或在服务端模式下使用");
+          }
+        }
+        const rawPts = Array.isArray(body.points) ? body.points : [];
+        if (rawPts.length === 0) throw new Error("points 为空 ⇒ 没有可落的笔");
+        const pts = rawPts.map((pt) => {
+          if (Array.isArray(pt)) {
+            return [Number(pt[0]) || 0, Number(pt[1]) || 0, pt.length >= 3 && Number.isFinite(Number(pt[2])) ? Number(pt[2]) : 1.0];
+          }
+          if (pt && typeof pt === "object") {
+            return [Number(pt.x) || 0, Number(pt.y) || 0, Number.isFinite(Number(pt.pressure)) ? Number(pt.pressure) : 1.0];
+          }
+          return [0, 0, 1.0];
+        });
         const r = Math.ceil((Number(body.size) || 20) / 2) + 2;
         const xs = pts.map((q) => Number(q[0])), ys = pts.map((q) => Number(q[1]));
         const x0 = Math.max(0, Math.floor(Math.min(...xs) - r));
@@ -8626,7 +8759,8 @@ async function withKernel(doc, fn) {
         const y1 = Math.min(entryK.h, Math.ceil(Math.max(...ys) + r));
         const region = { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
         const rgba = await withKernel(doc, () => paintWithKernel(entryK.k, {
-          myb, points: pts, size: body.size, color: body.color, region,
+          myb, points: pts, size: body.size, color: body.color,
+          opacity: body.opacity ?? null, hardness: body.hardness ?? null, region,
         }));
         const kernelHash = await withKernel(doc, () => entryK.k.blob_put(rgba));
         const hash = (() => {
@@ -8636,19 +8770,19 @@ async function withKernel(doc, fn) {
         })();
         if (!hash) throw new Error("内核未返回 blob hash ⇒ 位图没能进内核");
         const { putBlob } = await import("./store.js");
-        await putBlob(handle, hash, Array.from(rgba));
+        await putBlob(handle, hash, rgba);
         const seq = await putAtom(handle, doc, p2bTag({
           actor: "human:web",
-          id: "01STROKE" + String(Date.now()).padStart(13, "0"),
+          id: p2UniqueId("01STR"),
           kind: "import_image",
           payload: {
             type: "raster_patch",
             bitmap: { blob_hash: hash, mime_type: "image/x-yanshi-raw", size: rgba.length },
             width: region.w, height: region.h, layer_id: layerId,
-            object_id: "obj_" + String(Date.now()),
+            object_id: p2UniqueId("obj_"),
             region: { h: region.h, w: region.w, x: region.x, y: region.y },
             source: { brush: brushName, color: body.color ?? null, color_to: null,
-                      hardness: null, kind: "brush", opacity: null, points: pts,
+                      hardness: body.hardness ?? null, kind: "brush", opacity: body.opacity ?? null, points: pts,
                       seed: 0, size: body.size ?? null, smooth: null },
           },
           schema_version: 1, seq: 0, session: "session:web", timestamp: Date.now(),
@@ -9281,16 +9415,25 @@ async function withKernel(doc, fn) {
           }
         }
       }
+      const rawWantedTop = (body && body.raw === true) ||
+                           q.get("raw") === "1" || q.get("raw") === "true";
+      const hasRegionParam = q.get("x") != null || q.get("y") != null || q.get("w") != null || q.get("h") != null
+                             || (body && body.region != null);
+      const hasLayerParam = (q.get("layer_id") != null && q.get("layer_id") !== "")
+                            || (body && typeof body.layer_id === "string" && body.layer_id.length > 0);
+      const canUseFullPngSnapshot = !rrWantsImage && !rawWantedTop && !hasRegionParam && !hasLayerParam && !q.get("probe");
       const { readSnapshot } = await import("./store.js");
       const head = (await wrap(tx(handle, "docs", "readonly").get(doc)))?.seq ?? 0;
       const expected = Number(q.get("seq") ?? head);
       try { window.__expectedSeq = expected; window.__headSeq = head; } catch (e) {}
-      const snap = await readSnapshot(handle, doc, expected);
-      if (!rrWantsImage && snap && snap.bytes) {
-        return new Response(snap.bytes, {
-          status: 200,
-          headers: { "content-type": "image/png", "cache-control": "no-store", "x-yanshi-source": "local-snapshot" },
-        });
+      if (canUseFullPngSnapshot) {
+        const snap = await readSnapshot(handle, doc, expected);
+        if (snap && snap.bytes) {
+          return new Response(snap.bytes, {
+            status: 200,
+            headers: { "content-type": "image/png", "cache-control": "no-store", "x-yanshi-source": "local-snapshot" },
+          });
+        }
       }
       try {
         return await withKernel(doc, async () => {
@@ -9372,7 +9515,7 @@ async function withKernel(doc, fn) {
             return json(preview);
           }
           const png = k.render_region_png(Math.floor(box.x), Math.floor(box.y), Math.ceil(box.w), Math.ceil(box.h));
-          try { window.__renderInfo = k.render_region_info(box.x, box.y, box.w, box.h); window.__renderAtoms = atoms.length; } catch (e) { window.__renderInfo = "info 失败：" + e; }
+          try { window.__renderAtoms = atoms.length; } catch (e) {}
           if (!png || png.length === 0) {
             let info = "";
             try { info = k.render_region_info(Math.floor(box.x), Math.floor(box.y),
@@ -9391,7 +9534,11 @@ async function withKernel(doc, fn) {
                           atom_count: atoms.length, region: box });
           }
           const seqRendered = atoms.length ? atoms[atoms.length - 1].seq : 0;
-          const snapWritten = await writeSnapshot(handle, doc, seqRendered, { bytes: png });
+          const isFullCanvas = Math.floor(box.x) === 0 && Math.floor(box.y) === 0
+                               && Math.ceil(box.w) === entry.w && Math.ceil(box.h) === entry.h;
+          const snapWritten = (canUseFullPngSnapshot && isFullCanvas)
+            ? await writeSnapshot(handle, doc, seqRendered, { bytes: png })
+            : false;
           try { window.__snapSeq = seqRendered; window.__snapAt = Date.now(); window.__snapWritten = snapWritten; } catch (e) {}
           return new Response(png, {
             status: 200,
@@ -10514,18 +10661,28 @@ function p2BlobRefsOfAtoms(atoms) {
       for (const [k, v] of Object.entries(value)) walk(v, k);
       return;
     }
-    if ((key === "blob_hash" || key === "blob") &&
+    if ((key === "blob_hash" || key === "blob" || key === "blobs" || key === "subset_blob") &&
         typeof value === "string" && value.startsWith("sha256:")) {
       refs.add(value);
     }
   };
-  for (const a of atoms || []) walk(a && a.payload, null);
+  for (const a of atoms || []) {
+    walk(a && a.payload, null);
+    walk(a && a.refs, null);
+  }
   return refs;
 }
 
-async function p2ScanOrphanBlobs(handle, atoms) {
+async function p2ScanOrphanBlobs(handle) {
+  const { tx: txFn, wrap: wrapFn, allAtoms } = await import("./store.js");
+  const allRows = await allAtoms(handle);
+  const docSet = new Set();
+  const atoms = [];
+  for (const r of allRows || []) {
+    if (r && r.doc) docSet.add(r.doc);
+    if (r && r.atom) atoms.push(r.atom);
+  }
   const refs = p2BlobRefsOfAtoms(atoms);
-  const { tx: txFn, wrap: wrapFn } = await import("./store.js");
   const blobs = (await wrapFn(txFn(handle, "blobs", "readonly").getAll())) || [];
   const orphans = [];
   let orphanBytes = 0, activeCount = 0, activeBytes = 0;
@@ -10538,7 +10695,8 @@ async function p2ScanOrphanBlobs(handle, atoms) {
     }
   }
   return { refs, blobs, orphans, orphanBytes, activeCount, activeBytes,
-           totalBytes: activeBytes + orphanBytes };
+           totalBytes: activeBytes + orphanBytes,
+           documentsConsidered: docSet.size };
 }
 
 async function p2DeleteOrphanBlobs(handle, orphans) {
@@ -10566,12 +10724,23 @@ return json({ ok: true, server: false, wasm: true,
       url.pathname.startsWith("/api/") || LOCAL_EXTRA.indexOf(url.pathname) >= 0;
     if (!isLocalPath) return original(input, init);
     try {
-      return await deps.local(req);
+      const tokParam = url.searchParams.get("token");
+      if (tokParam) __activeReqToken = tokParam;
+      const res = await deps.local(req);
+      if (res && res.status === 501 && __csClientMode()) {
+        try {
+          const fallback = await original(input, init);
+          if (fallback && fallback.status !== 404) return fallback;
+        } catch (e) { /* 服务端不可达时保留本地 501 提示 */ }
+      }
+      return res;
     } catch (err) {
-      return json({ ok: false, error: "not_implemented_locally",
+      const msg = String((err && err.message) || err || "unknown local error");
+      console.error("[yanshi-local] " + url.pathname + " threw:", err);
+      return json({ ok: false, error: "local_handler_error",
                     endpoint: url.pathname,
-                    reason: url.pathname + "：该端点在 PWA 里尚未映射到本地内核／IndexedDB",
-                    detail: url.pathname + "：该端点在 PWA 里尚未映射到本地内核／IndexedDB" }, 501);
+                    reason: url.pathname + " 本地执行异常：" + msg,
+                    detail: msg }, 500);
     }
   };
 }

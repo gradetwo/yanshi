@@ -563,7 +563,11 @@ async function outboxProbeHead(doc, token) {
 }
 
 async function outboxReplayOne(row) {
-  const url = row.kind === "atom" ? api("/api/atoms") : api("/api/tools/" + row.tool);
+  const targetDoc = row.doc || state.docId;
+  const targetToken = row.token || state.token || "";
+  const pathBase = row.kind === "atom" ? "/api/atoms" : ("/api/tools/" + row.tool);
+  const url = pathBase + "?doc=" + encodeURIComponent(targetDoc) +
+    (targetToken ? "&token=" + encodeURIComponent(targetToken) : "");
   const body = row.kind === "atom" ? JSON.stringify(row.atom) : JSON.stringify(row.args || {});
   let response;
   try {
@@ -611,11 +615,19 @@ async function flushOutbox() {
       return { ok: false, conflict: true, replayed: 0, remaining: rows.length };
     }
     let replayed = 0;
-    for (const row of rows) {
+    let currentHead = head;
+    for (let idx = 0; idx < rows.length; idx += 1) {
+      const row = rows[idx];
       const outcome = await outboxReplayOne(row);
       if (outcome.ack) {
         await outboxDelete(row.seq);
         replayed += 1;
+        const ackHead = Number((outcome.value && (outcome.value.head_seq ?? outcome.value.seq)) || 0);
+        currentHead = ackHead > currentHead ? ackHead : (currentHead + 1);
+        for (let j = idx + 1; j < rows.length; j += 1) {
+          rows[j].base_head = currentHead;
+          await outboxPut(rows[j]);
+        }
         continue;
       }
       if (outcome.offline) {
@@ -1113,10 +1125,11 @@ async function callToolLocal(name, args, options = {}) {
       const response = await local(req);
       const __ctype = String((response.headers && response.headers.get("content-type")) || "");
       if (__ctype && __ctype.indexOf("json") < 0) {
-        const __blob = await response.blob();
+        const __rawBytes = new Uint8Array(await response.arrayBuffer());
+        const __blob = new Blob([__rawBytes], { type: __ctype || "application/octet-stream" });
         const __url = URL.createObjectURL(__blob);
-        value = { ok: true, raw: true, raw_url: __url, image_url: __url,
-                  content_type: __ctype, bytes: __blob.size, source: "bytes" };
+        value = { ok: true, raw: true, raw_bytes: __rawBytes, raw_url: __url, image_url: __url,
+                  content_type: __ctype, bytes: __rawBytes.byteLength, source: "bytes" };
       } else {
         value = await response.json();
       }
@@ -1268,7 +1281,10 @@ async function refreshThumb() {
         thumbImg.parentElement.appendChild(hint);
       }
     }
-    if (value.head_seq !== undefined) setStatus({ head: value.head_seq, rendered: value.rendered_seq });
+    if (value.head_seq !== undefined) {
+      window.yanshiStats.serverHead = Number(value.head_seq);
+      setStatus({ head: value.head_seq, rendered: value.rendered_seq });
+    }
     if (value.head_seq !== undefined && value.rendered_seq !== undefined) {
       const headNow = Number(value.head_seq);
       const renderedNow = Number(value.rendered_seq);
@@ -1494,6 +1510,10 @@ async function loadKernel(since = 0) {
   const rebuilt = !state.kernel || since === 0;
   if (!state.kernel || since === 0) {
     try {
+      const prevKernel = state.kernel;
+      if (prevKernel && typeof prevKernel["free"] === "function") {
+        try { prevKernel["free"](); } catch (_) {}
+      }
       state.kernel = new state.wasm.WasmKernel(state.docId, 256, w, h, 64 * 1024 * 1024);
       if (new URLSearchParams(location.search).has("debug")) window.yanshiKernel = state.kernel;
       verifyKernelSurface(state.kernel);
@@ -1766,7 +1786,9 @@ async function blitServerBox(bbox) {
     reason: "fetch: downloading bytes", area: -1, at: Math.round(performance.now()),
     serverInk: -1, canvasInk: -1,
   });
-  const bytes = new Uint8ClampedArray(await fetchOrLocal(api(url)).then((r) => r.arrayBuffer()));
+  const bytes = (value.raw_bytes instanceof Uint8Array)
+    ? new Uint8ClampedArray(value.raw_bytes.buffer, value.raw_bytes.byteOffset, value.raw_bytes.byteLength)
+    : new Uint8ClampedArray(await fetchOrLocal(api(url)).then((r) => r.arrayBuffer()));
   pushBlitLog({
     reason: "fetch: bytes downloaded", area: -1, at: Math.round(performance.now()),
     serverInk: -1, canvasInk: -1,
@@ -1825,7 +1847,7 @@ async function blitServerBox(bbox) {
     }
   }
   ctx.putImageData(new ImageData(bytes, w, h), Math.round(x0 - vx), Math.round(y0 - vy));
-  {
+  if (DEBUG) {
     const destX = Math.round(x0 - vx);
     const destY = Math.round(y0 - vy);
     const back = ctx.getImageData(destX, destY, w, h).data;
@@ -3124,6 +3146,8 @@ async function switchDocument(docId, token, size) {
   state.token = token || "";
   state.pendingSize = size || null;
   state.localSeq = 0;
+  window.yanshiStats.serverHead = 0;
+  window.yanshiStats.kernelHead = 0;
   state.undoStack = [];
   state.redoStack = [];
   updateUndoStatus();
@@ -6275,17 +6299,21 @@ async function setupAssetPanels() {
             fps: 30,
             signal: controller.signal,
             fetchBlob: async (hash) => {
-              const response = await fetch(blobUrl(hash));
-              if (!response.ok) return null;
+              const fullHash = hash.startsWith("sha256:") ? hash : ("sha256:" + hash);
+              const response = await fetchOrLocal(blobUrl(fullHash));
+              if (!response || !response.ok) return null;
               return new Uint8Array(await response.arrayBuffer());
             },
             onProgress: (done, total, phase) => {
               say(`${phase}　${done}/${total}`);
             },
           });
+          const missNote = result.missingBlobs && result.missingBlobs.length
+            ? `（⚠ 缺失 ${result.missingBlobs.length} 个位图）`
+            : "";
           say(
-            `✓ ${result.frames} 帧｜${(result.ms / 1000).toFixed(1)} 秒｜已下载 ${result.filename}`,
-            "#2a7",
+            `✓ ${result.frames} 帧｜${(result.ms / 1000).toFixed(1)} 秒｜已下载 ${result.filename}${missNote}`,
+            missNote ? "#c93" : "#2a7",
           );
           log(`过程视频导出完成：${result.frames} 帧，用时 ${(result.ms / 1000).toFixed(1)} 秒 ✓`);
         } catch (error) {
@@ -6604,6 +6632,13 @@ function connect() {
       }
       scheduleThumbRefresh();
       if (navigator.onLine !== false && !liveLastRegion) {
+      }
+      if (!kernelReady() && Number(event.seq || 0) > Number(window.yanshiStats.serverHead || 0)) {
+        window.yanshiStats.serverHead = Number(event.seq);
+        if (event.kind !== "revert" && event.kind !== "reapply") {
+          needsServerPixels = true;
+          void queueServerBlit(null);
+        }
       }
       if (kernelReady() && event.atom) {
         const response = JSON.parse(state.kernel.apply_atom_json(JSON.stringify(event.atom)));
@@ -8214,8 +8249,12 @@ async function commitRetouch() {
 }
 
 board.addEventListener("wheel", (event) => {
-  if (!kernelReady()) return;
+  if (!state.docSize) return;
   event.preventDefault();
+  const factor = event.deltaY < 0 ? 1.1 : (1 / 1.1);
+  state.zoom = Math.max(0.1, Math.min(16, (state.zoom || 1) * factor));
+  clampViewport();
+  renderViewport();
 }, { passive: false });
 
 function wantsPanEvent(event) {
@@ -10662,7 +10701,10 @@ $("zoomInput").addEventListener("keydown", (event) => {
 
 $("zoomActual").addEventListener("click", () => {
   if (!state.docSize) return;
-  state.zoom = 1 / Math.max(0.0001, state.displayScale || 1);
+  const fit = (state.displayScale && state.zoom)
+    ? (state.displayScale / state.zoom)
+    : (state.displayScale || 1);
+  state.zoom = 1 / Math.max(0.0001, fit);
   clampViewport();
   renderViewport();
 });
@@ -11518,23 +11560,25 @@ clipAllHints();
           zoom: Number(state.zoom) || 1,
           midX: (pts[0].x + pts[1].x) * 0.5,
           midY: (pts[0].y + pts[1].y) * 0.5,
-          panX: Number(state.panX) || 0,
-          panY: Number(state.panY) || 0,
+          vpX: state.viewport ? Number(state.viewport.x) || 0 : 0,
+          vpY: state.viewport ? Number(state.viewport.y) || 0 : 0,
         };
       }
     }, { capture: true, passive: true });
     board.addEventListener("pointermove", (ev) => {
       if (ev.pointerType !== "touch" || !activeTouches.has(ev.pointerId)) return;
       activeTouches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-      if (activeTouches.size === 2 && pinchStart && kernelReady()) {
+      if (activeTouches.size === 2 && pinchStart && state.docSize) {
         const pts = [...activeTouches.values()];
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
         const midX = (pts[0].x + pts[1].x) * 0.5;
         const midY = (pts[0].y + pts[1].y) * 0.5;
         state.zoom = Math.max(0.1, Math.min(16, pinchStart.zoom * (dist / pinchStart.dist)));
-        if (typeof state.panX === "number" && typeof state.panY === "number") {
-          state.panX = pinchStart.panX + (midX - pinchStart.midX);
-          state.panY = pinchStart.panY + (midY - pinchStart.midY);
+        if (state.viewport) {
+          const rect = board.getBoundingClientRect();
+          const perPx = state.viewport.w / Math.max(1, rect.width);
+          state.viewport.x = pinchStart.vpX - (midX - pinchStart.midX) * perPx;
+          state.viewport.y = pinchStart.vpY - (midY - pinchStart.midY) * perPx;
         }
         clampViewport();
         renderViewport();
