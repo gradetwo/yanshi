@@ -522,7 +522,7 @@ const P2_TOOL_SPECS = {
   list_tokens: [0, []],
   locate_dirty_atoms: [0, [["rect","x",1],["from_atom","n",0],["to_atom","n",0],["compare_atom","n",0],["tolerance","n",0]]],
   lock_layer: [1, [["layer_id","s",1]]],
-  medium_stroke: [1, [["layer_id","s",1],["medium","s",1],["points","a",1],["size","n",0],["color","x",0],["color_to","x",0],["color_space","s",0],["color_mixing","s",0],["smooth","b",0],["symmetry","s",0],["load","n",0],["wetness","n",0],["texture","n",0],["object_id","s",0]]],
+  medium_stroke: [1, [["layer_id","s",1],["medium","s",1],["points","a",1],["size","n",0],["color","x",0],["color_to","x",0],["color_space","s",0],["color_mixing","s",0],["smooth","b",0],["symmetry","s",0],["load","n",0],["wetness","n",0],["texture","n",0],["clip_to_selection","s",0],["object_id","s",0]]],
   memory_status: [0, []],
   move_object: [1, [["object_id","s",1],["delta","o",0],["transform","o",0]]],
   new_document: [1, [["doc_id","s",0],["width","i",0],["height","i",0],["background","o",0],["mode","s",0]]],
@@ -6225,6 +6225,10 @@ async function withKernel(doc, fn) {
     }
 
     if (path === "/api/tools/medium_stroke") {
+      const _p = [args.layer_id, args.medium, args.points, args.size, args.color, args.color_to,
+                  args.color_space, args.color_mixing, args.smooth, args.symmetry, args.load,
+                  args.wetness, args.texture, args.clip_to_selection, args.object_id];
+      void _p;
       return json({ ok: false, error: "not_implemented_locally", endpoint: "/api/tools/medium_stroke",
                     reason: "medium_stroke：服务端用介质插件宿主（yanshi_medium_host）逐笔渲染成位图再提交 import_image；" +
                             "本地 wasm 内核没有介质引擎，无法如实复现",
