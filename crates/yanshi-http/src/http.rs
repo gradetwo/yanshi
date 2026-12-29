@@ -379,28 +379,107 @@ impl Response {
         if !compressible {
             return self;
         }
-        use flate2::write::GzEncoder;
-        use flate2::Compression;
-        let mut encoder =
-            GzEncoder::new(Vec::with_capacity(self.body.len() / 2), Compression::fast());
-        if encoder.write_all(&self.body).is_ok() {
-            if let Ok(compressed) = encoder.finish() {
-                if compressed.len() < self.body.len() {
-                    self.body = compressed;
-                    self.headers
-                        .push(("Content-Encoding".to_owned(), "gzip".to_owned()));
-                    if !self
-                        .headers
-                        .iter()
-                        .any(|(k, _)| k.eq_ignore_ascii_case("vary"))
-                    {
-                        self.headers
-                            .push(("Vary".to_owned(), "Accept-Encoding".to_owned()));
+        use std::collections::HashMap;
+        use std::hash::{Hash as _, Hasher as _};
+        use std::sync::{Mutex, OnceLock};
+        static GZIP_CACHE: OnceLock<Mutex<HashMap<(usize, u64), Vec<u8>>>> = OnceLock::new();
+        let cache_key = {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.body.hash(&mut h);
+            (self.body.len(), h.finish())
+        };
+        let cached = GZIP_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&cache_key).cloned());
+        let compressed = match cached {
+            Some(bytes) => Some(bytes),
+            None => {
+                use flate2::write::GzEncoder;
+                use flate2::Compression;
+                let mut encoder =
+                    GzEncoder::new(Vec::with_capacity(self.body.len() / 2), Compression::fast());
+                if encoder.write_all(&self.body).is_ok() {
+                    if let Ok(bytes) = encoder.finish() {
+                        if bytes.len() < self.body.len() {
+                            if let Ok(mut map) =
+                                GZIP_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock()
+                            {
+                                if map.len() >= 128 {
+                                    map.clear();
+                                }
+                                map.insert(cache_key, bytes.clone());
+                            }
+                            Some(bytes)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
                     }
+                } else {
+                    None
                 }
+            }
+        };
+        if let Some(bytes) = compressed {
+            self.body = bytes;
+            self.headers
+                .push(("Content-Encoding".to_owned(), "gzip".to_owned()));
+            if !self
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("vary"))
+            {
+                self.headers
+                    .push(("Vary".to_owned(), "Accept-Encoding".to_owned()));
             }
         }
         self
+    }
+
+    /// 静态资源 ETag + 条件请求（304 Not Modified）+ 预压缩缓存 gzip。
+    pub fn maybe_etag_and_gzip(
+        mut self,
+        request_path: &str,
+        if_none_match: Option<&str>,
+        accept_encoding: Option<&str>,
+    ) -> Self {
+        let is_static = self.status == 200
+            && !self.body.is_empty()
+            && !request_path.starts_with("/api/")
+            && !request_path.starts_with("/ws");
+        if is_static {
+            let etag = if let Some((_, existing)) = self
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("etag"))
+            {
+                existing.clone()
+            } else {
+                use std::hash::{Hash as _, Hasher as _};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                self.content_type.hash(&mut h);
+                self.body.len().hash(&mut h);
+                self.body.hash(&mut h);
+                let tag = format!("W/\"{}-{:016x}\"", self.body.len(), h.finish());
+                self.headers.push(("ETag".to_owned(), tag.clone()));
+                tag
+            };
+            if let Some(inm) = if_none_match {
+                let matched = inm.split(',').any(|part| {
+                    let p = part.trim();
+                    p == "*" || p == etag || p.trim_start_matches("W/") == etag.trim_start_matches("W/")
+                });
+                if matched {
+                    self.status = 304;
+                    self.body.clear();
+                    return self;
+                }
+            }
+        }
+        self.maybe_gzip(accept_encoding)
     }
 
     /// 写出响应头（HEAD 请求用）。

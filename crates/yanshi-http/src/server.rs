@@ -278,6 +278,12 @@ pub struct ServerState {
     pub blob_roots_cache: Mutex<BlobRootsCache>,
     /// **派生 blob 登记表** ✓（审计 P1 存量 5.5）：`hash ⇒ 产出它的文档`（FIFO 淘汰，不整表清空）。
     derived_blobs: Mutex<DerivedBlobsCache>,
+    /// 事件通知条件变量（提交原子或 `--watch` 重载时唤醒 WebSocket 推送线程，避免空闲轮询抢写锁）。
+    pub event_notify: (Mutex<u64>, std::sync::Condvar),
+    /// `--watch` 文档重载纪元（共享监听线程重载文档后递增，供 WebSocket 连接重新订阅）。
+    pub reload_epoch: AtomicU64,
+    /// 已启动共享 `--watch` 后台监听线程的文档集合（按文档共享，避免每连接重复重载）。
+    pub watched_docs: Mutex<std::collections::HashSet<String>>,
 }
 
 impl std::fmt::Debug for ServerState {
@@ -293,6 +299,92 @@ impl std::fmt::Debug for ServerState {
 }
 
 impl ServerState {
+    /// 递增事件版本号并唤醒等待推送的 WebSocket 连接。
+    pub fn notify_events(&self) {
+        if let Ok(mut ver) = self.event_notify.0.lock() {
+            *ver = ver.wrapping_add(1);
+            self.event_notify.1.notify_all();
+        }
+    }
+
+    /// 确保指定文档在 `--watch` 模式下仅有一个共享的后台日志监听线程。
+    pub fn ensure_doc_watcher(state: &Arc<ServerState>, doc_id: &str) {
+        if !state.options.watch {
+            return;
+        }
+        let Some(root) = state.options.root.clone() else {
+            return;
+        };
+        let should_spawn = state
+            .watched_docs
+            .lock()
+            .map(|mut set| set.insert(doc_id.to_owned()))
+            .unwrap_or(false);
+        if !should_spawn {
+            return;
+        }
+        let watch_state = Arc::clone(state);
+        let watch_doc = doc_id.to_owned();
+        let interval = Duration::from_millis(state.options.push_interval_ms.max(25));
+        thread::spawn(move || {
+            let log = root.join("docs").join(&watch_doc).join("atoms.jsonl");
+            let head = watch_state
+                .workspace
+                .read()
+                .ok()
+                .and_then(|w| w.document(&watch_doc).map(|d| d.head_seq()))
+                .unwrap_or(0);
+            let mut tail = yanshi_core::watch::TailFollower::new_after(&log, head);
+            while !watch_state.shutdown.load(Ordering::SeqCst) {
+                thread::sleep(interval);
+                match tail.poll() {
+                    Err(error) => {
+                        eprintln!(
+                            "yanshi-serve --watch: 轮询 {watch_doc}/atoms.jsonl 失败: {error}"
+                        );
+                    }
+                    Ok(polled) => {
+                        if !polled.atoms.is_empty() || polled.skipped > 0 {
+                            if polled.skipped > 0 {
+                                eprintln!(
+                                    "yanshi-serve --watch: 跳过 {} 条坏行（{watch_doc}/atoms.jsonl）⇒ 重载文档以对齐磁盘",
+                                    polled.skipped
+                                );
+                            }
+                            let reloaded = if let Ok(mut workspace) = watch_state.workspace.write() {
+                                if let Err(error) = workspace.reload_document(&watch_doc) {
+                                    eprintln!(
+                                        "yanshi-serve --watch: 重载 {watch_doc} 失败: {error}"
+                                    );
+                                    false
+                                } else if let Ok(document) = workspace.document_mut(&watch_doc) {
+                                    for atom in &polled.atoms {
+                                        document.broadcaster_mut().publish_atom(atom);
+                                    }
+                                    true
+                                } else {
+                                    eprintln!(
+                                        "yanshi-serve --watch: 重载后取不到文档 {watch_doc}（可能已被删除）"
+                                    );
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if reloaded {
+                                watch_state.reload_epoch.fetch_add(1, Ordering::SeqCst);
+                                watch_state.notify_events();
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(mut set) = watch_state.watched_docs.lock() {
+                set.remove(&watch_doc);
+            }
+        });
+    }
+
     /// **blob 是否被指定文档的日志引用** ✓（审计 P1 存量 5.5；调用方必须持工作区锁 ✓）。
     fn blob_referenced(
         &self,
@@ -565,6 +657,9 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
             map: std::collections::HashMap::new(),
             order: std::collections::VecDeque::new(),
         }),
+        event_notify: (Mutex::new(0), std::sync::Condvar::new()),
+        reload_epoch: AtomicU64::new(0),
+        watched_docs: Mutex::new(std::collections::HashSet::new()),
     });
 
     let listener = TcpListener::bind(&options.bind)?;
@@ -662,7 +757,7 @@ fn handle_connection(state: Arc<ServerState>, stream: TcpStream) -> std::io::Res
         } else {
             route(&state, &request)
         };
-        let response = response.maybe_gzip(request.header("accept-encoding"));
+        let response = response.maybe_etag_and_gzip(&request.path, request.header("if-none-match"), request.header("accept-encoding"));
         if is_head {
             response.write_head(&mut writer, keep_alive)?;
         } else {
@@ -1783,6 +1878,9 @@ fn tool_call_with(
     let value = state.registry.call(&mut context, name, &arguments);
     drop(context);
     drop(workspace);
+    if has_side_effects {
+        state.notify_events();
+    }
     let mut value = if state.options.rewrite_blob_urls {
         let origin = request_origin(state, request);
         rewrite_blob_urls(
@@ -2191,13 +2289,21 @@ fn atom_submit(state: &ServerState, request: &Request) -> Response {
         }
     }
     let owner = principal.role.can_revert_others();
-    match workspace.commit(&doc_id, atom, &principal.actor, owner) {
+    let committed = match workspace.commit(&doc_id, atom, &principal.actor, owner) {
         Ok(result) => {
-            let mut value = yanshi_server::tools::commit_response(&result, None, None, Vec::new());
-            if let Some(appended) = workspace
+            let appended = workspace
                 .document(&doc_id)
-                .and_then(|document| document.log().by_seq(result.seq).cloned())
-            {
+                .and_then(|document| document.log().by_seq(result.seq).cloned());
+            Ok((result, appended))
+        }
+        Err(error) => Err(error),
+    };
+    drop(workspace);
+    match committed {
+        Ok((result, appended)) => {
+            state.notify_events();
+            let mut value = yanshi_server::tools::commit_response(&result, None, None, Vec::new());
+            if let Some(appended) = appended {
                 value["atom"] = json!(appended);
             }
             let origin = request_origin(state, request);

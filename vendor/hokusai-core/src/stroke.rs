@@ -1034,6 +1034,12 @@ impl Brush {
         if !state.started {
             return false;
         }
+        let initial_lag = ((state.last_event_x - state.actual_x).powi(2)
+            + (state.last_event_y - state.actual_y).powi(2))
+        .sqrt();
+        if initial_lag < 0.5 {
+            return false;
+        }
         let mut painted = false;
         // Up to 8 × 16 ms ≈ 130 ms of catch-up. With τ ≤ 100 ms (slow ≤ 10)
         // that's ≥ 1 time constant, leaving < 37 % residual lag; for typical

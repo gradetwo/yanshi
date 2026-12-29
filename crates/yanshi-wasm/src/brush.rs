@@ -180,6 +180,9 @@ pub(crate) fn stamp(
         }
         previous = Some((x, y, pressure));
     }
+    if brush.finish_stroke(state, surface) {
+        steps += 1;
+    }
     steps
 }
 
@@ -233,6 +236,9 @@ pub fn stamp_points_timed(
             }
         }
         previous = Some((x, y, pressure, time_s));
+    }
+    if brush.finish_stroke(state, surface) {
+        steps += 1;
     }
     steps
 }

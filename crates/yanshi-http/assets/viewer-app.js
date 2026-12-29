@@ -8676,7 +8676,9 @@ board.addEventListener("pointermove", (event) => {
   }
   if (liveStroke) octx.clearRect(0, 0, overlay.width, overlay.height);
   if (!liveStroke && pendingStroke && state.points.length >= 2 &&
-      !RETOUCH_TOOLS.has(state.tool) && !MASK_BRUSH_TOOLS.has(state.tool)) {
+      !RETOUCH_TOOLS.has(state.tool) && !MASK_BRUSH_TOOLS.has(state.tool) &&
+      !String(state.tool || "").startsWith("select_") &&
+      !String(state.tool || "").startsWith("mask_")) {
     updatePreviewOverlay(pendingStroke);
   }
   if (liveStroke && state.points.length >= 2) void paintLiveFrame();
