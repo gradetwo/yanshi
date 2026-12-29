@@ -63,7 +63,7 @@ pub use skelform::{convert_skelform_armature, import_skelform_armature_json, Ske
 pub use native_paint::NativePaintCanvas;
 pub use svg_import::{import_svg_as_tracks, parse_svg_path_d, svg_path_gradient_shapes, svg_path_shapes};
 pub use spine::{import_spine_json, import_spine_json_scaled, list_spine_animations, unpack_spine_atlas};
-pub use motion_bridge::{build_sprite_bridge_sequence, extract_foreground_components, extract_foreground_sprite, interpolate_multi_sprite_bridge, interpolate_sprite_bridge, ForegroundSprite, MotionBridgeConfig};
+pub use motion_bridge::{build_sprite_bridge_sequence, crop_scale_rgba_parallel, estimate_clean_background, extract_foreground_components, extract_foreground_sprite, interpolate_multi_sprite_bridge, interpolate_sprite_bridge, AnchorMode, ForegroundSprite, MotionBridgeConfig, TransitionBlendMode};
 pub use media::{extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles, parse_ass, parse_srt, LoadedRgba, SubtitleCue};
 pub use sequencer::{CrossTransition, CrossTransitionKind, export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSequence, ShotSequenceReport};
 pub use atmosphere_and_gauges::{CableParams, GaugeKind, GoboPattern, GoboShadowParams, PointLightParams, ProceduralGaugeParams, RainGlassParams, SmokeFlowParams, WaterReflectionParams};

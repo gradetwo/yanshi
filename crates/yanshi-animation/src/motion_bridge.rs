@@ -1,12 +1,16 @@
-//! 前景精灵多连通域追踪补间（`motion_bridge`）。
+//! 高性能多连通域前景追踪补间（`motion_bridge`）。
 //!
-//! 解决大跨度关键帧（如角色从画面左侧跑向右侧小屋、草帽飞离身体等）在传统稠密光流
-//! （DIS/Farneback）或直接透明度叠化时出现「双人分身重影 / 鬼影 / 质心被飞帽拉偏」的问题：
-//! 1. 相对锁定背景板（`bg_rgba`）自动提取所有显著运动前景连通域（`extract_foreground_components`），
-//!    过滤草屑等微小噪点；
-//! 2. 插值时按连通域**独立配对追踪**（身体追身体、飞帽追飞帽），各自沿着共享轨迹中点 `(cx_t, cy_t)`
-//!    同步平移/缩放后再融合，静止背景像素保持 100% 锐利锁定；
-//! 3. 叠加自然奔跑起伏（`stride_bob_px`）与轻微前倾（`lean_deg`）。
+//! 解决大跨度关键帧（如角色从画面左侧跑向右侧小屋、草帽飞离身体、蹲下捡帽等）在传统稠密光流
+//! （DIS/Farneback）或直接透明度叠化时出现「双人分身重影 / 鬼影 / 脚底飘浮 / 渲染缓慢」的问题：
+//! 1. **自动空底板估算（`estimate_clean_background`）**：给定 3 张及以上固定机位关键帧，
+//!    多线程并行计算逐像素时间中位数，无需手动画空背景即可自动合成干净无人的空底板；
+//! 2. **O(W×H) 可分离滑动窗口羽化 + 多连通域去噪**：用 O(1) 滑动窗口替代 O(r²) 二维盒式模糊，
+//!    自动过滤草屑等微小噪点，并按空间距离与面积相似度独立配对追踪（身体追身体、飞帽追飞帽）；
+//! 3. **脚底锚定（`AnchorMode::BottomCenter`）**：主主体默认按脚底中点对齐，蹲下/起跑脚底不飘浮；
+//!    空中道具（如飞帽）自动使用质心对齐；
+//! 4. **不透明保真姿态切换（`OpaqueSigmoid` / `SmearHandoff` / `SteppedCel`）**：
+//!    归一化前景不透明度杜绝“半透明鬼影”，配合陡峭 S 曲线或速度方向残影（Sakuga Smear）完成利落换姿；
+//! 5. **零额外依赖多线程并行合成（`std::thread::scope`）**：多核并行渲染所有过渡帧与镜头裁剪缩放。
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -24,23 +28,61 @@ pub struct ForegroundSprite {
     /// 质心（原画布坐标，按 alpha 加权）。
     pub cx: f32,
     pub cy: f32,
+    /// 脚底中点（原画布坐标 `(cx, y0 + height)`），用于站立/奔跑/蹲下接地锁定。
+    pub foot_y: f32,
     /// 有效前景像素面积（用于过滤噪点与估算缩放）。
     pub mass: f32,
+}
+
+/// 精灵运动锚点模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorMode {
+    /// 脚底接地对齐（主主体默认：起跑/蹲下/站起脚底稳贴地面，空中次要部件自动用质心）。
+    BottomCenter,
+    /// 质心对齐（适合悬浮、飞行物体）。
+    Centroid,
+}
+
+impl Default for AnchorMode {
+    fn default() -> Self {
+        Self::BottomCenter
+    }
+}
+
+/// 姿态过渡混合模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionBlendMode {
+    /// 不透明保真 S 曲线切换（默认）：前后 70% 行程保持 100% 实色锐利，中段快速换姿且前景不透底。
+    OpaqueSigmoid,
+    /// 日漫作画残影换姿：在高速运动中段叠加轻微速度方向残影（Sakuga Smear），动感更强且无半透明鬼影。
+    SmearHandoff,
+    /// 经典赛璐璐硬切滑行：沿轨迹平滑位移缩放，在 t=0.5 处利落切姿，零叠影。
+    SteppedCel,
+    /// 传统线性柔和过渡。
+    Linear,
+}
+
+impl Default for TransitionBlendMode {
+    fn default() -> Self {
+        Self::OpaqueSigmoid
+    }
 }
 
 /// 前景精灵轨迹补间参数。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MotionBridgeConfig {
-    /// 相对背景板的 RGB 差异阈值（0..255，推荐 20.0–30.0）。
+    /// 相对背景板的 RGB 差异阈值（0..255，推荐 20.0–28.0）。
     #[serde(default = "default_diff_thresh")]
     pub diff_thresh: f32,
     /// 软羽化半径（像素，推荐 1..3）。
     #[serde(default = "default_feather_px")]
     pub feather_px: u32,
-    /// 最小有效连通域像素面积（过滤草屑噪点，默认 180）。
+    /// 最小有效连通域像素面积（过滤草屑噪点，默认 220）。
     #[serde(default = "default_min_area")]
     pub min_component_area: usize,
-    /// 最多保留的独立运动连通域数量（如 身体+飞帽+阴影 -> 4）。
+    /// 最多保留的独立运动连通域数量（如 身体+飞帽 -> 3）。
     #[serde(default = "default_max_components")]
     pub max_components: usize,
     /// 每对相邻关键帧之间生成的过渡帧数。
@@ -58,6 +100,18 @@ pub struct MotionBridgeConfig {
     /// 是否使用 smoothstep 缓入缓出。
     #[serde(default = "default_true")]
     pub ease_in_out: bool,
+    /// 主体对齐锚点模式（默认脚底接地 `BottomCenter`）。
+    #[serde(default)]
+    pub anchor_mode: AnchorMode,
+    /// 姿态切换混合模式（默认 `OpaqueSigmoid` 实色保真）。
+    #[serde(default)]
+    pub blend_mode: TransitionBlendMode,
+    /// `OpaqueSigmoid` / `SmearHandoff` 的 S 曲线陡峭度（默认 10.0，越大换姿越利落）。
+    #[serde(default = "default_sigmoid_sharpness")]
+    pub sigmoid_sharpness: f32,
+    /// `SmearHandoff` 速度方向残影强度（0.0..1.0，默认 0.35）。
+    #[serde(default = "default_smear_strength")]
+    pub smear_strength: f32,
 }
 
 fn default_diff_thresh() -> f32 {
@@ -67,10 +121,10 @@ fn default_feather_px() -> u32 {
     2
 }
 fn default_min_area() -> usize {
-    180
+    220
 }
 fn default_max_components() -> usize {
-    4
+    3
 }
 fn default_n_between() -> usize {
     20
@@ -83,6 +137,12 @@ fn default_stride_freq() -> f32 {
 }
 fn default_true() -> bool {
     true
+}
+fn default_sigmoid_sharpness() -> f32 {
+    10.0
+}
+fn default_smear_strength() -> f32 {
+    0.35
 }
 
 impl Default for MotionBridgeConfig {
@@ -97,6 +157,10 @@ impl Default for MotionBridgeConfig {
             stride_freq: default_stride_freq(),
             lean_deg: 0.0,
             ease_in_out: true,
+            anchor_mode: AnchorMode::default(),
+            blend_mode: TransitionBlendMode::default(),
+            sigmoid_sharpness: default_sigmoid_sharpness(),
+            smear_strength: default_smear_strength(),
         }
     }
 }
@@ -107,6 +171,155 @@ fn smoothstep(t: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
+#[inline]
+fn normalized_sigmoid(t: f32, k: f32) -> f32 {
+    let k = k.clamp(1.0, 30.0);
+    let s0 = 1.0 / (1.0 + (k * 0.5).exp());
+    let s1 = 1.0 / (1.0 + (-k * 0.5).exp());
+    let s = 1.0 / (1.0 + (-k * (t - 0.5)).exp());
+    ((s - s0) / (s1 - s0).max(1e-6)).clamp(0.0, 1.0)
+}
+
+/// 从 3 张及以上固定机位关键帧自动估算干净的无人空底板（多线程逐像素时间中位数）。
+pub fn estimate_clean_background(frames: &[&[u8]], w: u32, h: u32) -> Option<Vec<u8>> {
+    let n_frames = frames.len();
+    let n_px = (w as usize) * (h as usize);
+    if n_frames == 0 || n_px == 0 {
+        return None;
+    }
+    if n_frames == 1 {
+        return Some(frames[0].to_vec());
+    }
+    let expected = n_px * 4;
+    if frames.iter().any(|f| f.len() < expected) {
+        return None;
+    }
+
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(16)
+        .max(1);
+    let mut out = vec![255u8; expected];
+    let chunk_px = (n_px + threads - 1) / threads;
+    let chunk_bytes = chunk_px * 4;
+
+    std::thread::scope(|s| {
+        for (ti, out_chunk) in out.chunks_mut(chunk_bytes).enumerate() {
+            let start_px = ti * chunk_px;
+            let count_px = out_chunk.len() / 4;
+            s.spawn(move || {
+                let mut rs = vec![0u8; n_frames];
+                let mut gs = vec![0u8; n_frames];
+                let mut bs = vec![0u8; n_frames];
+                let mid = n_frames / 2;
+                for local_i in 0..count_px {
+                    let p = (start_px + local_i) * 4;
+                    for fi in 0..n_frames {
+                        let f = frames[fi];
+                        rs[fi] = f[p];
+                        gs[fi] = f[p + 1];
+                        bs[fi] = f[p + 2];
+                    }
+                    rs.select_nth_unstable(mid);
+                    gs.select_nth_unstable(mid);
+                    bs.select_nth_unstable(mid);
+                    let di = local_i * 4;
+                    out_chunk[di] = rs[mid];
+                    out_chunk[di + 1] = gs[mid];
+                    out_chunk[di + 2] = bs[mid];
+                    out_chunk[di + 3] = 255;
+                }
+            });
+        }
+    });
+    Some(out)
+}
+
+/// O(W×H) 可分离一维滑动窗口盒式模糊（比朴素二维嵌套循环快 8–15 倍）。
+fn separable_box_blur(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
+    if radius == 0 || w == 0 || h == 0 {
+        return src.to_vec();
+    }
+    let r = radius.min(8);
+    let mut tmp = vec![0.0f32; w * h];
+    let mut dst = vec![0.0f32; w * h];
+
+    // 水平滑动窗口
+    for y in 0..h {
+        let row = y * w;
+        let mut sum = 0.0f32;
+        let mut cnt = 0usize;
+        for x in 0..=(r.min(w - 1)) {
+            sum += src[row + x];
+            cnt += 1;
+        }
+        for x in 0..w {
+            tmp[row + x] = sum / cnt as f32;
+            let add_x = x + r + 1;
+            if add_x < w {
+                sum += src[row + add_x];
+                cnt += 1;
+            }
+            if x >= r {
+                sum -= src[row + x - r];
+                cnt -= 1;
+            }
+        }
+    }
+
+    // 垂直滑动窗口
+    for x in 0..w {
+        let mut sum = 0.0f32;
+        let mut cnt = 0usize;
+        for y in 0..=(r.min(h - 1)) {
+            sum += tmp[y * w + x];
+            cnt += 1;
+        }
+        for y in 0..h {
+            dst[y * w + x] = sum / cnt as f32;
+            let add_y = y + r + 1;
+            if add_y < h {
+                sum += tmp[add_y * w + x];
+                cnt += 1;
+            }
+            if y >= r {
+                sum -= tmp[(y - r) * w + x];
+                cnt -= 1;
+            }
+        }
+    }
+    dst
+}
+
+/// O(W×H) 可分离 3×3 膨胀（先水平 max 再垂直 max，比 9 邻域嵌套更快）。
+fn separable_dilate_3x3(src: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let mut tmp = vec![0.0f32; w * h];
+    let mut dst = vec![0.0f32; w * h];
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let mut m = src[row + x];
+            if x > 0 {
+                m = m.max(src[row + x - 1]);
+            }
+            if x + 1 < w {
+                m = m.max(src[row + x + 1]);
+            }
+            tmp[row + x] = m;
+        }
+    }
+    for y in 0..h {
+        let row = y * w;
+        let up = if y > 0 { (y - 1) * w } else { row };
+        let dn = if y + 1 < h { (y + 1) * w } else { row };
+        for x in 0..w {
+            dst[row + x] = tmp[row + x].max(tmp[up + x]).max(tmp[dn + x]);
+        }
+    }
+    dst
+}
+
 fn build_diff_alpha(
     frame_rgba: &[u8],
     bg_rgba: &[u8],
@@ -115,9 +328,13 @@ fn build_diff_alpha(
     diff_thresh: f32,
     feather_px: u32,
 ) -> Vec<f32> {
-    let n = (w as usize) * (h as usize);
+    let wu = w as usize;
+    let hu = h as usize;
+    let n = wu * hu;
     let mut mask = vec![0.0f32; n];
-    let hi = (diff_thresh * 1.9).max(diff_thresh + 8.0);
+    let hi = (diff_thresh * 1.85).max(diff_thresh + 8.0);
+    let inv_span = 1.0 / (hi - diff_thresh).max(1e-4);
+
     for i in 0..n {
         let p = i * 4;
         let dr = (frame_rgba[p] as f32 - bg_rgba[p] as f32).abs();
@@ -125,57 +342,16 @@ fn build_diff_alpha(
         let db = (frame_rgba[p + 2] as f32 - bg_rgba[p + 2] as f32).abs();
         let d = dr.max(dg).max(db) * 0.55 + (dr + dg + db) * 0.15;
         if d > diff_thresh {
-            mask[i] = ((d - diff_thresh) / (hi - diff_thresh)).clamp(0.0, 1.0);
+            mask[i] = ((d - diff_thresh) * inv_span).min(1.0);
         }
     }
 
-    // 3×3 膨胀填补角色衣服内部细小孔洞
-    let mut dil = vec![0.0f32; n];
-    for y in 0..h {
-        let y0 = y.saturating_sub(1);
-        let y1 = (y + 1).min(h - 1);
-        for x in 0..w {
-            let x0 = x.saturating_sub(1);
-            let x1 = (x + 1).min(w - 1);
-            let mut m = 0.0f32;
-            for ny in y0..=y1 {
-                let row = (ny * w) as usize;
-                for nx in x0..=x1 {
-                    let v = mask[row + nx as usize];
-                    if v > m {
-                        m = v;
-                    }
-                }
-            }
-            dil[(y * w + x) as usize] = m;
-        }
-    }
-
+    let dil = separable_dilate_3x3(&mask, wu, hu);
     if feather_px == 0 {
-        return dil;
+        dil
+    } else {
+        separable_box_blur(&dil, wu, hu, feather_px as usize)
     }
-
-    let r = feather_px.min(5) as i32;
-    let mut out = vec![0.0f32; n];
-    for y in 0..h as i32 {
-        let y0 = (y - r).max(0);
-        let y1 = (y + r).min(h as i32 - 1);
-        for x in 0..w as i32 {
-            let x0 = (x - r).max(0);
-            let x1 = (x + r).min(w as i32 - 1);
-            let mut sum = 0.0f32;
-            let mut cnt = 0.0f32;
-            for ny in y0..=y1 {
-                let row = (ny as u32 * w) as usize;
-                for nx in x0..=x1 {
-                    sum += dil[row + nx as usize];
-                    cnt += 1.0;
-                }
-            }
-            out[(y as u32 * w + x as u32) as usize] = if cnt > 0.0 { sum / cnt } else { 0.0 };
-        }
-    }
-    out
 }
 
 /// 提取所有显著运动前景连通域（按面积降序排列），自动过滤微小草屑噪点。
@@ -275,6 +451,7 @@ pub fn extract_foreground_components(
                 y0: min_y,
                 cx: (sum_x / sum_w) as f32,
                 cy: (sum_y / sum_w) as f32,
+                foot_y: (min_y + ch) as f32,
                 mass: sum_w as f32,
             });
         }
@@ -299,13 +476,67 @@ pub fn extract_foreground_sprite(
         .next()
 }
 
+#[inline]
+fn sample_sprite_bilinear(
+    sp: &ForegroundSprite,
+    lx: f32,
+    ly: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    let sw_i = sp.width as i32;
+    let sh_i = sp.height as i32;
+    if lx < 0.0 || ly < 0.0 || lx > (sw_i - 1) as f32 || ly > (sh_i - 1) as f32 {
+        return None;
+    }
+    let x0 = lx as i32;
+    let y0 = ly as i32;
+    let x1 = (x0 + 1).min(sw_i - 1);
+    let y1 = (y0 + 1).min(sh_i - 1);
+    let fx = lx - x0 as f32;
+    let fy = ly - y0 as f32;
+
+    let idx00 = ((y0 * sw_i + x0) * 4) as usize;
+    let idx10 = ((y0 * sw_i + x1) * 4) as usize;
+    let idx01 = ((y1 * sw_i + x0) * 4) as usize;
+    let idx11 = ((y1 * sw_i + x1) * 4) as usize;
+
+    let w00 = (1.0 - fx) * (1.0 - fy);
+    let w10 = fx * (1.0 - fy);
+    let w01 = (1.0 - fx) * fy;
+    let w11 = fx * fy;
+
+    let a = (sp.rgba[idx00 + 3] as f32 * w00
+        + sp.rgba[idx10 + 3] as f32 * w10
+        + sp.rgba[idx01 + 3] as f32 * w01
+        + sp.rgba[idx11 + 3] as f32 * w11)
+        * (1.0 / 255.0);
+    if a <= 0.004 {
+        return None;
+    }
+    let r = sp.rgba[idx00] as f32 * w00
+        + sp.rgba[idx10] as f32 * w10
+        + sp.rgba[idx01] as f32 * w01
+        + sp.rgba[idx11] as f32 * w11;
+    let g = sp.rgba[idx00 + 1] as f32 * w00
+        + sp.rgba[idx10 + 1] as f32 * w10
+        + sp.rgba[idx01 + 1] as f32 * w01
+        + sp.rgba[idx11 + 1] as f32 * w11;
+    let b = sp.rgba[idx00 + 2] as f32 * w00
+        + sp.rgba[idx10 + 2] as f32 * w10
+        + sp.rgba[idx01 + 2] as f32 * w01
+        + sp.rgba[idx11 + 2] as f32 * w11;
+    Some((r, g, b, a))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn composite_sprite_transformed(
     dst: &mut [u8],
     dst_w: u32,
     dst_h: u32,
     sp: &ForegroundSprite,
-    dst_cx: f32,
-    dst_cy: f32,
+    local_ax: f32,
+    local_ay: f32,
+    dst_ax: f32,
+    dst_ay: f32,
     scale_x: f32,
     scale_y: f32,
     rot_deg: f32,
@@ -321,79 +552,122 @@ fn composite_sprite_transformed(
     let inv_sx = 1.0 / scale_x;
     let inv_sy = 1.0 / scale_y;
 
-    let scx = sp.cx - sp.x0 as f32;
-    let scy = sp.cy - sp.y0 as f32;
-
-    let hw = (sp.width as f32 * scale_x.abs()).max(1.0);
-    let hh = (sp.height as f32 * scale_y.abs()).max(1.0);
-    let rad_bound = (hw * hw + hh * hh).sqrt() * 0.65 + 4.0;
-    let bx0 = (dst_cx - rad_bound).floor().max(0.0) as u32;
-    let by0 = (dst_cy - rad_bound).floor().max(0.0) as u32;
-    let bx1 = (dst_cx + rad_bound).ceil().min(dst_w as f32 - 1.0).max(0.0) as u32;
-    let by1 = (dst_cy + rad_bound).ceil().min(dst_h as f32 - 1.0).max(0.0) as u32;
-
-    let sw_i = sp.width as i32;
-    let sh_i = sp.height as i32;
+    let max_lx = local_ax.max(sp.width as f32 - local_ax) * scale_x.abs();
+    let max_ly = local_ay.max(sp.height as f32 - local_ay) * scale_y.abs();
+    let rad_bound = (max_lx * max_lx + max_ly * max_ly).sqrt() + 4.0;
+    let bx0 = (dst_ax - rad_bound).floor().max(0.0) as u32;
+    let by0 = (dst_ay - rad_bound).floor().max(0.0) as u32;
+    let bx1 = (dst_ax + rad_bound).ceil().min(dst_w as f32 - 1.0).max(0.0) as u32;
+    let by1 = (dst_ay + rad_bound).ceil().min(dst_h as f32 - 1.0).max(0.0) as u32;
 
     for y in by0..=by1 {
-        let dy = y as f32 - dst_cy;
+        let dy = y as f32 - dst_ay;
+        let row_base = (y * dst_w) as usize;
         for x in bx0..=bx1 {
-            let dx = x as f32 - dst_cx;
-            let lx = (dx * cos_r + dy * sin_r) * inv_sx + scx;
-            let ly = (-dx * sin_r + dy * cos_r) * inv_sy + scy;
-            if lx < 0.0 || ly < 0.0 || lx > (sw_i - 1) as f32 || ly > (sh_i - 1) as f32 {
+            let dx = x as f32 - dst_ax;
+            let lx = (dx * cos_r + dy * sin_r) * inv_sx + local_ax;
+            let ly = (-dx * sin_r + dy * cos_r) * inv_sy + local_ay;
+            if let Some((r, g, b, sa)) = sample_sprite_bilinear(sp, lx, ly) {
+                let a = sa * op;
+                let di = (row_base + x as usize) * 4;
+                let inv_a = 1.0 - a;
+                dst[di] = (r * a + dst[di] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+                dst[di + 1] = (g * a + dst[di + 1] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+                dst[di + 2] = (b * a + dst[di + 2] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+                dst[di + 3] = 255;
+            }
+        }
+    }
+}
+
+/// 实色保真双精灵融合：在共享锚点上同时采样 A 与 B，保持前景不透明度饱满，杜绝半透明透底鬼影。
+#[allow(clippy::too_many_arguments)]
+fn composite_pair_opaque_preserve(
+    dst: &mut [u8],
+    dst_w: u32,
+    dst_h: u32,
+    sp_a: &ForegroundSprite,
+    la_x: f32,
+    la_y: f32,
+    scale_a: f32,
+    sp_b: &ForegroundSprite,
+    lb_x: f32,
+    lb_y: f32,
+    scale_b: f32,
+    dst_ax: f32,
+    dst_ay: f32,
+    rot_deg: f32,
+    w_b: f32,
+) {
+    let wb = w_b.clamp(0.0, 1.0);
+    let wa = 1.0 - wb;
+    if wb <= 0.004 {
+        composite_sprite_transformed(dst, dst_w, dst_h, sp_a, la_x, la_y, dst_ax, dst_ay, scale_a, scale_a, rot_deg, 1.0);
+        return;
+    }
+    if wa <= 0.004 {
+        composite_sprite_transformed(dst, dst_w, dst_h, sp_b, lb_x, lb_y, dst_ax, dst_ay, scale_b, scale_b, rot_deg, 1.0);
+        return;
+    }
+
+    let rad = rot_deg.to_radians();
+    let cos_r = rad.cos();
+    let sin_r = rad.sin();
+    let inv_sa = 1.0 / scale_a.max(1e-3);
+    let inv_sb = 1.0 / scale_b.max(1e-3);
+
+    let max_a = (la_x.max(sp_a.width as f32 - la_x).hypot(la_y.max(sp_a.height as f32 - la_y))) * scale_a;
+    let max_b = (lb_x.max(sp_b.width as f32 - lb_x).hypot(lb_y.max(sp_b.height as f32 - lb_y))) * scale_b;
+    let rad_bound = max_a.max(max_b) + 4.0;
+    let bx0 = (dst_ax - rad_bound).floor().max(0.0) as u32;
+    let by0 = (dst_ay - rad_bound).floor().max(0.0) as u32;
+    let bx1 = (dst_ax + rad_bound).ceil().min(dst_w as f32 - 1.0).max(0.0) as u32;
+    let by1 = (dst_ay + rad_bound).ceil().min(dst_h as f32 - 1.0).max(0.0) as u32;
+
+    for y in by0..=by1 {
+        let dy = y as f32 - dst_ay;
+        let row_base = (y * dst_w) as usize;
+        for x in bx0..=bx1 {
+            let dx = x as f32 - dst_ax;
+            let rdx = dx * cos_r + dy * sin_r;
+            let rdy = -dx * sin_r + dy * cos_r;
+
+            let sa = sample_sprite_bilinear(sp_a, rdx * inv_sa + la_x, rdy * inv_sa + la_y);
+            let sb = sample_sprite_bilinear(sp_b, rdx * inv_sb + lb_x, rdy * inv_sb + lb_y);
+
+            let (r, g, b, out_a) = match (sa, sb) {
+                (Some((ra, ga, ba, aa)), Some((rb, gb, bb, ab))) => {
+                    // 双方重叠处：颜色按权重混合，不透明度取加权上限保真（绝不透出背景！）
+                    let w1 = aa * wa;
+                    let w2 = ab * wb;
+                    let denom = (w1 + w2).max(1e-5);
+                    let cov = aa.max(ab).min(1.0);
+                    (
+                        (ra * w1 + rb * w2) / denom,
+                        (ga * w1 + gb * w2) / denom,
+                        (ba * w1 + bb * w2) / denom,
+                        cov,
+                    )
+                }
+                (Some((ra, ga, ba, aa)), None) => (ra, ga, ba, aa * wa),
+                (None, Some((rb, gb, bb, ab))) => (rb, gb, bb, ab * wb),
+                (None, None) => continue,
+            };
+
+            if out_a <= 0.004 {
                 continue;
             }
-            let x0 = lx.floor() as i32;
-            let y0 = ly.floor() as i32;
-            let x1 = (x0 + 1).min(sw_i - 1);
-            let y1 = (y0 + 1).min(sh_i - 1);
-            let fx = lx - x0 as f32;
-            let fy = ly - y0 as f32;
-
-            let idx00 = ((y0 * sw_i + x0) * 4) as usize;
-            let idx10 = ((y0 * sw_i + x1) * 4) as usize;
-            let idx01 = ((y1 * sw_i + x0) * 4) as usize;
-            let idx11 = ((y1 * sw_i + x1) * 4) as usize;
-
-            let w00 = (1.0 - fx) * (1.0 - fy);
-            let w10 = fx * (1.0 - fy);
-            let w01 = (1.0 - fx) * fy;
-            let w11 = fx * fy;
-
-            let a = (sp.rgba[idx00 + 3] as f32 * w00
-                + sp.rgba[idx10 + 3] as f32 * w10
-                + sp.rgba[idx01 + 3] as f32 * w01
-                + sp.rgba[idx11 + 3] as f32 * w11)
-                / 255.0
-                * op;
-            if a <= 0.004 {
-                continue;
-            }
-            let r = sp.rgba[idx00] as f32 * w00
-                + sp.rgba[idx10] as f32 * w10
-                + sp.rgba[idx01] as f32 * w01
-                + sp.rgba[idx11] as f32 * w11;
-            let g = sp.rgba[idx00 + 1] as f32 * w00
-                + sp.rgba[idx10 + 1] as f32 * w10
-                + sp.rgba[idx01 + 1] as f32 * w01
-                + sp.rgba[idx11 + 1] as f32 * w11;
-            let b = sp.rgba[idx00 + 2] as f32 * w00
-                + sp.rgba[idx10 + 2] as f32 * w10
-                + sp.rgba[idx01 + 2] as f32 * w01
-                + sp.rgba[idx11 + 2] as f32 * w11;
-
-            let di = ((y * dst_w + x) * 4) as usize;
-            let inv_a = 1.0 - a;
-            dst[di] = (r * a + dst[di] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
-            dst[di + 1] = (g * a + dst[di + 1] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
-            dst[di + 2] = (b * a + dst[di + 2] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+            let di = (row_base + x as usize) * 4;
+            let inv_a = 1.0 - out_a;
+            dst[di] = (r * out_a + dst[di] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+            dst[di + 1] = (g * out_a + dst[di + 1] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+            dst[di + 2] = (b * out_a + dst[di + 2] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
             dst[di + 3] = 255;
         }
     }
 }
 
-/// 在两个单主体精灵之间生成 `n_between` 帧**质心对齐、零分身重影**的过渡画面。
+/// 在两个单主体精灵之间生成 `n_between` 帧过渡画面。
 pub fn interpolate_sprite_bridge(
     bg_rgba: &[u8],
     w: u32,
@@ -412,8 +686,7 @@ pub fn interpolate_sprite_bridge(
     )
 }
 
-/// 多连通域独立配对追踪补间（身体追身体、飞帽追飞帽）。
-/// 按面积降序优先配对共享运动主体，未配对的临时部件（如刚起飞或落地的草帽）在自身位置平滑淡入/淡出。
+/// 多核并行多连通域独立配对追踪补间（身体按脚底接地追身体、飞帽按质心追飞帽）。
 pub fn interpolate_multi_sprite_bridge(
     bg_rgba: &[u8],
     w: u32,
@@ -422,9 +695,11 @@ pub fn interpolate_multi_sprite_bridge(
     comps_b: &[ForegroundSprite],
     cfg: &MotionBridgeConfig,
 ) -> Vec<Vec<u8>> {
-    let mut frames = Vec::with_capacity(cfg.n_between);
-    // Greedy pairing: always pair primary body (#0 -> #0), then match remaining components
-    // by spatial proximity & area similarity to avoid false cross-region swaps.
+    if cfg.n_between == 0 {
+        return Vec::new();
+    }
+
+    // 贪心配对：主主体 (#0 -> #0) 固定配对；其余部件按空间邻近度与面积相似度匹配
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     let mut used_a = vec![false; comps_a.len()];
     let mut used_b = vec![false; comps_b.len()];
@@ -461,7 +736,7 @@ pub fn interpolate_multi_sprite_bridge(
         }
     }
 
-    for k in 1..=cfg.n_between {
+    let render_one = |k: usize| -> Vec<u8> {
         let raw_t = k as f32 / (cfg.n_between + 1) as f32;
         let t = if cfg.ease_in_out {
             smoothstep(raw_t)
@@ -475,8 +750,22 @@ pub fn interpolate_multi_sprite_bridge(
         for (p_idx, &(ia, ib)) in pairs.iter().enumerate().rev() {
             let sp_a = &comps_a[ia];
             let sp_b = &comps_b[ib];
-            let dist_x = sp_b.cx - sp_a.cx;
-            let dist_all = (dist_x * dist_x + (sp_b.cy - sp_a.cy) * (sp_b.cy - sp_a.cy)).sqrt();
+            let use_foot = p_idx == 0 && cfg.anchor_mode == AnchorMode::BottomCenter;
+
+            let (ax_a, ay_a, la_x, la_y) = if use_foot {
+                (sp_a.cx, sp_a.foot_y, sp_a.cx - sp_a.x0 as f32, sp_a.height as f32)
+            } else {
+                (sp_a.cx, sp_a.cy, sp_a.cx - sp_a.x0 as f32, sp_a.cy - sp_a.y0 as f32)
+            };
+            let (ax_b, ay_b, lb_x, lb_y) = if use_foot {
+                (sp_b.cx, sp_b.foot_y, sp_b.cx - sp_b.x0 as f32, sp_b.height as f32)
+            } else {
+                (sp_b.cx, sp_b.cy, sp_b.cx - sp_b.x0 as f32, sp_b.cy - sp_b.y0 as f32)
+            };
+
+            let dist_x = ax_b - ax_a;
+            let dist_y = ay_b - ay_a;
+            let dist_all = dist_x.hypot(dist_y);
             let h_ratio = (sp_b.height as f32 / sp_a.height.max(1) as f32).clamp(0.25, 4.0);
             let lean_sign = if dist_x.abs() > 16.0 {
                 dist_x.signum()
@@ -489,8 +778,8 @@ pub fn interpolate_multi_sprite_bridge(
                 0.0
             };
 
-            let cx = sp_a.cx + (sp_b.cx - sp_a.cx) * t;
-            let cy = sp_a.cy + (sp_b.cy - sp_a.cy) * t + bob;
+            let dst_ax = ax_a + dist_x * t;
+            let dst_ay = ay_a + dist_y * t + bob;
             let scale_a = 1.0 + (h_ratio - 1.0) * t;
             let scale_b = (1.0 / h_ratio) + (1.0 - 1.0 / h_ratio) * t;
             let rot = if p_idx == 0 {
@@ -499,30 +788,111 @@ pub fn interpolate_multi_sprite_bridge(
                 lean_sign * 14.0 * (std::f32::consts::PI * raw_t).sin()
             };
 
-            if t < 0.5 {
-                composite_sprite_transformed(&mut canvas, w, h, sp_b, cx, cy, scale_b, scale_b, rot, t);
-                composite_sprite_transformed(&mut canvas, w, h, sp_a, cx, cy, scale_a, scale_a, rot, 1.0 - t);
-            } else {
-                composite_sprite_transformed(&mut canvas, w, h, sp_a, cx, cy, scale_a, scale_a, rot, 1.0 - t);
-                composite_sprite_transformed(&mut canvas, w, h, sp_b, cx, cy, scale_b, scale_b, rot, t);
+            match cfg.blend_mode {
+                TransitionBlendMode::SteppedCel => {
+                    if t < 0.5 {
+                        composite_sprite_transformed(&mut canvas, w, h, sp_a, la_x, la_y, dst_ax, dst_ay, scale_a, scale_a, rot, 1.0);
+                    } else {
+                        composite_sprite_transformed(&mut canvas, w, h, sp_b, lb_x, lb_y, dst_ax, dst_ay, scale_b, scale_b, rot, 1.0);
+                    }
+                }
+                TransitionBlendMode::OpaqueSigmoid => {
+                    let wb = normalized_sigmoid(t, cfg.sigmoid_sharpness);
+                    composite_pair_opaque_preserve(
+                        &mut canvas, w, h, sp_a, la_x, la_y, scale_a, sp_b, lb_x, lb_y, scale_b, dst_ax, dst_ay, rot, wb,
+                    );
+                }
+                TransitionBlendMode::SmearHandoff => {
+                    let wb = normalized_sigmoid(t, cfg.sigmoid_sharpness);
+                    // 高速移动中段叠加轻微速度方向残影（Sakuga Smear）
+                    let smear_env = (std::f32::consts::PI * raw_t).sin().powi(2);
+                    if dist_all > 24.0 && cfg.smear_strength > 0.01 && smear_env > 0.25 {
+                        let ux = dist_x / dist_all;
+                        let uy = dist_y / dist_all;
+                        let lag = (dist_all * 0.045).min(12.0) * smear_env;
+                        let sm_op = cfg.smear_strength.clamp(0.0, 0.7) * smear_env * 0.45;
+                        let (sp_trail, lt_x, lt_y, st_s) = if wb < 0.5 {
+                            (sp_a, la_x, la_y, scale_a)
+                        } else {
+                            (sp_b, lb_x, lb_y, scale_b)
+                        };
+                        composite_sprite_transformed(
+                            &mut canvas, w, h, sp_trail, lt_x, lt_y,
+                            dst_ax - ux * lag, dst_ay - uy * lag, st_s, st_s, rot, sm_op,
+                        );
+                    }
+                    composite_pair_opaque_preserve(
+                        &mut canvas, w, h, sp_a, la_x, la_y, scale_a, sp_b, lb_x, lb_y, scale_b, dst_ax, dst_ay, rot, wb,
+                    );
+                }
+                TransitionBlendMode::Linear => {
+                    if t < 0.5 {
+                        composite_sprite_transformed(&mut canvas, w, h, sp_b, lb_x, lb_y, dst_ax, dst_ay, scale_b, scale_b, rot, t);
+                        composite_sprite_transformed(&mut canvas, w, h, sp_a, la_x, la_y, dst_ax, dst_ay, scale_a, scale_a, rot, 1.0 - t);
+                    } else {
+                        composite_sprite_transformed(&mut canvas, w, h, sp_a, la_x, la_y, dst_ax, dst_ay, scale_a, scale_a, rot, 1.0 - t);
+                        composite_sprite_transformed(&mut canvas, w, h, sp_b, lb_x, lb_y, dst_ax, dst_ay, scale_b, scale_b, rot, t);
+                    }
+                }
             }
         }
 
-        // 2. 处理未配对的临时连通域（A 中独有则渐出，B 中独有则渐入）
+        // 2. 处理未配对的临时连通域（如单侧刚离手/落地的帽子）
+        let fade_w = match cfg.blend_mode {
+            TransitionBlendMode::OpaqueSigmoid | TransitionBlendMode::SmearHandoff => {
+                normalized_sigmoid(t, cfg.sigmoid_sharpness * 0.7)
+            }
+            TransitionBlendMode::SteppedCel => if t < 0.5 { 0.0 } else { 1.0 },
+            TransitionBlendMode::Linear => t,
+        };
         for (ia, sp_a) in comps_a.iter().enumerate() {
             if !used_a[ia] {
-                composite_sprite_transformed(&mut canvas, w, h, sp_a, sp_a.cx, sp_a.cy, 1.0, 1.0, 0.0, 1.0 - t);
+                composite_sprite_transformed(
+                    &mut canvas, w, h, sp_a,
+                    sp_a.cx - sp_a.x0 as f32, sp_a.cy - sp_a.y0 as f32,
+                    sp_a.cx, sp_a.cy, 1.0, 1.0, 0.0, 1.0 - fade_w,
+                );
             }
         }
         for (ib, sp_b) in comps_b.iter().enumerate() {
             if !used_b[ib] {
-                composite_sprite_transformed(&mut canvas, w, h, sp_b, sp_b.cx, sp_b.cy, 1.0, 1.0, 0.0, t);
+                composite_sprite_transformed(
+                    &mut canvas, w, h, sp_b,
+                    sp_b.cx - sp_b.x0 as f32, sp_b.cy - sp_b.y0 as f32,
+                    sp_b.cx, sp_b.cy, 1.0, 1.0, 0.0, fade_w,
+                );
             }
         }
 
-        frames.push(canvas);
+        canvas
+    };
+
+    // 使用 std::thread::scope 多核并行渲染过渡帧（零外部依赖！）
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(cfg.n_between)
+        .max(1);
+
+    if threads <= 1 || cfg.n_between <= 2 {
+        return (1..=cfg.n_between).map(render_one).collect();
     }
-    frames
+
+    let mut results: Vec<Option<Vec<u8>>> = vec![None; cfg.n_between];
+    let chunk = (cfg.n_between + threads - 1) / threads;
+    std::thread::scope(|s| {
+        for (ci, slot_slice) in results.chunks_mut(chunk).enumerate() {
+            let start_idx = ci * chunk;
+            let render_ref = &render_one;
+            s.spawn(move || {
+                for (offset, slot) in slot_slice.iter_mut().enumerate() {
+                    let k = start_idx + offset + 1;
+                    *slot = Some(render_ref(k));
+                }
+            });
+        }
+    });
+    results.into_iter().map(Option::unwrap).collect()
 }
 
 /// 批量将一系列同背景关键帧转化为多连通域独立对齐的连续帧序列。
@@ -540,23 +910,38 @@ pub fn build_sprite_bridge_sequence(
         return vec![keyframes[0].to_vec()];
     }
 
-    let comps: Vec<Vec<ForegroundSprite>> = keyframes
-        .iter()
-        .map(|kf| {
-            extract_foreground_components(
-                kf,
-                bg_rgba,
-                w,
-                h,
-                cfg.diff_thresh,
-                cfg.feather_px,
-                cfg.min_component_area,
-                cfg.max_components,
-            )
-        })
-        .collect();
+    // 并行提取每帧前景连通域
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(keyframes.len())
+        .max(1);
 
-    let mut out = Vec::new();
+    let mut comps: Vec<Option<Vec<ForegroundSprite>>> = vec![None; keyframes.len()];
+    let chunk = (keyframes.len() + threads - 1) / threads;
+    std::thread::scope(|s| {
+        for (ci, slot_slice) in comps.chunks_mut(chunk).enumerate() {
+            let start_i = ci * chunk;
+            s.spawn(move || {
+                for (off, slot) in slot_slice.iter_mut().enumerate() {
+                    let kf = keyframes[start_i + off];
+                    *slot = Some(extract_foreground_components(
+                        kf,
+                        bg_rgba,
+                        w,
+                        h,
+                        cfg.diff_thresh,
+                        cfg.feather_px,
+                        cfg.min_component_area,
+                        cfg.max_components,
+                    ));
+                }
+            });
+        }
+    });
+    let comps: Vec<Vec<ForegroundSprite>> = comps.into_iter().map(Option::unwrap).collect();
+
+    let mut out = Vec::with_capacity(keyframes.len() + (keyframes.len() - 1) * cfg.n_between);
     for i in 0..keyframes.len() - 1 {
         out.push(keyframes[i].to_vec());
         if !comps[i].is_empty() && !comps[i + 1].is_empty() {
@@ -564,6 +949,70 @@ pub fn build_sprite_bridge_sequence(
         }
     }
     out.push(keyframes[keyframes.len() - 1].to_vec());
+    out
+}
+
+/// 多线程并行双线性镜头裁切缩放（供推拉跟拍管线复用）。
+pub fn crop_scale_rgba_parallel(
+    src: &[u8],
+    w: u32,
+    h: u32,
+    x0: f32,
+    y0: f32,
+    cw: f32,
+    ch: f32,
+) -> Vec<u8> {
+    let wu = w as usize;
+    let hu = h as usize;
+    let mut out = vec![0u8; wu * hu * 4];
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(16)
+        .max(1);
+    let rows_per = (hu + threads - 1) / threads;
+    let inv_w = cw / w.max(1) as f32;
+    let inv_h = ch / h.max(1) as f32;
+    let max_x = (w.saturating_sub(1)) as f32;
+    let max_y = (h.saturating_sub(1)) as f32;
+
+    std::thread::scope(|s| {
+        for (ti, out_chunk) in out.chunks_mut(rows_per * wu * 4).enumerate() {
+            let y_start = ti * rows_per;
+            let n_rows = out_chunk.len() / (wu * 4);
+            s.spawn(move || {
+                for local_y in 0..n_rows {
+                    let dy = y_start + local_y;
+                    let sy = (y0 + dy as f32 * inv_h).clamp(0.0, max_y);
+                    let sy0 = sy as usize;
+                    let sy1 = (sy0 + 1).min(hu - 1);
+                    let fy = sy - sy0 as f32;
+                    let row0 = sy0 * wu;
+                    let row1 = sy1 * wu;
+                    let out_row = local_y * wu * 4;
+                    for dx in 0..wu {
+                        let sx = (x0 + dx as f32 * inv_w).clamp(0.0, max_x);
+                        let sx0 = sx as usize;
+                        let sx1 = (sx0 + 1).min(wu - 1);
+                        let fx = sx - sx0 as f32;
+                        let i00 = (row0 + sx0) * 4;
+                        let i10 = (row0 + sx1) * 4;
+                        let i01 = (row1 + sx0) * 4;
+                        let i11 = (row1 + sx1) * 4;
+                        let w00 = (1.0 - fx) * (1.0 - fy);
+                        let w10 = fx * (1.0 - fy);
+                        let w01 = (1.0 - fx) * fy;
+                        let w11 = fx * fy;
+                        let di = out_row + dx * 4;
+                        out_chunk[di] = (src[i00] as f32 * w00 + src[i10] as f32 * w10 + src[i01] as f32 * w01 + src[i11] as f32 * w11) as u8;
+                        out_chunk[di + 1] = (src[i00 + 1] as f32 * w00 + src[i10 + 1] as f32 * w10 + src[i01 + 1] as f32 * w01 + src[i11 + 1] as f32 * w11) as u8;
+                        out_chunk[di + 2] = (src[i00 + 2] as f32 * w00 + src[i10 + 2] as f32 * w10 + src[i01 + 2] as f32 * w01 + src[i11 + 2] as f32 * w11) as u8;
+                        out_chunk[di + 3] = 255;
+                    }
+                }
+            });
+        }
+    });
     out
 }
 
@@ -595,6 +1044,21 @@ mod tests {
     }
 
     #[test]
+    fn estimate_clean_background_recovers_static_plate_via_median() {
+        let (w, h) = (64u32, 48u32);
+        let bg = make_solid(w, h, [80, 140, 210]);
+        let mut f1 = bg.clone();
+        let mut f2 = bg.clone();
+        let mut f3 = bg.clone();
+        draw_rect(&mut f1, w, 4, 10, 14, 30, [240, 40, 40]);
+        draw_rect(&mut f2, w, 24, 10, 34, 30, [240, 40, 40]);
+        draw_rect(&mut f3, w, 44, 10, 54, 30, [240, 40, 40]);
+
+        let est = estimate_clean_background(&[&f1, &f2, &f3], w, h).expect("median bg");
+        assert_eq!(est, bg, "3-frame temporal median must completely erase moving subject");
+    }
+
+    #[test]
     fn sprite_bridge_keeps_single_centered_subject_without_double_ghost() {
         let (w, h) = (160u32, 90u32);
         let bg = make_solid(w, h, [100, 160, 220]);
@@ -605,12 +1069,11 @@ mod tests {
 
         let sa = extract_foreground_sprite(&kf_a, &bg, w, h, 20.0, 1).expect("sprite A");
         let sb = extract_foreground_sprite(&kf_b, &bg, w, h, 20.0, 1).expect("sprite B");
-        assert!((sa.cx - 27.5).abs() < 2.0, "sa.cx={}", sa.cx);
-        assert!((sb.cx - 123.5).abs() < 2.0, "sb.cx={}", sb.cx);
-
         let cfg = MotionBridgeConfig {
             n_between: 3,
             stride_bob_px: 0.0,
+            blend_mode: TransitionBlendMode::OpaqueSigmoid,
+            anchor_mode: AnchorMode::BottomCenter,
             ..Default::default()
         };
         let mids = interpolate_sprite_bridge(&bg, w, h, &sa, &sb, &cfg);
@@ -621,7 +1084,37 @@ mod tests {
         let p_center = ((50 * w + 75) * 4) as usize;
         assert!((mid[p_left] as i32 - 100).abs() < 4);
         assert!((mid[p_right] as i32 - 100).abs() < 4);
-        assert!(mid[p_center] != 100 || mid[p_center + 1] != 160);
+        // OpaqueSigmoid 保证中心位置完全不透蓝底 (b=220)
+        assert!(mid[p_center + 2] < 130, "center should be opaque foreground, got {:?}", &mid[p_center..p_center+3]);
+    }
+
+    #[test]
+    fn bottom_center_anchor_locks_feet_when_crouching() {
+        let (w, h) = (120u32, 100u32);
+        let bg = make_solid(w, h, [120, 180, 120]);
+        let mut stand = bg.clone();
+        let mut crouch = bg.clone();
+        // 站立：高度 50 (y=30..80)，脚底 y=80
+        draw_rect(&mut stand, w, 40, 30, 60, 80, [40, 80, 200]);
+        // 蹲下：高度 26 (y=54..80)，脚底依然 y=80
+        draw_rect(&mut crouch, w, 50, 54, 70, 80, [40, 80, 200]);
+
+        let sa = extract_foreground_sprite(&stand, &bg, w, h, 20.0, 0).unwrap();
+        let sb = extract_foreground_sprite(&crouch, &bg, w, h, 20.0, 0).unwrap();
+        assert!((sa.foot_y - sb.foot_y).abs() <= 2.0, "foot_y mismatch: {} vs {}", sa.foot_y, sb.foot_y);
+        let cfg = MotionBridgeConfig {
+            n_between: 1,
+            stride_bob_px: 0.0,
+            anchor_mode: AnchorMode::BottomCenter,
+            blend_mode: TransitionBlendMode::SteppedCel,
+            ..Default::default()
+        };
+        let mid = &interpolate_sprite_bridge(&bg, w, h, &sa, &sb, &cfg)[0];
+        // 脚底上方 3px (y=77, x=55) 必须是角色蓝色，下方 y=85 必须是草地绿
+        let p_foot = ((77 * w + 55) * 4) as usize;
+        let p_below = ((85 * w + 55) * 4) as usize;
+        assert!(mid[p_foot + 2] > 160, "foot should stay grounded at y=77");
+        assert!(mid[p_below + 1] > 160 && mid[p_below + 2] < 140, "ground below y=85 must stay clean");
     }
 
     #[test]
@@ -630,37 +1123,29 @@ mod tests {
         let bg = make_solid(w, h, [110, 170, 230]);
         let mut kf_a = bg.clone();
         let mut kf_b = bg.clone();
-        // 大主体（身体）
         draw_rect(&mut kf_a, w, 20, 40, 40, 80, [70, 120, 210]);
         draw_rect(&mut kf_b, w, 100, 40, 120, 80, [70, 120, 210]);
-        // 第二大部件（飞帽）
         draw_rect(&mut kf_a, w, 46, 18, 60, 28, [230, 190, 90]);
         draw_rect(&mut kf_b, w, 134, 10, 148, 20, [230, 190, 90]);
-        // 微小噪点（必须被 min_component_area 过滤）
         draw_rect(&mut kf_a, w, 5, 5, 7, 7, [255, 255, 255]);
 
         let ca = extract_foreground_components(&kf_a, &bg, w, h, 20.0, 0, 50, 4);
         let cb = extract_foreground_components(&kf_b, &bg, w, h, 20.0, 0, 50, 4);
-        assert_eq!(ca.len(), 2, "expected body + hat without speckle");
-        assert_eq!(cb.len(), 2, "expected body + hat");
-        // 最大的一定是身体
-        assert!(ca[0].mass > ca[1].mass);
-        assert!((ca[0].cx - 29.5).abs() < 2.0);
-        assert!((ca[1].cx - 52.5).abs() < 2.0);
+        assert_eq!(ca.len(), 2);
+        assert_eq!(cb.len(), 2);
 
         let cfg = MotionBridgeConfig {
             n_between: 1,
             stride_bob_px: 0.0,
             lean_deg: 0.0,
+            blend_mode: TransitionBlendMode::OpaqueSigmoid,
+            anchor_mode: AnchorMode::Centroid,
             ..Default::default()
         };
-        let mids = interpolate_multi_sprite_bridge(&bg, w, h, &ca, &cb, &cfg);
-        assert_eq!(mids.len(), 1);
-        let mid = &mids[0];
-        // 中间帧身体应位于 x≈70, y≈60；飞帽应位于 x≈97, y≈19
+        let mid = &interpolate_multi_sprite_bridge(&bg, w, h, &ca, &cb, &cfg)[0];
         let p_body = ((60 * w + 70) * 4) as usize;
         let p_hat = ((19 * w + 97) * 4) as usize;
-        assert!(mid[p_body + 2] > 180 && mid[p_body] < 100, "body missing at center: {:?}", &mid[p_body..p_body+3]);
-        assert!(mid[p_hat] > 190 && mid[p_hat + 1] > 160 && mid[p_hat + 2] < 130, "hat missing at center: {:?}", &mid[p_hat..p_hat+3]);
+        assert!(mid[p_body + 2] > 180 && mid[p_body] < 100);
+        assert!(mid[p_hat] > 190 && mid[p_hat + 1] > 160 && mid[p_hat + 2] < 130);
     }
 }

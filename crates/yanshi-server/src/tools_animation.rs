@@ -2797,6 +2797,168 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
     } else {
         let kind = args.get("kind").and_then(Value::as_str).unwrap_or("group");
         match kind {
+            "motion_bridge" | "sprite_bridge" => {
+                let raw_paths: Vec<String> = args
+                    .get("frame_paths")
+                    .or_else(|| args.get("paths"))
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default();
+                if raw_paths.len() < 2 {
+                    return Err(err_detail!(
+                        InvalidArgument,
+                        "kind=motion_bridge 至少需要 2 张关键帧路径（frame_paths 或 paths）"
+                    ));
+                }
+                let mut loaded_kfs: Vec<(u32, u32, Vec<u8>)> = Vec::with_capacity(raw_paths.len());
+                for rp in &raw_paths {
+                    let safe = guarded_output_path(ctx, rp)?;
+                    let bytes = std::fs::read(&safe).map_err(|e| {
+                        err_detail!(InvalidArgument, format!("读取关键帧失败 ({}): {e}", safe.display()))
+                    })?;
+                    let (fw, fh, frgba) = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+                        yanshi_render::png::decode_png(&bytes).ok_or_else(|| {
+                            err_detail!(InvalidArgument, format!("PNG 解码失败: {}", safe.display()))
+                        })?
+                    } else {
+                        let loaded = yanshi_animation::load_image_rgba(&safe.to_string_lossy())
+                            .map_err(|e| err_detail!(InvalidArgument, format!("加载关键帧失败: {e}")))?;
+                        (loaded.width, loaded.height, loaded.pixels.clone())
+                    };
+                    loaded_kfs.push((fw, fh, frgba));
+                }
+                let (w, h) = (loaded_kfs[0].0, loaded_kfs[0].1);
+                if loaded_kfs.iter().any(|(fw, fh, _)| *fw != w || *fh != h) {
+                    return Err(err_detail!(
+                        InvalidArgument,
+                        "motion_bridge 要求所有关键帧尺寸一致"
+                    ));
+                }
+
+                let bg_rgba: Vec<u8> = if let Some(bp) = args
+                    .get("background_path")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    let safe = guarded_output_path(ctx, bp)?;
+                    let bytes = std::fs::read(&safe).map_err(|e| {
+                        err_detail!(InvalidArgument, format!("读取 background_path 失败 ({}): {e}", safe.display()))
+                    })?;
+                    let (bw, bh, brgba) = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+                        yanshi_render::png::decode_png(&bytes).ok_or_else(|| {
+                            err_detail!(InvalidArgument, format!("background_path PNG 解码失败: {}", safe.display()))
+                        })?
+                    } else {
+                        let loaded = yanshi_animation::load_image_rgba(&safe.to_string_lossy())
+                            .map_err(|e| err_detail!(InvalidArgument, format!("加载 background_path 失败: {e}")))?;
+                        (loaded.width, loaded.height, loaded.pixels.clone())
+                    };
+                    if bw != w || bh != h {
+                        return Err(err_detail!(
+                            InvalidArgument,
+                            format!("background_path 尺寸 ({bw}x{bh}) 与关键帧 ({w}x{h}) 不一致")
+                        ));
+                    }
+                    brgba
+                } else {
+                    let slices: Vec<&[u8]> = loaded_kfs.iter().map(|(_, _, px)| px.as_slice()).collect();
+                    yanshi_animation::estimate_clean_background(&slices, w, h).ok_or_else(|| {
+                        err_detail!(InvalidArgument, "自动估算干净空背景失败")
+                    })?
+                };
+
+                let mut cfg = yanshi_animation::MotionBridgeConfig::default();
+                if let Some(v) = args.get("diff_thresh").and_then(Value::as_f64) {
+                    cfg.diff_thresh = (v as f32).clamp(2.0, 120.0);
+                }
+                if let Some(v) = args.get("feather_px").and_then(Value::as_u64) {
+                    cfg.feather_px = (v as u32).min(6);
+                }
+                if let Some(v) = args.get("min_component_area").and_then(Value::as_u64) {
+                    cfg.min_component_area = (v as usize).max(16);
+                }
+                if let Some(v) = args.get("max_components").and_then(Value::as_u64) {
+                    cfg.max_components = (v as usize).clamp(1, 8);
+                }
+                if let Some(v) = args.get("n_between").and_then(Value::as_u64) {
+                    cfg.n_between = (v as usize).min(120);
+                }
+                if let Some(v) = args.get("stride_bob_px").and_then(Value::as_f64) {
+                    cfg.stride_bob_px = (v as f32).clamp(0.0, 48.0);
+                }
+                if let Some(v) = args.get("lean_deg").and_then(Value::as_f64) {
+                    cfg.lean_deg = (v as f32).clamp(-25.0, 25.0);
+                }
+                if let Some(s) = args.get("transition_mode").and_then(Value::as_str) {
+                    cfg.blend_mode = match s {
+                        "smear_handoff" | "smear" => yanshi_animation::TransitionBlendMode::SmearHandoff,
+                        "stepped_cel" | "stepped" => yanshi_animation::TransitionBlendMode::SteppedCel,
+                        "linear" => yanshi_animation::TransitionBlendMode::Linear,
+                        _ => yanshi_animation::TransitionBlendMode::OpaqueSigmoid,
+                    };
+                }
+                if let Some(s) = args.get("anchor_mode").and_then(Value::as_str) {
+                    cfg.anchor_mode = match s {
+                        "centroid" => yanshi_animation::AnchorMode::Centroid,
+                        _ => yanshi_animation::AnchorMode::BottomCenter,
+                    };
+                }
+
+                let slices: Vec<&[u8]> = loaded_kfs.iter().map(|(_, _, px)| px.as_slice()).collect();
+                let bridged = yanshi_animation::build_sprite_bridge_sequence(&bg_rgba, w, h, &slices, &cfg);
+                let hold_start = args.get("hold_start_frames").and_then(Value::as_u64).unwrap_or(0).min(120) as usize;
+                let hold_end = args.get("hold_end_frames").and_then(Value::as_u64).unwrap_or(0).min(120) as usize;
+
+                let seq_dir = std::env::temp_dir().join(format!(
+                    "yanshi_mb_{}_{}",
+                    doc_key.replace(['/', '\\', ' '], "_"),
+                    track_id.replace(['/', '\\', ' '], "_")
+                ));
+                let _ = std::fs::remove_dir_all(&seq_dir);
+                std::fs::create_dir_all(&seq_dir).map_err(|e| {
+                    err_detail!(Degraded, format!("创建 motion_bridge 缓存目录失败: {e}"))
+                })?;
+
+                let mut out_paths: Vec<String> = Vec::with_capacity(hold_start + bridged.len() + hold_end);
+                let mut written_files: Vec<String> = Vec::with_capacity(bridged.len());
+                for (fi, frame_rgba) in bridged.iter().enumerate() {
+                    let fp = seq_dir.join(format!("f_{fi:04}.png"));
+                    let png = yanshi_render::png::encode_png_fast(w, h, frame_rgba).ok_or_else(|| {
+                        err_detail!(Degraded, "motion_bridge PNG 编码失败")
+                    })?;
+                    std::fs::write(&fp, png).map_err(|e| {
+                        err_detail!(Degraded, format!("写入 motion_bridge 帧失败: {e}"))
+                    })?;
+                    written_files.push(fp.to_string_lossy().into_owned());
+                }
+                if let Some(first) = written_files.first() {
+                    for _ in 0..hold_start {
+                        out_paths.push(first.clone());
+                    }
+                }
+                out_paths.extend(written_files.iter().cloned());
+                if let Some(last) = written_files.last() {
+                    for _ in 0..hold_end {
+                        out_paths.push(last.clone());
+                    }
+                }
+
+                let loop_mode = match args.get("loop_mode").and_then(Value::as_str).unwrap_or("hold_last") {
+                    "loop" => LoopMode::Loop,
+                    "ping_pong" | "pingpong" => LoopMode::PingPong,
+                    _ => LoopMode::HoldLast,
+                };
+                TrackKind::BitmapSequence {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    frames_dir: None,
+                    frame_paths: out_paths,
+                    hold: 1,
+                    loop_mode,
+                    start_frame_offset: 0,
+                    time_remap: None,
+                }
+            }
             "bitmap_sequence" | "image_sequence" => {
                 let frames_dir = args.get("frames_dir").and_then(Value::as_str).map(str::to_owned);
                 let frame_paths: Vec<String> = args
