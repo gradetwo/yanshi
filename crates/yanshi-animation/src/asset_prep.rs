@@ -229,7 +229,13 @@ pub fn auto_color_match_to_background(
     strength: f32,
 ) {
     let s = strength.clamp(0.0, 1.0);
-    if s <= 1e-4 || bg_w == 0 || bg_h == 0 || fg_w == 0 || fg_h == 0 {
+    if s <= 1e-4
+        || bg_w == 0
+        || bg_h == 0
+        || fg_w == 0
+        || fg_h == 0
+        || fg_rgba.len() < (fg_w as usize) * (fg_h as usize) * 4
+    {
         return;
     }
 
@@ -242,6 +248,9 @@ pub fn auto_color_match_to_background(
         let i = p * 4;
         if i + 3 >= bg_rgba.len() {
             break;
+        }
+        if bg_rgba[i + 3] < 16 {
+            continue;
         }
         let r = bg_rgba[i] as f64;
         let g = bg_rgba[i + 1] as f64;
@@ -267,7 +276,7 @@ pub fn auto_color_match_to_background(
             (hi_sum[2] / hi_cnt) as f32 / 255.0,
         ]
     } else {
-        [1.0, 0.92, 0.82]
+        [1.0, 1.0, 1.0]
     };
     let lo_rgb = if lo_cnt > 0.0 {
         [
@@ -276,7 +285,7 @@ pub fn auto_color_match_to_background(
             (lo_sum[2] / lo_cnt) as f32 / 255.0,
         ]
     } else {
-        [0.35, 0.28, 0.36]
+        [0.35, 0.35, 0.35]
     };
 
     let hi_avg = ((hi_rgb[0] + hi_rgb[1] + hi_rgb[2]) / 3.0).max(0.2);
@@ -309,30 +318,41 @@ pub fn auto_color_match_to_background(
 }
 
 pub(crate) fn resize_rgba_bilinear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
-    let mut dst = vec![0u8; (dw * dh * 4) as usize];
-    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+    let mut dst = vec![0u8; (dw as usize) * (dh as usize) * 4];
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < (sw as usize) * (sh as usize) * 4 {
         return dst;
     }
+    let sx_scale = sw as f32 / dw as f32;
+    let sy_scale = sh as f32 / dh as f32;
+    let max_sx = (sw - 1) as f32;
+    let max_sy = (sh - 1) as f32;
+    let swi = sw as usize;
+    let dwi = dw as usize;
     for y in 0..dh {
-        let fy = ((y as f32 + 0.5) * (sh as f32) / (dh as f32) - 0.5).clamp(0.0, (sh - 1) as f32);
+        let fy = ((y as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, max_sy);
         let y0 = fy.floor() as u32;
         let y1 = (y0 + 1).min(sh - 1);
         let ty = fy - y0 as f32;
+        let inv_ty = 1.0 - ty;
+        let row0 = (y0 as usize) * swi * 4;
+        let row1 = (y1 as usize) * swi * 4;
+        let dst_row = (y as usize) * dwi * 4;
         for x in 0..dw {
-            let fx = ((x as f32 + 0.5) * (sw as f32) / (dw as f32) - 0.5).clamp(0.0, (sw - 1) as f32);
+            let fx = ((x as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, max_sx);
             let x0 = fx.floor() as u32;
             let x1 = (x0 + 1).min(sw - 1);
             let tx = fx - x0 as f32;
+            let inv_tx = 1.0 - tx;
 
-            let i00 = ((y0 * sw + x0) * 4) as usize;
-            let i10 = ((y0 * sw + x1) * 4) as usize;
-            let i01 = ((y1 * sw + x0) * 4) as usize;
-            let i11 = ((y1 * sw + x1) * 4) as usize;
-            let di = ((y * dw + x) * 4) as usize;
+            let i00 = row0 + (x0 as usize) * 4;
+            let i10 = row0 + (x1 as usize) * 4;
+            let i01 = row1 + (x0 as usize) * 4;
+            let i11 = row1 + (x1 as usize) * 4;
+            let di = dst_row + (x as usize) * 4;
             for c in 0..4 {
-                let top = src[i00 + c] as f32 * (1.0 - tx) + src[i10 + c] as f32 * tx;
-                let bot = src[i01 + c] as f32 * (1.0 - tx) + src[i11 + c] as f32 * tx;
-                dst[di + c] = (top * (1.0 - ty) + bot * ty).round().clamp(0.0, 255.0) as u8;
+                let top = src[i00 + c] as f32 * inv_tx + src[i10 + c] as f32 * tx;
+                let bot = src[i01 + c] as f32 * inv_tx + src[i11 + c] as f32 * tx;
+                dst[di + c] = (top * inv_ty + bot * ty).round().clamp(0.0, 255.0) as u8;
             }
         }
     }

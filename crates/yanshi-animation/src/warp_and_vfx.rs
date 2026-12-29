@@ -206,6 +206,9 @@ fn sample_bilinear_premul(src: &[u8], w: u32, h: u32, fx: f32, fy: f32) -> [u8; 
 /// 对整张 RGBA8 图层应用 2.5D 透视投影变换。
 #[must_use]
 pub fn apply_perspective_quad(src: &[u8], w: u32, h: u32, quad: &PerspectiveQuad) -> Vec<u8> {
+    if w == 0 || h == 0 || src.len() < (w as usize) * (h as usize) * 4 {
+        return src.to_vec();
+    }
     let wf = w as f32;
     let hf = h as f32;
     let src_corners = [[0.0, 0.0], [wf, 0.0], [wf, hf], [0.0, hf]];
@@ -254,19 +257,62 @@ pub fn apply_perspective_quad(src: &[u8], w: u32, h: u32, quad: &PerspectiveQuad
     };
 
     let mut out = vec![0u8; src.len()];
-    for y in 0..h {
+    let min_x = dst_corners
+        .iter()
+        .map(|p| p[0])
+        .fold(f32::INFINITY, f32::min)
+        .floor()
+        .max(0.0)
+        .min(wf) as u32;
+    let max_x = dst_corners
+        .iter()
+        .map(|p| p[0])
+        .fold(f32::NEG_INFINITY, f32::max)
+        .ceil()
+        .max(0.0)
+        .min(wf) as u32;
+    let min_y = dst_corners
+        .iter()
+        .map(|p| p[1])
+        .fold(f32::INFINITY, f32::min)
+        .floor()
+        .max(0.0)
+        .min(hf) as u32;
+    let max_y = dst_corners
+        .iter()
+        .map(|p| p[1])
+        .fold(f32::NEG_INFINITY, f32::max)
+        .ceil()
+        .max(0.0)
+        .min(hf) as u32;
+    if min_x >= max_x || min_y >= max_y {
+        return out;
+    }
+
+    let x_start = min_x as f64 + 0.5;
+    let wi = w as usize;
+    for y in min_y..max_y {
         let yf = y as f64 + 0.5;
-        for x in 0..w {
-            let xf = x as f64 + 0.5;
-            let denom = h_inv[6] * xf + h_inv[7] * yf + h_inv[8];
-            if denom.abs() < 1e-9 {
-                continue;
+        let mut num_u = h_inv[0] * x_start + h_inv[1] * yf + h_inv[2];
+        let mut num_v = h_inv[3] * x_start + h_inv[4] * yf + h_inv[5];
+        let mut denom = h_inv[6] * x_start + h_inv[7] * yf + h_inv[8];
+        let dst_row = (y as usize) * wi * 4;
+        for x in min_x..max_x {
+            if denom.abs() >= 1e-9 {
+                let inv_d = 1.0 / denom;
+                let u = (num_u * inv_d) as f32 - 0.5;
+                let v = (num_v * inv_d) as f32 - 0.5;
+                if u >= -1.0 && v >= -1.0 && u <= wf && v <= hf {
+                    let px = sample_bilinear_premul(src, w, h, u, v);
+                    if px[3] > 0 {
+                        let off = dst_row + (x as usize) * 4;
+                        out[off..off + 4].copy_from_slice(&px);
+                    }
+                }
             }
-            let u = ((h_inv[0] * xf + h_inv[1] * yf + h_inv[2]) / denom) as f32 - 0.5;
-            let v = ((h_inv[3] * xf + h_inv[4] * yf + h_inv[5]) / denom) as f32 - 0.5;
-            let px = sample_bilinear_premul(src, w, h, u, v);
-            let off = ((y * w + x) * 4) as usize;
-            out[off..off + 4].copy_from_slice(&px);
+            num_u += h_inv[0];
+            num_v += h_inv[3];
+            denom += h_inv[6];
         }
     }
     out
@@ -319,7 +365,7 @@ fn sample_mesh_offsets(warp: &MeshWarp, frame: f32) -> Vec<[f32; 2]> {
 /// 对整张 RGBA8 图层应用 2D 网格自由变形（支持随时间关键帧插值）。
 #[must_use]
 pub fn apply_mesh_warp(src: &[u8], w: u32, h: u32, warp: &MeshWarp, frame: f32) -> Vec<u8> {
-    if warp.keyframes.is_empty() {
+    if warp.keyframes.is_empty() || w == 0 || h == 0 || src.len() < (w as usize) * (h as usize) * 4 {
         return src.to_vec();
     }
     let cols = warp.cols.max(1) as usize;
@@ -332,27 +378,38 @@ pub fn apply_mesh_warp(src: &[u8], w: u32, h: u32, warp: &MeshWarp, frame: f32) 
     let stride = cols + 1;
     let wf = (w.max(1) - 1).max(1) as f32;
     let hf = (h.max(1) - 1).max(1) as f32;
+    let wi = w as usize;
     let mut out = vec![0u8; src.len()];
 
+    // 预计算水平列索引与 Hermite 权重，避免每行重复计算
+    let mut x_lut = Vec::with_capacity(wi);
+    let cols_scale = cols as f32 / wf;
+    for x in 0..w {
+        let u_norm = x as f32 * cols_scale;
+        let c0 = (u_norm.floor() as usize).min(cols - 1);
+        let tx = (u_norm - c0 as f32).clamp(0.0, 1.0);
+        let sx = tx * tx * (3.0 - 2.0 * tx);
+        x_lut.push((c0, sx));
+    }
+
+    let rows_scale = rows as f32 / hf;
     for y in 0..h {
-        let v_norm = (y as f32 / hf) * rows as f32;
+        let v_norm = y as f32 * rows_scale;
         let r0 = (v_norm.floor() as usize).min(rows - 1);
-        let r1 = r0 + 1;
         let ty = (v_norm - r0 as f32).clamp(0.0, 1.0);
         // 平滑 Hermite 权重避免网格折痕
         let sy = ty * ty * (3.0 - 2.0 * ty);
+        let r0_row = r0 * stride;
+        let r1_row = (r0 + 1) * stride;
+        let yf = y as f32;
+        let dst_row = (y as usize) * wi * 4;
 
-        for x in 0..w {
-            let u_norm = (x as f32 / wf) * cols as f32;
-            let c0 = (u_norm.floor() as usize).min(cols - 1);
+        for (x, &(c0, sx)) in x_lut.iter().enumerate() {
             let c1 = c0 + 1;
-            let tx = (u_norm - c0 as f32).clamp(0.0, 1.0);
-            let sx = tx * tx * (3.0 - 2.0 * tx);
-
-            let o00 = offsets[r0 * stride + c0];
-            let o10 = offsets[r0 * stride + c1];
-            let o01 = offsets[r1 * stride + c0];
-            let o11 = offsets[r1 * stride + c1];
+            let o00 = offsets[r0_row + c0];
+            let o10 = offsets[r0_row + c1];
+            let o01 = offsets[r1_row + c0];
+            let o11 = offsets[r1_row + c1];
 
             let dx0 = o00[0] + (o10[0] - o00[0]) * sx;
             let dx1 = o01[0] + (o11[0] - o01[0]) * sx;
@@ -363,9 +420,11 @@ pub fn apply_mesh_warp(src: &[u8], w: u32, h: u32, warp: &MeshWarp, frame: f32) 
             let dy = dy0 + (dy1 - dy0) * sy;
 
             // 逆向位移采样：正向偏移 dx 表示图像向 +dx 移动
-            let px = sample_bilinear_premul(src, w, h, x as f32 - dx, y as f32 - dy);
-            let off = ((y * w + x) * 4) as usize;
-            out[off..off + 4].copy_from_slice(&px);
+            let px = sample_bilinear_premul(src, w, h, x as f32 - dx, yf - dy);
+            if px[3] > 0 {
+                let off = dst_row + x * 4;
+                out[off..off + 4].copy_from_slice(&px);
+            }
         }
     }
     out
@@ -410,17 +469,52 @@ pub fn rasterize_volumetric_rays(
         beams.push((ang_off, width_rad.max(0.01), amp * shimmer));
     }
 
+    let wi = w as usize;
+    let hi = h as usize;
     let base_a = (f32::from(p.color[3]) / 255.0) * p.intensity.clamp(0.0, 2.5);
-    let cr = f32::from(p.color[0]);
-    let cg = f32::from(p.color[1]);
-    let cb = f32::from(p.color[2]);
+    if wi == 0 || hi == 0 || buf.len() < wi * hi * 4 || base_a <= 1e-4 {
+        return;
+    }
+    let cr_u8 = p.color[0];
+    let cg_u8 = p.color[1];
+    let cb_u8 = p.color[2];
 
-    for y in 0..h {
+    // 预计算 1D 角度光束强度查找表，将内循环中最多 48 次 exp() 降至 1 次线性查表
+    const ANG_LUT_N: usize = 1024;
+    let max_ang = half_spread * 1.15;
+    let inv_env_span = 1.0 / (half_spread * 1.05).max(1e-4);
+    let mut beam_lut = [0.0f32; ANG_LUT_N];
+    for i in 0..ANG_LUT_N {
+        let frac = (i as f32) / ((ANG_LUT_N - 1) as f32);
+        let diff = (frac * 2.0 - 1.0) * max_ang;
+        let t_env = diff.abs() * inv_env_span;
+        let env = (1.0 - t_env * t_env).max(0.0);
+        let mut beam_sum = 0.14 * env; // 柔和底光雾
+        for &(b_ang, b_w, b_amp) in &beams {
+            let d_ang = (diff - b_ang) / b_w;
+            if d_ang.abs() < 3.0 {
+                beam_sum += (-0.5 * d_ang * d_ang).exp() * b_amp * 0.55;
+            }
+        }
+        beam_lut[i] = beam_sum;
+    }
+
+    let inv_len = 1.0 / len;
+    let len_sq = len * len;
+    let lut_scale = ((ANG_LUT_N - 1) as f32) / (2.0 * max_ang).max(1e-5);
+    let min_x = (p.origin_x - len).floor().max(0.0).min(w as f32) as u32;
+    let max_x = (p.origin_x + len).ceil().max(0.0).min(w as f32) as u32;
+    let min_y = (p.origin_y - len).floor().max(0.0).min(h as f32) as u32;
+    let max_y = (p.origin_y + len).ceil().max(0.0).min(h as f32) as u32;
+
+    for y in min_y..max_y {
         let dy = y as f32 - p.origin_y;
-        for x in 0..w {
+        let dy2 = dy * dy;
+        let dst_row = (y as usize) * wi * 4;
+        for x in min_x..max_x {
             let dx = x as f32 - p.origin_x;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist > len || dist < 1.0 {
+            let dist_sq = dx * dx + dy2;
+            if dist_sq > len_sq || dist_sq < 1.0 {
                 continue;
             }
             let ang = dy.atan2(dx);
@@ -431,35 +525,31 @@ pub fn rasterize_volumetric_rays(
             while diff < -std::f32::consts::PI {
                 diff += std::f32::consts::TAU;
             }
-            if diff.abs() > half_spread * 1.15 {
+            if diff.abs() > max_ang {
                 continue;
             }
 
-            // 径向距离衰减（近光源柔和过渡，远端平方衰减）
-            let d_norm = dist / len;
-            let radial = (1.0 - d_norm).powf(1.6) * (dist / 24.0).min(1.0);
-            // 整体扇形包络
-            let env = (1.0 - (diff.abs() / (half_spread * 1.05)).powf(2.0)).max(0.0);
-
-            let mut beam_sum = 0.14 * env; // 柔和底光雾
-            for &(b_ang, b_w, b_amp) in &beams {
-                let d_ang = (diff - b_ang) / b_w;
-                if d_ang.abs() < 3.0 {
-                    beam_sum += (-0.5 * d_ang * d_ang).exp() * b_amp * 0.55;
-                }
-            }
+            let dist = dist_sq.sqrt();
+            // 径向距离衰减（近光源柔和过渡，远端幂次衰减）
+            let d_norm = dist * inv_len;
+            let radial = (1.0 - d_norm).powf(1.6) * (dist * (1.0 / 24.0)).min(1.0);
+            let lut_f = ((diff + max_ang) * lut_scale).clamp(0.0, (ANG_LUT_N - 1) as f32);
+            let idx0 = lut_f as usize;
+            let idx1 = (idx0 + 1).min(ANG_LUT_N - 1);
+            let frac = lut_f - idx0 as f32;
+            let beam_sum = beam_lut[idx0] + (beam_lut[idx1] - beam_lut[idx0]) * frac;
 
             let alpha = (beam_sum * radial * base_a).clamp(0.0, 1.0);
             if alpha < 0.004 {
                 continue;
             }
-            let off = ((y * w + x) * 4) as usize;
+            let off = dst_row + (x as usize) * 4;
             // 叠加写入透明缓冲，后续由轨道 BlendMode::Add/Screen 合成
             let a_u8 = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
             if a_u8 > buf[off + 3] {
-                buf[off] = cr.round().clamp(0.0, 255.0) as u8;
-                buf[off + 1] = cg.round().clamp(0.0, 255.0) as u8;
-                buf[off + 2] = cb.round().clamp(0.0, 255.0) as u8;
+                buf[off] = cr_u8;
+                buf[off + 1] = cg_u8;
+                buf[off + 2] = cb_u8;
                 buf[off + 3] = a_u8;
             }
         }
@@ -468,6 +558,8 @@ pub fn rasterize_volumetric_rays(
     // 空气尘埃粒子（沿光束缓慢飘浮）
     if p.dust_strength > 0.01 {
         let mote_count = (40.0 * p.dust_strength.clamp(0.0, 1.5)) as u32;
+        let wf = w as f32;
+        let hf = h as f32;
         for i in 0..mote_count {
             let r1 = hash_u64(p.seed ^ (u64::from(i) * 0x12345679 + 11));
             let r2 = hash_u64(p.seed ^ (u64::from(i) * 0x87654321 + 23));
@@ -479,21 +571,30 @@ pub fn rasterize_volumetric_rays(
             let mx = p.origin_x + ang.cos() * dist + drift_x;
             let my = p.origin_y + ang.sin() * dist + drift_y;
             let radius = 1.2 + 2.2 * r3;
+            if mx + radius < 0.0 || mx - radius >= wf || my + radius < 0.0 || my - radius >= hf {
+                continue;
+            }
             let fade = (0.45 + 0.55 * (t_sec * 2.5 + r1 * 6.28).sin()) * p.dust_strength.min(1.0);
             let x0 = (mx - radius - 1.0).floor().max(0.0) as u32;
             let x1 = (mx + radius + 1.0).ceil().min(w.saturating_sub(1) as f32) as u32;
             let y0 = (my - radius - 1.0).floor().max(0.0) as u32;
             let y1 = (my + radius + 1.0).ceil().min(h.saturating_sub(1) as f32) as u32;
+            let r_sq = radius * radius;
+            let inv_r = 1.0 / radius;
             for yy in y0..=y1 {
+                let ddy = yy as f32 - my;
+                let ddy2 = ddy * ddy;
+                let row = (yy as usize) * wi * 4;
                 for xx in x0..=x1 {
-                    let dd = ((xx as f32 - mx).powi(2) + (yy as f32 - my).powi(2)).sqrt();
-                    if dd <= radius {
-                        let cov = (1.0 - dd / radius).powf(1.5) * fade * 0.85;
-                        let off = ((yy * w + xx) * 4) as usize;
+                    let ddx = xx as f32 - mx;
+                    let dd2 = ddx * ddx + ddy2;
+                    if dd2 <= r_sq {
+                        let cov = (1.0 - dd2.sqrt() * inv_r).powf(1.5) * fade * 0.85;
+                        let off = row + (xx as usize) * 4;
                         let new_a = (f32::from(buf[off + 3]) + cov * 255.0).min(255.0) as u8;
-                        buf[off] = p.color[0];
-                        buf[off + 1] = p.color[1];
-                        buf[off + 2] = p.color[2];
+                        buf[off] = cr_u8;
+                        buf[off + 1] = cg_u8;
+                        buf[off + 2] = cb_u8;
                         buf[off + 3] = new_a;
                     }
                 }
