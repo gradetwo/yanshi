@@ -505,7 +505,21 @@ pub fn apply_line_boil_in_place(
     let bx1 = (max_x + pad).min(wi);
     let by1 = (max_y + pad).min(hi);
 
-    let src = buf.to_vec();
+    // 仅拷贝采样可能覆盖到的局部 ROI，避免小主体触发整画布 8MB 堆拷贝
+    let s_pad = pad;
+    let sx0 = bx0.saturating_sub(s_pad);
+    let sy0 = by0.saturating_sub(s_pad);
+    let sx1 = (bx1 + s_pad).min(wi);
+    let sy1 = (by1 + s_pad).min(hi);
+    let sw = sx1 - sx0;
+    let sh = sy1 - sy0;
+    let mut roi_src = vec![0u8; sw * sh * 4];
+    for ry in 0..sh {
+        let src_start = ((sy0 + ry) * wi + sx0) * 4;
+        let dst_start = ry * sw * 4;
+        roi_src[dst_start..dst_start + sw * 4].copy_from_slice(&buf[src_start..src_start + sw * 4]);
+    }
+
     let phase_x = (hash_u64(step.wrapping_mul(0x9E37_79B9) ^ 0x1234_5678) & 0xFFFF) as f32 * 0.001;
     let phase_y = (hash_u64(step.wrapping_mul(0xBF58_476D) ^ 0x8765_4321) & 0xFFFF) as f32 * 0.001;
 
@@ -525,51 +539,52 @@ pub fn apply_line_boil_in_place(
         sin_y.push((fy * 0.08 + phase_x).sin());
     }
 
+    let max_lx = (sw - 1) as f32;
+    let max_ly = (sh - 1) as f32;
     for (yi, y) in (by0..by1).enumerate() {
-        let fy = y as f32;
+        let ly = (y - sy0) as f32;
         let cy = cos_y[yi];
         let sy_t = sin_y[yi];
         let row = y * wi * 4;
+        let roi_row = (y - sy0) * sw * 4;
         for (xi, x) in (bx0..bx1).enumerate() {
-            let off = row + x * 4;
-            if src[off + 3] == 0
-                && src[(row + (x + 2).min(wi - 1) * 4) + 3] == 0
-                && src[(row + x.saturating_sub(2) * 4) + 3] == 0
+            let lx = x - sx0;
+            let roff = roi_row + lx * 4;
+            if roi_src[roff + 3] == 0
+                && roi_src[roi_row + (lx + 2).min(sw - 1) * 4 + 3] == 0
+                && roi_src[roi_row + lx.saturating_sub(2) * 4 + 3] == 0
             {
                 continue;
             }
-            let fx = x as f32;
+            let off = row + x * 4;
             let dx = sin_x[xi] * cy;
             let dy = cos_x[xi] * sy_t;
-            let sx = (fx + dx).clamp(0.0, (wi - 1) as f32);
-            let sy = (fy + dy).clamp(0.0, (hi - 1) as f32);
+            let sx = (lx as f32 + dx).clamp(0.0, max_lx);
+            let sy = (ly + dy).clamp(0.0, max_ly);
             let x0 = sx.floor() as usize;
             let y0 = sy.floor() as usize;
-            let x1 = (x0 + 1).min(wi - 1);
-            let y1 = (y0 + 1).min(hi - 1);
+            let x1 = (x0 + 1).min(sw - 1);
+            let y1 = (y0 + 1).min(sh - 1);
             let wx = sx - x0 as f32;
             let wy = sy - y0 as f32;
-            let i00 = (y0 * wi + x0) * 4;
-            let i10 = (y0 * wi + x1) * 4;
-            let i01 = (y1 * wi + x0) * 4;
-            let i11 = (y1 * wi + x1) * 4;
-            let w00 = (1.0 - wx) * (1.0 - wy);
-            let w10 = wx * (1.0 - wy);
-            let w01 = (1.0 - wx) * wy;
-            let w11 = wx * wy;
-            let a = src[i00 + 3] as f32 * w00
-                + src[i10 + 3] as f32 * w10
-                + src[i01 + 3] as f32 * w01
-                + src[i11 + 3] as f32 * w11;
+            let i00 = (y0 * sw + x0) * 4;
+            let i10 = (y0 * sw + x1) * 4;
+            let i01 = (y1 * sw + x0) * 4;
+            let i11 = (y1 * sw + x1) * 4;
+            let a00 = roi_src[i00 + 3] as f32 * ((1.0 - wx) * (1.0 - wy));
+            let a10 = roi_src[i10 + 3] as f32 * (wx * (1.0 - wy));
+            let a01 = roi_src[i01 + 3] as f32 * ((1.0 - wx) * wy);
+            let a11 = roi_src[i11 + 3] as f32 * (wx * wy);
+            let a = a00 + a10 + a01 + a11;
             if a <= 0.5 {
                 buf[off..off + 4].fill(0);
             } else {
                 let inv_a = 1.0 / a;
                 for c in 0..3 {
-                    let pm = src[i00 + c] as f32 * src[i00 + 3] as f32 * w00
-                        + src[i10 + c] as f32 * src[i10 + 3] as f32 * w10
-                        + src[i01 + c] as f32 * src[i01 + 3] as f32 * w01
-                        + src[i11 + c] as f32 * src[i11 + 3] as f32 * w11;
+                    let pm = roi_src[i00 + c] as f32 * a00
+                        + roi_src[i10 + c] as f32 * a10
+                        + roi_src[i01 + c] as f32 * a01
+                        + roi_src[i11 + c] as f32 * a11;
                     buf[off + c] = (pm * inv_a).clamp(0.0, 255.0).round() as u8;
                 }
                 buf[off + 3] = a.clamp(0.0, 255.0).round() as u8;
