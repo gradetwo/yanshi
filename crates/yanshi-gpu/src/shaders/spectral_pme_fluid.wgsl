@@ -278,7 +278,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // 5. 表层自由浅水动量隐式阻尼更新（用于下一步的对称面通量）
-    let max_v = 0.45 * u.dx_mm / max(dt, 1e-5);
+    let max_v = 0.22 * u.dx_mm / max(dt, 1e-5);
     var ux: f32 = 0.0;
     var uy: f32 = 0.0;
     if (h_new >= 1e-6) {

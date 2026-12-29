@@ -489,6 +489,15 @@ impl<'a> ToolContext<'a> {
             }
         }
         let mut phases = CommitPhases::default();
+        let history_target = if matches!(kind, AtomKind::Revert | AtomKind::Reapply) {
+            atom.payload
+                .get("target")
+                .or_else(|| atom.payload.get("atom_id"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        } else {
+            None
+        };
         let result = match self.changeset.clone() {
             Some(changeset) => {
                 let mut results = self.workspace.commit_changeset_timed(
@@ -509,6 +518,29 @@ impl<'a> ToolContext<'a> {
                 &mut phases,
             )?,
         };
+        if let Some(target_id) = history_target {
+            if let Some(doc) = self.workspace.document(&self.doc_id) {
+                if let Some(target_seq) = doc
+                    .log()
+                    .atoms()
+                    .iter()
+                    .find(|a| a.id == target_id)
+                    .map(|a| a.seq)
+                {
+                    match kind {
+                        AtomKind::Revert => {
+                            rollback_wetness_to_seq(&self.doc_id, target_seq.saturating_sub(1));
+                            rollback_ink_dip_to_seq(&self.doc_id, target_seq.saturating_sub(1));
+                        }
+                        AtomKind::Reapply => {
+                            restore_wetness_to_seq(&self.doc_id, target_seq);
+                            restore_ink_dip_to_seq(&self.doc_id, target_seq);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         self.timings.absorb_commit(&phases);
         Ok(result)
     }

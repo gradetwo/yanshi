@@ -1155,8 +1155,10 @@ impl SpectralInkWorld {
             }
             self.bake_missing_substrates(&needed_subs);
 
-            // 若走 GPU 路径，先按槽位对齐方式预分配即将渗入的边界邻瓦片，再单次提交多步 GPU 驻留演进
-            if !matches!(self.backend_preference, ComputeBackendPreference::ForceCpu) {
+            // 若走 GPU 路径且未被干湿带钉扎旁路，先按槽位对齐方式预分配即将渗入的边界邻瓦片，再单次提交多步 GPU 驻留演进
+            if !matches!(self.backend_preference, ComputeBackendPreference::ForceCpu)
+                && !uniforms.is_dry_band_pinning()
+            {
                 for &(nc, slots) in &border_spawns {
                     if !self.fluids.contains_key(&nc) {
                         let ft = self.ensure_fluid_tile(nc);

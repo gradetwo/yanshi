@@ -719,6 +719,50 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             payload["patches"] = Value::Array(patches.clone());
         }
     }
+    if mode != "new" {
+        let state = document_state(ctx)?;
+        if let Some(existing) = state.masks.get(&mask_id) {
+            if existing.is_deleted() {
+                return Err(crate::tools::err_detail!(
+                    PreconditionFailed,
+                    format!("蒙版 {mask_id} 已删除，无法 mode={mode}")
+                ));
+            }
+            let old_json = existing.shape.clone();
+            let new_json = shape.clone();
+            if let Some((bbox, blob_hash, png_len)) =
+                merge_selection_shapes(ctx, &old_json, &new_json, &mode)?
+            {
+                let merged_shape = json!({
+                    "kind": "bitmap",
+                    "bbox": [bbox[0], bbox[1], bbox[2], bbox[3]],
+                    "blob": blob_hash,
+                });
+                payload["shape"] = merged_shape;
+                payload["merged_from"] = json!(mode);
+                payload["merged_bytes"] = json!(png_len);
+                let mut blobs_vec: Vec<String> = payload
+                    .get("refs")
+                    .and_then(|r| r.get("blobs"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !blobs_vec.contains(&blob_hash) {
+                    blobs_vec.push(blob_hash);
+                }
+                payload["refs"] = json!({ "blobs": blobs_vec });
+            } else {
+                crate::tools::bail_invalid!(
+                    "mode={mode} 的合并结果是**空蒙版**（两个形状没有重叠或都是空的）⇒ 没有可提交的蒙版。若你要的是清空，请用 delete_mask。"
+                );
+            }
+        }
+    }
     let result = ctx.commit(AtomKind::CreateMask, payload)?;
     let region = region_of(&result);
     finish_mutation(ctx, &result, region)
