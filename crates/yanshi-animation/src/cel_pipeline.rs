@@ -137,10 +137,10 @@ pub struct CelCompositeOptions {
 }
 
 fn default_bounce_rgb() -> [u8; 3] {
-    [168, 208, 96]
+    [220, 218, 210]
 }
 fn default_shadow_tint() -> [u8; 3] {
-    [32, 56, 38]
+    [38, 42, 52]
 }
 
 fn default_max_glide_hold() -> u32 {
@@ -360,32 +360,38 @@ pub fn build_xsheet_waypoints(
         .collect()
 }
 
-fn process_single_cell(
-    cell: &[u8],
-    cw: usize,
-    ch: usize,
-    cfg: &CelSheetSliceConfig,
-) -> Option<AlignedCel> {
-    let n = cw * ch;
+
+/// 通用纸底抠图与封闭孔洞清理辅助函数（供赛璐珞原画表 `process_single_cell` 与前景 BOOK `key_white_bg_rgba` 复用）：
+/// 1. 四边外边界漫水填充近白纸底（保护角色内部带阴影的白衣、白袜、高光）；
+/// 2. 自动采样外圈真实底纸色 `(bg_r, bg_g, bg_b)`（兼容纯白与微暖/微冷纸底）；
+/// 3. 按 `L_inf` 色差清除手臂/双腿/草叶间封闭的纸底孔洞，并向邻接近白抗锯齿边扩张 1px；
+/// 4. 返回 `(alpha_mask, sampled_bg_rgb)` 供后续按真实底纸色反解边缘白边光晕。
+fn compute_paper_matte_alpha(
+    rgba: &[u8],
+    w: usize,
+    h: usize,
+    white_thresh: u8,
+    max_sat: u8,
+) -> (Vec<bool>, [f32; 3]) {
+    let n = w * h;
     let mut is_white = vec![false; n];
     for i in 0..n {
         let p = i * 4;
-        let r = cell[p];
-        let g = cell[p + 1];
-        let b = cell[p + 2];
+        let r = rgba[p];
+        let g = rgba[p + 1];
+        let b = rgba[p + 2];
         let mn = r.min(g).min(b);
         let mx = r.max(g).max(b);
-        if cell[p + 3] < 20 || (mn >= cfg.white_thresh && mx - mn <= cfg.max_sat) {
+        if rgba[p + 3] < 20 || (mn >= white_thresh && mx - mn <= max_sat) {
             is_white[i] = true;
         }
     }
 
-    // 仅从四条外边界漫水填充背景白 -> 100% 保护角色内部白色围裙、白袜、高光
     let mut is_bg = vec![false; n];
-    let mut q: VecDeque<usize> = VecDeque::new();
-    for x in 0..cw {
+    let mut q: VecDeque<usize> = VecDeque::with_capacity(w * 2 + h * 2);
+    for x in 0..w {
         let top = x;
-        let bot = (ch - 1) * cw + x;
+        let bot = (h - 1) * w + x;
         if is_white[top] && !is_bg[top] {
             is_bg[top] = true;
             q.push_back(top);
@@ -395,9 +401,9 @@ fn process_single_cell(
             q.push_back(bot);
         }
     }
-    for y in 0..ch {
-        let left = y * cw;
-        let right = y * cw + (cw - 1);
+    for y in 0..h {
+        let left = y * w;
+        let right = y * w + (w - 1);
         if is_white[left] && !is_bg[left] {
             is_bg[left] = true;
             q.push_back(left);
@@ -408,142 +414,152 @@ fn process_single_cell(
         }
     }
     while let Some(idx) = q.pop_front() {
-        let y = idx / cw;
-        let x = idx % cw;
-        if x > 0 {
-            let ni = idx - 1;
-            if is_white[ni] && !is_bg[ni] {
-                is_bg[ni] = true;
-                q.push_back(ni);
-            }
-        }
-        if x + 1 < cw {
-            let ni = idx + 1;
-            if is_white[ni] && !is_bg[ni] {
-                is_bg[ni] = true;
-                q.push_back(ni);
-            }
-        }
-        if y > 0 {
-            let ni = idx - cw;
-            if is_white[ni] && !is_bg[ni] {
-                is_bg[ni] = true;
-                q.push_back(ni);
-            }
-        }
-        if y + 1 < ch {
-            let ni = idx + cw;
-            if is_white[ni] && !is_bg[ni] {
-                is_bg[ni] = true;
-                q.push_back(ni);
+        let y = idx / w;
+        let x = idx % w;
+        for (nx, ny) in [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ] {
+            if nx < w && ny < h {
+                let ni = ny * w + nx;
+                if is_white[ni] && !is_bg[ni] {
+                    is_bg[ni] = true;
+                    q.push_back(ni);
+                }
             }
         }
     }
 
-    // 清除手臂/帽檐/双腿围成的封闭背景纸底空洞：
-    // 1. 直接从外圈漫水区采样真实底纸色 (bg_r, bg_g, bg_b)（兼容纯白 #FFFFFF 与微暖纸底 #FAF9F6）；
-    // 2. 对比封闭白区与真实底纸的 L_inf 色差，彻底清除两腿/臂弯间 100% 纸底空洞，同时保护带阴影折痕的白围裙与白袜；
-    // 3. 清除空洞后向邻接近白抗锯齿边扩张 1px，避免腿缝内侧留白边。
-    {
-        let (mut sr, mut sg, mut sb, mut scnt) = (0u64, 0u64, 0u64, 0u64);
-        for i in (0..n).step_by(4) {
-            if is_bg[i] && cell[i * 4 + 3] >= 200 {
-                sr += cell[i * 4] as u64;
-                sg += cell[i * 4 + 1] as u64;
-                sb += cell[i * 4 + 2] as u64;
-                scnt += 1;
-            }
+    // 从外圈漫水区采样真实底纸色（回退至 254,254,254）
+    let (mut sr, mut sg, mut sb, mut scnt) = (0u64, 0u64, 0u64, 0u64);
+    let step = (n / 4096).max(1);
+    for i in (0..n).step_by(step) {
+        if is_bg[i] && rgba[i * 4 + 3] >= 200 {
+            sr += rgba[i * 4] as u64;
+            sg += rgba[i * 4 + 1] as u64;
+            sb += rgba[i * 4 + 2] as u64;
+            scnt += 1;
         }
-        let (bg_r, bg_g, bg_b) = if scnt > 0 {
-            ((sr / scnt) as i16, (sg / scnt) as i16, (sb / scnt) as i16)
-        } else {
-            (254i16, 254i16, 254i16)
-        };
-        let bg_luma = ((bg_r + bg_g + bg_b) / 3) as u64;
+    }
+    let (bg_r, bg_g, bg_b) = if scnt > 0 {
+        ((sr / scnt) as i16, (sg / scnt) as i16, (sb / scnt) as i16)
+    } else {
+        (254i16, 254i16, 254i16)
+    };
+    let bg_luma = ((bg_r + bg_g + bg_b) / 3) as u64;
 
-        let mut vis_w = vec![false; n];
-        let mut removed_holes: Vec<usize> = Vec::new();
-        for start in 0..n {
-            if vis_w[start] || is_bg[start] {
-                continue;
-            }
-            let sp = start * 4;
-            let dr = (cell[sp] as i16 - bg_r).abs();
-            let dg = (cell[sp + 1] as i16 - bg_g).abs();
-            let db = (cell[sp + 2] as i16 - bg_b).abs();
-            if dr.max(dg).max(db) > 8 {
-                continue;
-            }
-            vis_w[start] = true;
-            q.clear();
-            q.push_back(start);
-            let mut hole = Vec::new();
-            let mut sum_luma = 0u64;
-            let mut close_cnt = 0usize;
-            while let Some(idx) = q.pop_front() {
-                hole.push(idx);
-                let pp = idx * 4;
-                let r = cell[pp] as i16;
-                let g = cell[pp + 1] as i16;
-                let b = cell[pp + 2] as i16;
-                sum_luma += ((r + g + b) / 3) as u64;
-                if (r - bg_r).abs().max((g - bg_g).abs()).max((b - bg_b).abs()) <= 6 {
-                    close_cnt += 1;
-                }
-                let y = idx / cw;
-                let x = idx % cw;
-                for (nx, ny) in [
-                    (x.wrapping_sub(1), y),
-                    (x + 1, y),
-                    (x, y.wrapping_sub(1)),
-                    (x, y + 1),
-                ] {
-                    if nx < cw && ny < ch {
-                        let ni = ny * cw + nx;
-                        if !vis_w[ni] && !is_bg[ni] {
-                            let np = ni * 4;
-                            let ndr = (cell[np] as i16 - bg_r).abs();
-                            let ndg = (cell[np + 1] as i16 - bg_g).abs();
-                            let ndb = (cell[np + 2] as i16 - bg_b).abs();
-                            if ndr.max(ndg).max(ndb) <= 9 {
-                                vis_w[ni] = true;
-                                q.push_back(ni);
-                            }
-                        }
-                    }
-                }
-            }
-            // 面积适中且 72%+ 像素紧密匹配真实外底纸色的封闭区域判定为腿缝/臂弯背景空洞
-            if hole.len() >= 16 && hole.len() <= (n / 8) {
-                let avg = sum_luma / hole.len() as u64;
-                if avg + 5 >= bg_luma && close_cnt * 100 >= hole.len() * 72 {
-                    for idx in hole {
-                        is_bg[idx] = true;
-                        removed_holes.push(idx);
-                    }
-                }
-            }
+    // 封闭背景纸底空洞清除（腿缝/臂弯/草叶孔隙）
+    let mut vis_w = vec![false; n];
+    let mut removed_holes: Vec<usize> = Vec::new();
+    let max_hole = n / 8;
+    for start in 0..n {
+        if vis_w[start] || is_bg[start] {
+            continue;
         }
-        // 清除孔洞后向邻接近白抗锯齿边扩张 1px，彻底消除腿缝内侧浅白残边
-        for idx in removed_holes {
-            let y = idx / cw;
-            let x = idx % cw;
+        let sp = start * 4;
+        let dr = (rgba[sp] as i16 - bg_r).abs();
+        let dg = (rgba[sp + 1] as i16 - bg_g).abs();
+        let db = (rgba[sp + 2] as i16 - bg_b).abs();
+        if dr.max(dg).max(db) > 8 {
+            continue;
+        }
+        vis_w[start] = true;
+        q.clear();
+        q.push_back(start);
+        let mut hole = Vec::new();
+        let mut sum_luma = 0u64;
+        let mut close_cnt = 0usize;
+        while let Some(idx) = q.pop_front() {
+            hole.push(idx);
+            let pp = idx * 4;
+            let r = rgba[pp] as i16;
+            let g = rgba[pp + 1] as i16;
+            let b = rgba[pp + 2] as i16;
+            sum_luma += ((r + g + b) / 3) as u64;
+            if (r - bg_r).abs().max((g - bg_g).abs()).max((b - bg_b).abs()) <= 6 {
+                close_cnt += 1;
+            }
+            let y = idx / w;
+            let x = idx % w;
             for (nx, ny) in [
                 (x.wrapping_sub(1), y),
                 (x + 1, y),
                 (x, y.wrapping_sub(1)),
                 (x, y + 1),
             ] {
-                if nx < cw && ny < ch {
-                    let ni = ny * cw + nx;
-                    if !is_bg[ni] && is_white[ni] {
-                        is_bg[ni] = true;
+                if nx < w && ny < h {
+                    let ni = ny * w + nx;
+                    if !vis_w[ni] && !is_bg[ni] {
+                        let np = ni * 4;
+                        let ndr = (rgba[np] as i16 - bg_r).abs();
+                        let ndg = (rgba[np + 1] as i16 - bg_g).abs();
+                        let ndb = (rgba[np + 2] as i16 - bg_b).abs();
+                        if ndr.max(ndg).max(ndb) <= 9 {
+                            vis_w[ni] = true;
+                            q.push_back(ni);
+                        }
                     }
+                }
+            }
+        }
+        if hole.len() >= 16 && hole.len() <= max_hole {
+            let avg = sum_luma / hole.len() as u64;
+            if avg + 5 >= bg_luma && close_cnt * 100 >= hole.len() * 72 {
+                for idx in hole {
+                    is_bg[idx] = true;
+                    removed_holes.push(idx);
+                }
+            }
+        }
+    }
+    // 向邻接近白抗锯齿边扩张 1px，避免孔洞内侧留浅白边
+    for idx in removed_holes {
+        let y = idx / w;
+        let x = idx % w;
+        for (nx, ny) in [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ] {
+            if nx < w && ny < h {
+                let ni = ny * w + nx;
+                if !is_bg[ni] && is_white[ni] {
+                    is_bg[ni] = true;
                 }
             }
         }
     }
 
+    (is_bg, [bg_r as f32, bg_g as f32, bg_b as f32])
+}
+
+/// 按真实采样底纸色反解边缘抗锯齿白边光晕：`C_true = (C_obs - (1-a) * C_bg) / a`。
+#[inline]
+fn decontaminate_edge_rgb(r: u8, g: u8, b: u8, a_u8: u8, bg_rgb: [f32; 3]) -> [u8; 3] {
+    if a_u8 <= 8 || a_u8 >= 245 {
+        return [r, g, b];
+    }
+    let a = (a_u8 as f32 / 255.0).max(0.28);
+    let inv = 1.0 - a;
+    [
+        ((r as f32 - inv * bg_rgb[0]) / a).clamp(0.0, 255.0) as u8,
+        ((g as f32 - inv * bg_rgb[1]) / a).clamp(0.0, 255.0) as u8,
+        ((b as f32 - inv * bg_rgb[2]) / a).clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn process_single_cell(
+    cell: &[u8],
+    cw: usize,
+    ch: usize,
+    cfg: &CelSheetSliceConfig,
+) -> Option<AlignedCel> {
+    let n = cw * ch;
+    let mut q: VecDeque<usize> = VecDeque::new();
+    let (is_bg, bg_rgb) = compute_paper_matte_alpha(cell, cw, ch, cfg.white_thresh, cfg.max_sat);
     let mut fg: Vec<u8> = is_bg.iter().map(|&b| if b { 0 } else { 255 }).collect();
 
     // 连通域清除触碰左右边界的孤立细小碎边
@@ -561,7 +577,7 @@ fn process_single_cell(
             comp.push(idx);
             let y = idx / cw;
             let x = idx % cw;
-            if x <= 1 || x + 2 >= cw || y <= 1 {
+            if x <= 1 || x + 2 >= cw || y <= 1 || y + 2 >= ch {
                 touches_side = true;
             }
             let y0 = y.saturating_sub(1);
@@ -639,17 +655,14 @@ fn process_single_cell(
             let si = (min_y + oy) * cw + (min_x + ox);
             let di = (oy * out_w as usize + ox) * 4;
             let a_u8 = fg[si];
-            if cfg.defringe && a_u8 > 8 && a_u8 < 245 {
-                let a = (a_u8 as f32 / 255.0).max(0.28);
-                let inv = 1.0 - a;
-                rgba[di] = ((cell[si * 4] as f32 - inv * 255.0) / a).clamp(0.0, 255.0) as u8;
-                rgba[di + 1] = ((cell[si * 4 + 1] as f32 - inv * 255.0) / a).clamp(0.0, 255.0) as u8;
-                rgba[di + 2] = ((cell[si * 4 + 2] as f32 - inv * 255.0) / a).clamp(0.0, 255.0) as u8;
+            let rgb = if cfg.defringe {
+                decontaminate_edge_rgb(cell[si * 4], cell[si * 4 + 1], cell[si * 4 + 2], a_u8, bg_rgb)
             } else {
-                rgba[di] = cell[si * 4];
-                rgba[di + 1] = cell[si * 4 + 1];
-                rgba[di + 2] = cell[si * 4 + 2];
-            }
+                [cell[si * 4], cell[si * 4 + 1], cell[si * 4 + 2]]
+            };
+            rgba[di] = rgb[0];
+            rgba[di + 1] = rgb[1];
+            rgba[di + 2] = rgb[2];
             rgba[di + 3] = a_u8;
         }
     }
@@ -1195,7 +1208,8 @@ pub fn render_cel_contact_sheet(cels: &[AlignedCel], cols: u32, cell_px: u32) ->
 }
 
 
-/// 边界漫水近白去底工具：将白底前景 BOOK 遮挡层（如草丛/野花条）转为干净透明 RGBA。
+/// 通用纸底去底工具：复用 `compute_paper_matte_alpha` 与 `decontaminate_edge_rgb`，
+/// 为白底前景 BOOK 遮挡层（如草丛/野花/树枝）清除外底与封闭纸底孔隙并反解边缘光晕。
 pub fn key_white_bg_rgba(
     rgba: &[u8],
     w: u32,
@@ -1210,54 +1224,7 @@ pub fn key_white_bg_rgba(
     if n == 0 || rgba.len() < n * 4 {
         return rgba.to_vec();
     }
-    let mut is_bg = vec![false; n];
-    let mut q: VecDeque<usize> = VecDeque::with_capacity(wu * 2 + hu * 2);
-    let is_near_white = |idx: usize| -> bool {
-        let p = idx * 4;
-        if rgba[p + 3] < 16 {
-            return true;
-        }
-        let r = rgba[p];
-        let g = rgba[p + 1];
-        let b = rgba[p + 2];
-        let mn = r.min(g).min(b);
-        let mx = r.max(g).max(b);
-        mn >= white_thresh && (mx - mn) <= max_sat
-    };
-    for x in 0..wu {
-        for &y in &[0usize, hu.saturating_sub(1)] {
-            let idx = y * wu + x;
-            if !is_bg[idx] && is_near_white(idx) {
-                is_bg[idx] = true;
-                q.push_back(idx);
-            }
-        }
-    }
-    for y in 0..hu {
-        for &x in &[0usize, wu.saturating_sub(1)] {
-            let idx = y * wu + x;
-            if !is_bg[idx] && is_near_white(idx) {
-                is_bg[idx] = true;
-                q.push_back(idx);
-            }
-        }
-    }
-    while let Some(idx) = q.pop_front() {
-        let y = idx / wu;
-        let x = idx % wu;
-        let neighbors = [
-            if x > 0 { Some(idx - 1) } else { None },
-            if x + 1 < wu { Some(idx + 1) } else { None },
-            if y > 0 { Some(idx - wu) } else { None },
-            if y + 1 < hu { Some(idx + wu) } else { None },
-        ];
-        for nidx in neighbors.into_iter().flatten() {
-            if !is_bg[nidx] && is_near_white(nidx) {
-                is_bg[nidx] = true;
-                q.push_back(nidx);
-            }
-        }
-    }
+    let (is_bg, bg_rgb) = compute_paper_matte_alpha(rgba, wu, hu, white_thresh, max_sat);
     let mut out = rgba.to_vec();
     for i in 0..n {
         if is_bg[i] {
@@ -1279,11 +1246,16 @@ pub fn key_white_bg_rgba(
                 if bg_n > 0 {
                     let p = idx * 4;
                     let mn = out[p].min(out[p + 1]).min(out[p + 2]);
-                    if mn > 205 {
-                        out[p + 3] = out[p + 3].saturating_sub(bg_n * 42);
+                    let new_a = if mn > 205 {
+                        out[p + 3].saturating_sub(bg_n * 42)
                     } else {
-                        out[p + 3] = out[p + 3].saturating_sub(bg_n * 18);
-                    }
+                        out[p + 3].saturating_sub(bg_n * 18)
+                    };
+                    let rgb = decontaminate_edge_rgb(out[p], out[p + 1], out[p + 2], new_a, bg_rgb);
+                    out[p] = rgb[0];
+                    out[p + 1] = rgb[1];
+                    out[p + 2] = rgb[2];
+                    out[p + 3] = new_a;
                 }
             }
         }
@@ -1733,7 +1705,16 @@ fn composite_rotated_prop(
 
     let tint_rgb = if opts.auto_env_tint { ambient.0 } else { opts.env_tint_rgb };
     let tint_s = opts.env_tint_strength.clamp(0.0, 0.45);
-    let bright = opts.cel_brightness.clamp(0.4, 1.4);
+    let spatial_b = if let Some([x0_s, b0_s, x1_s, b1_s]) = opts.spatial_brightness_x {
+        let u = ((raw_cx - x0_s) / (x1_s - x0_s).max(1.0)).clamp(0.0, 1.0);
+        let su = u * u * (3.0 - 2.0 * u);
+        b0_s + (b1_s - b0_s) * su
+    } else {
+        opts.cel_brightness
+    };
+    let bright = spatial_b.clamp(0.4, 1.4);
+    let ink_soft = opts.ink_soften_strength.clamp(0.0, 0.45);
+    let bounce_s = opts.bounce_light_strength.clamp(0.0, 0.35);
     let mul_r = (1.0 - tint_s + tint_s * (tint_rgb[0] as f32 / 255.0)) * bright;
     let mul_g = (1.0 - tint_s + tint_s * (tint_rgb[1] as f32 / 255.0)) * bright;
     let mul_b = (1.0 - tint_s + tint_s * (tint_rgb[2] as f32 / 255.0)) * bright;
@@ -1755,11 +1736,32 @@ fn composite_rotated_prop(
             if a <= 0.004 {
                 continue;
             }
+            let mut rr = p[0] * mul_r;
+            let mut gg = p[1] * mul_g;
+            let mut bb = p[2] * mul_b;
+            if ink_soft > 0.005 {
+                let luma = (p[0] * 0.299 + p[1] * 0.587 + p[2] * 0.114) * (1.0 / 255.0);
+                if luma < 0.34 {
+                    let iw = ((0.34 - luma) / 0.34) * ink_soft;
+                    rr = rr * (1.0 - iw) + (tint_rgb[0] as f32 * 0.42) * iw;
+                    gg = gg * (1.0 - iw) + (tint_rgb[1] as f32 * 0.38) * iw;
+                    bb = bb * (1.0 - iw) + (tint_rgb[2] as f32 * 0.34) * iw;
+                }
+            }
+            if bounce_s > 0.005 {
+                let rel_y = (sy / cel.height.max(1) as f32).clamp(0.0, 1.0);
+                if rel_y > 0.48 {
+                    let bw = ((rel_y - 0.48) / 0.52) * bounce_s;
+                    rr = rr * (1.0 - bw) + opts.bounce_light_rgb[0] as f32 * bw;
+                    gg = gg * (1.0 - bw) + opts.bounce_light_rgb[1] as f32 * bw;
+                    bb = bb * (1.0 - bw) + opts.bounce_light_rgb[2] as f32 * bw;
+                }
+            }
             let di = (row + dx as usize) * 4;
             let inv_a = 1.0 - a;
-            frame[di] = ((p[0] * mul_r) * a + frame[di] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
-            frame[di + 1] = ((p[1] * mul_g) * a + frame[di + 1] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
-            frame[di + 2] = ((p[2] * mul_b) * a + frame[di + 2] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+            frame[di] = (rr * a + frame[di] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+            frame[di + 1] = (gg * a + frame[di + 1] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+            frame[di + 2] = (bb * a + frame[di + 2] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
         }
     }
 }
