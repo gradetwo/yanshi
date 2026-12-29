@@ -942,6 +942,532 @@ pub fn render_cel_contact_sheet(cels: &[AlignedCel], cols: u32, cell_px: u32) ->
     (out_w as u32, out_h as u32, out)
 }
 
+
+/// 边界漫水近白去底工具：将白底前景 BOOK 遮挡层（如草丛/野花条）转为干净透明 RGBA。
+pub fn key_white_bg_rgba(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    white_thresh: u8,
+    max_sat: u8,
+    defringe: bool,
+) -> Vec<u8> {
+    let wu = w as usize;
+    let hu = h as usize;
+    let n = wu * hu;
+    if n == 0 || rgba.len() < n * 4 {
+        return rgba.to_vec();
+    }
+    let mut is_bg = vec![false; n];
+    let mut q: VecDeque<usize> = VecDeque::with_capacity(wu * 2 + hu * 2);
+    let is_near_white = |idx: usize| -> bool {
+        let p = idx * 4;
+        if rgba[p + 3] < 16 {
+            return true;
+        }
+        let r = rgba[p];
+        let g = rgba[p + 1];
+        let b = rgba[p + 2];
+        let mn = r.min(g).min(b);
+        let mx = r.max(g).max(b);
+        mn >= white_thresh && (mx - mn) <= max_sat
+    };
+    for x in 0..wu {
+        for &y in &[0usize, hu.saturating_sub(1)] {
+            let idx = y * wu + x;
+            if !is_bg[idx] && is_near_white(idx) {
+                is_bg[idx] = true;
+                q.push_back(idx);
+            }
+        }
+    }
+    for y in 0..hu {
+        for &x in &[0usize, wu.saturating_sub(1)] {
+            let idx = y * wu + x;
+            if !is_bg[idx] && is_near_white(idx) {
+                is_bg[idx] = true;
+                q.push_back(idx);
+            }
+        }
+    }
+    while let Some(idx) = q.pop_front() {
+        let y = idx / wu;
+        let x = idx % wu;
+        let neighbors = [
+            if x > 0 { Some(idx - 1) } else { None },
+            if x + 1 < wu { Some(idx + 1) } else { None },
+            if y > 0 { Some(idx - wu) } else { None },
+            if y + 1 < hu { Some(idx + wu) } else { None },
+        ];
+        for nidx in neighbors.into_iter().flatten() {
+            if !is_bg[nidx] && is_near_white(nidx) {
+                is_bg[nidx] = true;
+                q.push_back(nidx);
+            }
+        }
+    }
+    let mut out = rgba.to_vec();
+    for i in 0..n {
+        if is_bg[i] {
+            out[i * 4 + 3] = 0;
+        }
+    }
+    if defringe {
+        let orig_a: Vec<u8> = (0..n).map(|i| out[i * 4 + 3]).collect();
+        for y in 1..hu.saturating_sub(1) {
+            for x in 1..wu.saturating_sub(1) {
+                let idx = y * wu + x;
+                if orig_a[idx] == 0 {
+                    continue;
+                }
+                let bg_n = (orig_a[idx - 1] == 0) as u8
+                    + (orig_a[idx + 1] == 0) as u8
+                    + (orig_a[idx - wu] == 0) as u8
+                    + (orig_a[idx + wu] == 0) as u8;
+                if bg_n > 0 {
+                    let p = idx * 4;
+                    let mn = out[p].min(out[p + 1]).min(out[p + 2]);
+                    if mn > 205 {
+                        out[p + 3] = out[p + 3].saturating_sub(bg_n * 42);
+                    } else {
+                        out[p + 3] = out[p + 3].saturating_sub(bg_n * 18);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 传统赛璐珞多平面摄影台（Multiplane Camera）与前景 BOOK 遮挡参数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CelMultiplaneCamera {
+    /// 背景水平摇镜起始像素偏移（默认 0.0）。
+    #[serde(default)]
+    pub bg_pan_start_x: f32,
+    /// 背景水平摇镜结束像素偏移（默认 0.0）。
+    #[serde(default)]
+    pub bg_pan_end_x: f32,
+    /// 镜头起始缩放倍数（默认 1.0）。
+    #[serde(default = "default_one")]
+    pub bg_zoom_start: f32,
+    /// 镜头结束缩放倍数（默认 1.0，如 1.0 -> 1.07 为缓推镜头）。
+    #[serde(default = "default_one")]
+    pub bg_zoom_end: f32,
+    /// 推拉镜头锚点 X（归一化 0..1，默认 0.5）。
+    #[serde(default = "default_half")]
+    pub zoom_anchor_x: f32,
+    /// 推拉镜头锚点 Y（归一化 0..1，默认 0.5）。
+    #[serde(default = "default_half")]
+    pub zoom_anchor_y: f32,
+    /// 推拉镜头时是否将角色锚点锁定随背景缩放（防止脚底打滑，默认 true）。
+    #[serde(default = "default_true")]
+    pub lock_cel_to_zoom: bool,
+    /// 前景 BOOK 遮挡层相对背景摇镜的视差倍率（草丛常用 1.6..2.2，建筑门框固定用 1.0）。
+    #[serde(default = "default_book_parallax")]
+    pub fg_book_parallax: f32,
+    /// 前景 BOOK 层水平平铺无缝循环（草丛条为 true，建筑门框遮罩为 false）。
+    #[serde(default = "default_true")]
+    pub fg_book_tile_x: bool,
+    /// 前景 BOOK 层垂直偏移像素（默认 0.0）。
+    #[serde(default)]
+    pub fg_book_y_offset: f32,
+    /// 前景 BOOK 层额外微风漂移像素（即便静态镜头也能有微风草丛流动，默认 0.0）。
+    #[serde(default)]
+    pub fg_book_drift_x: f32,
+    /// 夏风蒲公英/花瓣粒子数（0=关闭）。
+    #[serde(default)]
+    pub dandelion_count: usize,
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+fn default_half() -> f32 {
+    0.5
+}
+fn default_book_parallax() -> f32 {
+    1.6
+}
+
+impl Default for CelMultiplaneCamera {
+    fn default() -> Self {
+        Self {
+            bg_pan_start_x: 0.0,
+            bg_pan_end_x: 0.0,
+            bg_zoom_start: 1.0,
+            bg_zoom_end: 1.0,
+            zoom_anchor_x: 0.5,
+            zoom_anchor_y: 0.5,
+            lock_cel_to_zoom: true,
+            fg_book_parallax: 1.6,
+            fg_book_tile_x: true,
+            fg_book_y_offset: 0.0,
+            fg_book_drift_x: 0.0,
+            dandelion_count: 0,
+        }
+    }
+}
+
+impl CelMultiplaneCamera {
+    pub fn is_static(&self) -> bool {
+        self.bg_pan_start_x.abs() < 1e-3
+            && self.bg_pan_end_x.abs() < 1e-3
+            && (self.bg_zoom_start - 1.0).abs() < 1e-4
+            && (self.bg_zoom_end - 1.0).abs() < 1e-4
+            && self.fg_book_drift_x.abs() < 1e-3
+            && self.dandelion_count == 0
+    }
+}
+
+#[inline]
+fn sample_rgba_bilinear(
+    src: &[u8],
+    sw: i32,
+    sh: i32,
+    sx: f32,
+    sy: f32,
+    wrap_x: bool,
+) -> [f32; 4] {
+    let sx_u = if wrap_x {
+        sx.rem_euclid(sw as f32)
+    } else {
+        sx.clamp(0.0, (sw - 1) as f32)
+    };
+    let sy_u = sy.clamp(0.0, (sh - 1) as f32);
+    let x0 = (sx_u.floor() as i32).clamp(0, sw - 1);
+    let y0 = (sy_u.floor() as i32).clamp(0, sh - 1);
+    let x1 = if wrap_x { (x0 + 1) % sw } else { (x0 + 1).min(sw - 1) };
+    let y1 = (y0 + 1).min(sh - 1);
+    let fx = sx_u - x0 as f32;
+    let fy = sy_u - y0 as f32;
+    let i00 = ((y0 * sw + x0) * 4) as usize;
+    let i10 = ((y0 * sw + x1) * 4) as usize;
+    let i01 = ((y1 * sw + x0) * 4) as usize;
+    let i11 = ((y1 * sw + x1) * 4) as usize;
+    let w00 = (1.0 - fx) * (1.0 - fy);
+    let w10 = fx * (1.0 - fy);
+    let w01 = (1.0 - fx) * fy;
+    let w11 = fx * fy;
+    [
+        src[i00] as f32 * w00 + src[i10] as f32 * w10 + src[i01] as f32 * w01 + src[i11] as f32 * w11,
+        src[i00 + 1] as f32 * w00 + src[i10 + 1] as f32 * w10 + src[i01 + 1] as f32 * w01 + src[i11 + 1] as f32 * w11,
+        src[i00 + 2] as f32 * w00 + src[i10 + 2] as f32 * w10 + src[i01 + 2] as f32 * w01 + src[i11 + 2] as f32 * w11,
+        src[i00 + 3] as f32 * w00 + src[i10 + 3] as f32 * w10 + src[i01 + 3] as f32 * w01 + src[i11 + 3] as f32 * w11,
+    ]
+}
+
+fn render_bg_camera_frame(
+    bg_rgba: &[u8],
+    bg_w: u32,
+    bg_h: u32,
+    out_w: u32,
+    out_h: u32,
+    zoom: f32,
+    pan_x: f32,
+    anchor_x: f32,
+    anchor_y: f32,
+) -> Vec<u8> {
+    if bg_w == out_w && bg_h == out_h && (zoom - 1.0).abs() < 1e-4 && pan_x.abs() < 1e-3 {
+        return bg_rgba.to_vec();
+    }
+    let mut out = vec![0u8; (out_w * out_h * 4) as usize];
+    let base_s = (out_w as f32 / bg_w.max(1) as f32).max(out_h as f32 / bg_h.max(1) as f32);
+    let inv_s = 1.0 / (base_s * zoom.max(0.25));
+    let ox_a = out_w as f32 * anchor_x;
+    let oy_a = out_h as f32 * anchor_y;
+    let bx_a = bg_w as f32 * anchor_x + pan_x;
+    let by_a = bg_h as f32 * anchor_y;
+    let sw = bg_w as i32;
+    let sh = bg_h as i32;
+    for dy in 0..out_h {
+        let sy = (dy as f32 - oy_a) * inv_s + by_a;
+        let row = (dy * out_w) as usize;
+        for dx in 0..out_w {
+            let sx = (dx as f32 - ox_a) * inv_s + bx_a;
+            let p = sample_rgba_bilinear(bg_rgba, sw, sh, sx, sy, false);
+            let di = (row + dx as usize) * 4;
+            out[di] = p[0].round().clamp(0.0, 255.0) as u8;
+            out[di + 1] = p[1].round().clamp(0.0, 255.0) as u8;
+            out[di + 2] = p[2].round().clamp(0.0, 255.0) as u8;
+            out[di + 3] = 255;
+        }
+    }
+    out
+}
+
+fn overlay_fg_book(
+    frame: &mut [u8],
+    out_w: u32,
+    out_h: u32,
+    book_rgba: &[u8],
+    book_w: u32,
+    book_h: u32,
+    zoom: f32,
+    pan_x: f32,
+    t: f32,
+    cam: &CelMultiplaneCamera,
+) {
+    let bw = book_w as i32;
+    let bh = book_h as i32;
+    if bw < 2 || bh < 2 {
+        return;
+    }
+    let base_s = (out_w as f32 / book_w as f32).max(out_h as f32 / book_h as f32);
+    if !cam.fg_book_tile_x {
+        // 建筑/门框遮罩 BOOK：与背景板严格同缩放、同摇镜、0 像素错位！
+        let inv_s = 1.0 / (base_s * zoom.max(0.25));
+        let ox_a = out_w as f32 * cam.zoom_anchor_x;
+        let oy_a = out_h as f32 * cam.zoom_anchor_y;
+        let bx_a = book_w as f32 * cam.zoom_anchor_x + pan_x * cam.fg_book_parallax;
+        let by_a = book_h as f32 * cam.zoom_anchor_y - cam.fg_book_y_offset * inv_s;
+        for dy in 0..out_h {
+            let sy = (dy as f32 - oy_a) * inv_s + by_a;
+            if sy < 0.0 || sy > (bh - 1) as f32 {
+                continue;
+            }
+            let row = (dy * out_w) as usize;
+            for dx in 0..out_w {
+                let sx = (dx as f32 - ox_a) * inv_s + bx_a;
+                if sx < 0.0 || sx > (bw - 1) as f32 {
+                    continue;
+                }
+                let p = sample_rgba_bilinear(book_rgba, bw, bh, sx, sy, false);
+                let a = p[3] * (1.0 / 255.0);
+                if a <= 0.004 {
+                    continue;
+                }
+                let di = (row + dx as usize) * 4;
+                let inv_a = 1.0 - a;
+                frame[di] = (p[0] * a + frame[di] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+                frame[di + 1] = (p[1] * a + frame[di + 1] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+                frame[di + 2] = (p[2] * a + frame[di + 2] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    } else {
+        // 前景草丛/野花视差 BOOK：水平无缝平铺 + 视差高速掠过脚踝！
+        let inv_s = 1.0 / base_s;
+        let shift_x = (pan_x * cam.fg_book_parallax + t * cam.fg_book_drift_x) * inv_s;
+        for dy in 0..out_h {
+            let sy = (dy as f32 - cam.fg_book_y_offset) * inv_s;
+            if sy < 0.0 || sy > (bh - 1) as f32 {
+                continue;
+            }
+            let row = (dy * out_w) as usize;
+            for dx in 0..out_w {
+                let sx = dx as f32 * inv_s + shift_x;
+                let p = sample_rgba_bilinear(book_rgba, bw, bh, sx, sy, true);
+                let a = p[3] * (1.0 / 255.0);
+                if a <= 0.004 {
+                    continue;
+                }
+                let di = (row + dx as usize) * 4;
+                let inv_a = 1.0 - a;
+                frame[di] = (p[0] * a + frame[di] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+                frame[di + 1] = (p[1] * a + frame[di + 1] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+                frame[di + 2] = (p[2] * a + frame[di + 2] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+fn overlay_dandelion_breeze(frame: &mut [u8], w: u32, h: u32, t: f32, count: usize) {
+    if count == 0 {
+        return;
+    }
+    let wi = w as i32;
+    let hi = h as i32;
+    for k in 0..count {
+        let kf = k as f32;
+        let seed_x = ((kf * 0.371 + 0.13) % 1.0) * w as f32;
+        let seed_y = ((kf * 0.619 + 0.07) % 0.85) * h as f32;
+        let speed_x = 180.0 + (k % 5) as f32 * 55.0;
+        let phase = kf * 2.13;
+        let cx = (seed_x + t * speed_x).rem_euclid(w as f32 + 40.0) - 20.0;
+        let cy = seed_y + (t * 4.5 + phase).sin() * 22.0 - t * 28.0;
+        let rad = 2.0 + (k % 3) as f32 * 1.1;
+        let ir = rad.ceil() as i32;
+        let cxi = cx.round() as i32;
+        let cyi = cy.round() as i32;
+        for dy in -ir..=ir {
+            let py = cyi + dy;
+            if py < 0 || py >= hi {
+                continue;
+            }
+            for dx in -ir..=ir {
+                let px = cxi + dx;
+                if px < 0 || px >= wi {
+                    continue;
+                }
+                let d = ((dx * dx + dy * dy) as f32).sqrt() / rad;
+                if d >= 1.0 {
+                    continue;
+                }
+                let a = (1.0 - d) * (1.0 - d) * 0.72;
+                let di = ((py * wi + px) * 4) as usize;
+                let inv_a = 1.0 - a;
+                frame[di] = (255.0 * a + frame[di] as f32 * inv_a).min(255.0) as u8;
+                frame[di + 1] = (252.0 * a + frame[di + 1] as f32 * inv_a).min(255.0) as u8;
+                frame[di + 2] = (238.0 * a + frame[di + 2] as f32 * inv_a).min(255.0) as u8;
+            }
+        }
+    }
+}
+
+/// 多平面赛璐珞摄影台并行渲染器：支持背景摇镜/推拉、角色赛璐珞接地阴影与空气透视、前景 BOOK 遮挡层与夏风粒子。
+#[allow(clippy::too_many_arguments)]
+pub fn render_multiplane_xsheet(
+    bg_rgba: &[u8],
+    bg_w: u32,
+    bg_h: u32,
+    out_w: u32,
+    out_h: u32,
+    cels: &[AlignedCel],
+    entries: &[XSheetEntry],
+    opts: &CelCompositeOptions,
+    fg_book: Option<(&[u8], u32, u32)>,
+    camera: &CelMultiplaneCamera,
+) -> RenderedXSheetFrames {
+    if cels.is_empty() || entries.is_empty() {
+        return RenderedXSheetFrames {
+            unique_frames: Vec::new(),
+            timeline_indices: Vec::new(),
+        };
+    }
+    if camera.is_static() && fg_book.is_none() && bg_w == out_w && bg_h == out_h {
+        return render_xsheet_unique_frames(bg_rgba, bg_w, bg_h, cels, entries, opts);
+    }
+
+    let ambient = sample_bg_ambient_rgb(bg_rgba, bg_w, bg_h);
+
+    // 展开时间轴每帧对应的角色状态（支持 glide_between_entries）
+    struct FrameJob {
+        cel_index: usize,
+        foot_x: f32,
+        foot_y: f32,
+        scale: f32,
+        flip_x: bool,
+        t: f32,
+    }
+    let total_frames: u32 = entries
+        .iter()
+        .filter(|e| cels.get(e.cel_index).is_some())
+        .map(|e| e.hold_frames.max(1))
+        .sum();
+    if total_frames == 0 {
+        return RenderedXSheetFrames {
+            unique_frames: Vec::new(),
+            timeline_indices: Vec::new(),
+        };
+    }
+    let denom = total_frames.saturating_sub(1).max(1) as f32;
+    let mut jobs: Vec<FrameJob> = Vec::with_capacity(total_frames as usize);
+    let mut f_cursor = 0u32;
+    for (i, e) in entries.iter().enumerate() {
+        if cels.get(e.cel_index).is_none() {
+            continue;
+        }
+        let hold = e.hold_frames.max(1);
+        let next_opt = entries.get(i + 1);
+        let do_glide = opts.glide_between_entries
+            && hold > 1
+            && next_opt
+                .map(|n| (n.foot_x - e.foot_x).hypot(n.foot_y - e.foot_y) > 4.0)
+                .unwrap_or(false);
+        for sub in 0..hold {
+            let frac = if do_glide { sub as f32 / hold as f32 } else { 0.0 };
+            let (fx, fy, sc) = if let Some(n) = next_opt.filter(|_| do_glide) {
+                (
+                    e.foot_x + (n.foot_x - e.foot_x) * frac,
+                    e.foot_y + (n.foot_y - e.foot_y) * frac,
+                    e.scale + (n.scale - e.scale) * frac,
+                )
+            } else {
+                (e.foot_x, e.foot_y, e.scale)
+            };
+            jobs.push(FrameJob {
+                cel_index: e.cel_index,
+                foot_x: fx,
+                foot_y: fy,
+                scale: sc,
+                flip_x: e.flip_x,
+                t: f_cursor as f32 / denom,
+            });
+            f_cursor += 1;
+        }
+    }
+
+    let mut rendered: Vec<Option<Vec<u8>>> = vec![None; jobs.len()];
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(jobs.len())
+        .max(1);
+    let chunk = (jobs.len() + threads - 1) / threads;
+
+    std::thread::scope(|s| {
+        for (ci, slot_slice) in rendered.chunks_mut(chunk).enumerate() {
+            let start = ci * chunk;
+            let jobs_ref = &jobs;
+            s.spawn(move || {
+                for (off, slot) in slot_slice.iter_mut().enumerate() {
+                    let j = &jobs_ref[start + off];
+                    let zoom = camera.bg_zoom_start + (camera.bg_zoom_end - camera.bg_zoom_start) * j.t;
+                    let pan_x = camera.bg_pan_start_x + (camera.bg_pan_end_x - camera.bg_pan_start_x) * j.t;
+                    let bg_frame = render_bg_camera_frame(
+                        bg_rgba,
+                        bg_w,
+                        bg_h,
+                        out_w,
+                        out_h,
+                        zoom,
+                        pan_x,
+                        camera.zoom_anchor_x,
+                        camera.zoom_anchor_y,
+                    );
+                    let (cfx, cfy, csc) = if camera.lock_cel_to_zoom && (zoom - 1.0).abs() > 1e-4 {
+                        let ax = out_w as f32 * camera.zoom_anchor_x;
+                        let ay = out_h as f32 * camera.zoom_anchor_y;
+                        (
+                            ax + (j.foot_x - ax) * zoom,
+                            ay + (j.foot_y - ay) * zoom,
+                            j.scale * zoom,
+                        )
+                    } else {
+                        (j.foot_x, j.foot_y, j.scale)
+                    };
+                    let mut frame = composite_cel_with_shadow_ex(
+                        &bg_frame,
+                        out_w,
+                        out_h,
+                        &cels[j.cel_index],
+                        cfx,
+                        cfy,
+                        csc,
+                        j.flip_x,
+                        opts,
+                        Some(ambient),
+                    );
+                    if let Some((book_rgba, bw, bh)) = fg_book {
+                        overlay_fg_book(&mut frame, out_w, out_h, book_rgba, bw, bh, zoom, pan_x, j.t, camera);
+                    }
+                    if camera.dandelion_count > 0 {
+                        overlay_dandelion_breeze(&mut frame, out_w, out_h, j.t, camera.dandelion_count);
+                    }
+                    *slot = Some(frame);
+                }
+            });
+        }
+    });
+
+    let unique_frames: Vec<Vec<u8>> = rendered.into_iter().map(Option::unwrap).collect();
+    let timeline_indices: Vec<usize> = (0..unique_frames.len()).collect();
+    RenderedXSheetFrames {
+        unique_frames,
+        timeline_indices,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1044,7 +1570,50 @@ mod tests {
         assert_eq!(glided.timeline_indices.len(), 10);
 
         // 审图拼板
-        let (cw, ch, sheet) = render_cel_contact_sheet(&[cel], 2, 64);
+        let (cw, ch, sheet) = render_cel_contact_sheet(&[cel.clone()], 2, 64);
         assert!(cw > 64 && ch > 64 && sheet.len() == (cw * ch * 4) as usize);
+    }
+
+    #[test]
+    fn multiplane_book_occlusion_covers_character_in_front() {
+        let (w, h) = (80u32, 60u32);
+        let bg = vec![120u8; (w * h * 4) as usize];
+        // Blue character cel
+        let mut cel_rgba = vec![0u8; 20 * 30 * 4];
+        for px in cel_rgba.chunks_exact_mut(4) {
+            px[0] = 30; px[1] = 60; px[2] = 220; px[3] = 255;
+        }
+        let cel = AlignedCel { rgba: cel_rgba, width: 20, height: 30 };
+        // White-bg green grass BOOK on bottom 15 rows
+        let mut book = vec![255u8; (w * h * 4) as usize];
+        for y in 45..60 {
+            for x in 0..80 {
+                let i = ((y * w + x) * 4) as usize;
+                book[i] = 40; book[i + 1] = 180; book[i + 2] = 50; book[i + 3] = 255;
+            }
+        }
+        let keyed = key_white_bg_rgba(&book, w, h, 232, 24, false);
+        assert_eq!(keyed[3], 0, "top white sky should be transparent");
+        let entries = vec![
+            XSheetEntry { cel_index: 0, hold_frames: 2, foot_x: 40.0, foot_y: 58.0, scale: 1.0, flip_x: false },
+        ];
+        let cam = CelMultiplaneCamera {
+            bg_zoom_start: 1.0,
+            bg_zoom_end: 1.04,
+            fg_book_tile_x: false,
+            fg_book_parallax: 1.0,
+            dandelion_count: 4,
+            ..Default::default()
+        };
+        let out = render_multiplane_xsheet(
+            &bg, w, h, w, h, &[cel], &entries,
+            &CelCompositeOptions::default(),
+            Some((&keyed, w, h)),
+            &cam,
+        );
+        assert_eq!(out.unique_frames.len(), 2);
+        // Bottom row at foot (x=40, y=54) must be occluded by green BOOK grass, NOT blue character!
+        let p = ((54 * w + 40) * 4) as usize;
+        assert!(out.unique_frames[0][p + 1] > 140 && out.unique_frames[0][p + 2] < 100);
     }
 }

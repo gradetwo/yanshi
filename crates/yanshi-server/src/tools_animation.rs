@@ -2932,8 +2932,92 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     copts.glide_between_entries = v;
                 }
 
-                // 去重唯一帧渲染 + 多核并行 PNG 编码：内存与磁盘 I/O 降低 5–8 倍！
-                let dedup = yanshi_animation::render_xsheet_unique_frames(&bg_rgba, bg_w, bg_h, &all_cels, &entries, &copts);
+                // 解析多平面摄影台与前景 BOOK 遮挡层参数
+                let fg_book_owned: Option<(u32, u32, Vec<u8>)> = if let Some(fp) = args
+                    .get("fg_book_path")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    let safe_fg = guarded_output_path(ctx, fp)?;
+                    let bytes = std::fs::read(&safe_fg).map_err(|e| {
+                        err_detail!(InvalidArgument, format!("读取 fg_book_path 失败 ({}): {e}", safe_fg.display()))
+                    })?;
+                    let (fw, fh, mut frgba) = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+                        yanshi_render::png::decode_png(&bytes).ok_or_else(|| {
+                            err_detail!(InvalidArgument, format!("fg_book_path PNG 解码失败: {}", safe_fg.display()))
+                        })?
+                    } else {
+                        let loaded = yanshi_animation::load_image_rgba(&safe_fg.to_string_lossy())
+                            .map_err(|e| err_detail!(InvalidArgument, format!("加载前景 BOOK 失败: {e}")))?;
+                        (loaded.width, loaded.height, loaded.pixels.clone())
+                    };
+                    if args.get("fg_book_key_white").and_then(Value::as_bool).unwrap_or(false) {
+                        frgba = yanshi_animation::key_white_bg_rgba(
+                            &frgba,
+                            fw,
+                            fh,
+                            slice_cfg.white_thresh,
+                            slice_cfg.max_sat,
+                            slice_cfg.defringe,
+                        );
+                    }
+                    Some((fw, fh, frgba))
+                } else {
+                    None
+                };
+
+                let mut cam = yanshi_animation::CelMultiplaneCamera::default();
+                if let Some(arr) = args.get("bg_pan_x").and_then(Value::as_array) {
+                    if arr.len() >= 2 {
+                        cam.bg_pan_start_x = arr[0].as_f64().unwrap_or(0.0) as f32;
+                        cam.bg_pan_end_x = arr[1].as_f64().unwrap_or(0.0) as f32;
+                    }
+                }
+                if let Some(arr) = args.get("bg_zoom").and_then(Value::as_array) {
+                    if arr.len() >= 2 {
+                        cam.bg_zoom_start = (arr[0].as_f64().unwrap_or(1.0) as f32).clamp(0.5, 3.0);
+                        cam.bg_zoom_end = (arr[1].as_f64().unwrap_or(1.0) as f32).clamp(0.5, 3.0);
+                    }
+                }
+                if let Some(arr) = args.get("zoom_anchor").and_then(Value::as_array) {
+                    if arr.len() >= 2 {
+                        cam.zoom_anchor_x = (arr[0].as_f64().unwrap_or(0.5) as f32).clamp(0.0, 1.0);
+                        cam.zoom_anchor_y = (arr[1].as_f64().unwrap_or(0.5) as f32).clamp(0.0, 1.0);
+                    }
+                }
+                if let Some(v) = args.get("lock_cel_to_zoom").and_then(Value::as_bool) {
+                    cam.lock_cel_to_zoom = v;
+                }
+                if let Some(v) = args.get("fg_book_parallax").and_then(Value::as_f64) {
+                    cam.fg_book_parallax = (v as f32).clamp(0.0, 4.0);
+                }
+                if let Some(v) = args.get("fg_book_tile_x").and_then(Value::as_bool) {
+                    cam.fg_book_tile_x = v;
+                }
+                if let Some(v) = args.get("fg_book_y_offset").and_then(Value::as_f64) {
+                    cam.fg_book_y_offset = v as f32;
+                }
+                if let Some(v) = args.get("fg_book_drift_x").and_then(Value::as_f64) {
+                    cam.fg_book_drift_x = v as f32;
+                }
+                if let Some(v) = args.get("dandelion_count").and_then(Value::as_u64) {
+                    cam.dandelion_count = (v as usize).min(120);
+                }
+
+                // 多平面摄影台 + 前景 BOOK + 去重并行渲染（自动在静态镜头时走去重极速路径）
+                let fg_ref = fg_book_owned.as_ref().map(|(fw, fh, data)| (data.as_slice(), *fw, *fh));
+                let dedup = yanshi_animation::render_multiplane_xsheet(
+                    &bg_rgba,
+                    bg_w,
+                    bg_h,
+                    proj_w,
+                    proj_h,
+                    &all_cels,
+                    &entries,
+                    &copts,
+                    fg_ref,
+                    &cam,
+                );
                 let seq_dir = std::env::temp_dir().join(format!(
                     "yanshi_cel_{}_{}",
                     doc_key.replace(['/', '\\', ' '], "_"),
@@ -2962,7 +3046,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                             for (off, slot) in slot_slice.iter_mut().enumerate() {
                                 let ui = start + off;
                                 let fp = dir_ref.join(format!("u_{ui:04}.png"));
-                                let png = yanshi_render::png::encode_png_fast(bg_w, bg_h, &frames_ref[ui])
+                                let png = yanshi_render::png::encode_png_fast(proj_w, proj_h, &frames_ref[ui])
                                     .ok_or_else(|| "cel_sheet PNG 编码失败".to_string())?;
                                 std::fs::write(&fp, png).map_err(|e| format!("写入 cel_sheet 帧失败: {e}"))?;
                                 *slot = Some(fp.to_string_lossy().into_owned());
