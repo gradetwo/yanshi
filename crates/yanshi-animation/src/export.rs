@@ -14,6 +14,10 @@ use crate::timeline::{AnimationProject, OnionSkinConfig};
 pub enum ExportFormat {
     /// 标准 H.264 MP4（`yuv420p`，通用兼容性最佳）。
     Mp4H264,
+    /// 10-bit H.265/HEVC MP4（`yuv420p10le` + `hvc1`，极佳渐变防色带与高压缩率）。
+    Mp4Hevc10Bit,
+    /// 透明动画 WebP（`libwebp_anim`，适合网页/表情包高质量动图）。
+    AnimatedWebp,
     /// 带透明通道的 WebM VP9（`yuva420p`，适合网页叠加）。
     WebmVp9Alpha,
     /// 带透明通道的 ProRes 4444（`yuva444p10le`，专业后期母带）。
@@ -45,6 +49,8 @@ impl ExportFormat {
             Some("mov") => Self::ProRes4444Alpha,
             Some("gif") => Self::Gif,
             Some("apng") => Self::Apng,
+            Some("webp") => Self::AnimatedWebp,
+            Some("hevc" | "h265") => Self::Mp4Hevc10Bit,
             Some("otio") => Self::OpenTimelineIo,
             Some("json") => Self::JianYingDraft,
             _ => Self::PngSequence,
@@ -372,7 +378,7 @@ pub fn export_animation_with_audio(
     // H.264 / VP9 yuv420p 要求宽高为偶数
     if matches!(
         opts.format,
-        ExportFormat::Mp4H264 | ExportFormat::WebmVp9Alpha | ExportFormat::ProRes4444Alpha
+        ExportFormat::Mp4H264 | ExportFormat::Mp4Hevc10Bit | ExportFormat::WebmVp9Alpha | ExportFormat::ProRes4444Alpha
     ) {
         out_w = (out_w & !1).max(2);
         out_h = (out_h & !1).max(2);
@@ -555,6 +561,45 @@ pub fn export_animation_with_audio(
                 "split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3",
                 "-loop",
                 "0",
+            ]);
+        }
+        ExportFormat::Mp4Hevc10Bit => {
+            cmd.args([
+                "-c:v",
+                "libx265",
+                "-preset",
+                "medium",
+                "-crf",
+                &opts.crf.clamp(0, 51).to_string(),
+                "-pix_fmt",
+                "yuv420p10le",
+                "-tag:v",
+                "hvc1",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_range",
+                "tv",
+                "-movflags",
+                "+faststart",
+            ]);
+        }
+        ExportFormat::AnimatedWebp => {
+            let q = (100u32.saturating_sub(opts.crf.min(51) * 2)).clamp(30, 95);
+            cmd.args([
+                "-c:v",
+                "libwebp_anim",
+                "-lossless",
+                "0",
+                "-q:v",
+                &q.to_string(),
+                "-loop",
+                "0",
+                "-pix_fmt",
+                "yuva420p",
             ]);
         }
         ExportFormat::Apng => {

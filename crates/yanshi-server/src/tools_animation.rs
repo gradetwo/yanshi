@@ -352,6 +352,12 @@ fn parse_easing(val: Option<&Value>) -> Result<Easing> {
             "ease_in_quart" | "quart_in" => Ok(Easing::EaseInQuart),
             "ease_out_quart" | "quart_out" => Ok(Easing::EaseOutQuart),
             "ease_in_out_quart" | "quart_in_out" => Ok(Easing::EaseInOutQuart),
+            "ease_in_quint" | "quint_in" => Ok(Easing::EaseInQuint),
+            "ease_out_quint" | "quint_out" => Ok(Easing::EaseOutQuint),
+            "ease_in_out_quint" | "quint_in_out" => Ok(Easing::EaseInOutQuint),
+            "ease_in_circ" | "circ_in" => Ok(Easing::EaseInCirc),
+            "ease_out_circ" | "circ_out" => Ok(Easing::EaseOutCirc),
+            "ease_in_out_circ" | "circ_in_out" => Ok(Easing::EaseInOutCirc),
             "ease_in_expo" | "expo_in" => Ok(Easing::EaseInExpo),
             "ease_out_expo" | "expo_out" => Ok(Easing::EaseOutExpo),
             "ease_in_out_expo" | "expo_in_out" => Ok(Easing::EaseInOutExpo),
@@ -1238,6 +1244,15 @@ fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
         step_print_angle_deg: f("step_print_angle_deg", -7.0),
         dof_focus_depth: f("dof_focus_depth", 0.0),
         dof_strength: f("dof_strength", 0.0).clamp(0.0, 24.0),
+        shadows_tint: obj.get("shadows_tint").filter(|v| !v.is_null()).map(|v| {
+            let c = parse_rgba4(Some(v), [24, 58, 92, 255]);
+            [c[0], c[1], c[2]]
+        }),
+        highlights_tint: obj.get("highlights_tint").filter(|v| !v.is_null()).map(|v| {
+            let c = parse_rgba4(Some(v), [255, 218, 168, 255]);
+            [c[0], c[1], c[2]]
+        }),
+        split_tone_strength: f("split_tone_strength", 0.0).clamp(0.0, 1.0),
     })
 }
 
@@ -2448,6 +2463,8 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
         let guarded = guarded_output_path(ctx, raw_export_path)?;
         let format = match args.get("export_format").and_then(Value::as_str) {
             Some("mp4" | "h264") => ExportFormat::Mp4H264,
+            Some("hevc" | "h265" | "mp4_hevc_10bit" | "hevc_10bit") => ExportFormat::Mp4Hevc10Bit,
+            Some("webp" | "animated_webp") => ExportFormat::AnimatedWebp,
             Some("webm" | "vp9_alpha") => ExportFormat::WebmVp9Alpha,
             Some("prores" | "mov") => ExportFormat::ProRes4444Alpha,
             Some("gif") => ExportFormat::Gif,
@@ -4182,6 +4199,30 @@ pub(super) fn write_set_animation_keyframe(
         .filter(|s| !s.trim().is_empty());
     let clear_existing = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
 
+    // 快捷模式：全工程关键帧一键吸附到 BPM 节拍网格（可选自动生成节拍标记）
+    if let Some(bpm) = args.get("snap_to_bpm").and_then(Value::as_f64).filter(|&v| v > 1.0) {
+        let offset_sec = args.get("bpm_offset_sec").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let beats_per_bar = args.get("beats_per_bar").and_then(Value::as_u64).unwrap_or(4).clamp(1, 16) as u32;
+        let subdivision = args.get("bpm_subdivision").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+        let add_markers = args.get("add_beat_markers").and_then(Value::as_bool).unwrap_or(true);
+        return store_with_project_mut(&doc_key, |proj| {
+            let snapped = proj.snap_keyframes_to_beat_grid(
+                bpm as f32,
+                offset_sec,
+                beats_per_bar,
+                subdivision,
+                add_markers,
+            );
+            Ok(json!({
+                "ok": true,
+                "doc_id": doc_key,
+                "bpm": bpm,
+                "snapped_keyframes": snapped,
+                "markers_count": proj.markers.len(),
+            }))
+        });
+    }
+
     // 快捷模式：对指定轨道直接设置外推模式（loop/ping_pong/clamp）或时间重映射（time_scale/time_offset/reverse_keyframes）
     let extrap_opt = parse_extrapolation(args.get("extrapolation"))?;
     let has_remap = args.get("time_scale").is_some()
@@ -4893,6 +4934,8 @@ pub(super) fn write_export_animation_video(
         }
         let format = match args.get("format").and_then(Value::as_str) {
             Some("mp4" | "h264") => ExportFormat::Mp4H264,
+            Some("hevc" | "h265" | "mp4_hevc_10bit" | "hevc_10bit") => ExportFormat::Mp4Hevc10Bit,
+            Some("webp" | "animated_webp") => ExportFormat::AnimatedWebp,
             Some("webm" | "vp9_alpha") => ExportFormat::WebmVp9Alpha,
             Some("prores" | "mov") => ExportFormat::ProRes4444Alpha,
             Some("gif") => ExportFormat::Gif,
@@ -4972,6 +5015,8 @@ pub(super) fn write_export_animation_video(
 
     let format = match args.get("format").and_then(Value::as_str) {
         Some("mp4" | "h264") => ExportFormat::Mp4H264,
+            Some("hevc" | "h265" | "mp4_hevc_10bit" | "hevc_10bit") => ExportFormat::Mp4Hevc10Bit,
+            Some("webp" | "animated_webp") => ExportFormat::AnimatedWebp,
         Some("webm" | "vp9_alpha") => ExportFormat::WebmVp9Alpha,
         Some("prores" | "mov") => ExportFormat::ProRes4444Alpha,
         Some("gif") => ExportFormat::Gif,
@@ -5032,6 +5077,10 @@ pub(super) fn write_export_animation_video(
             project: Some(proj.clone()),
             transition_out: None,
             cross_transition_out: None,
+            trim_start_frame: None,
+            trim_end_frame: None,
+            speed_scale: 1.0,
+            reverse: false,
         });
         foley_cues.extend(wrap_seq.auto_generate_foley_cues(foley_ambience));
         // 若单镜头无转场且未指定环境音，则默认补一段柔和宣纸微风底噪，保证 auto_foley=true 必有成音
@@ -6227,5 +6276,25 @@ mod tests {
         assert_eq!(sh["ok"], json!(true), "camera shake failed: {sh}");
         assert_eq!(sh["shakes_count"], json!(1));
         assert!((sh["handheld_amp_px"].as_f64().unwrap() - 3.5).abs() < 1e-4);
+
+        // Quint/Circ 缓动与 BPM 节拍一键吸附验证
+        drop(ctx2);
+        let mut ctx1_b = ToolContext::new(&mut ws, "shot_x1", "agent:t", "s1");
+        let qk = reg.call(&mut ctx1_b, "set_animation_keyframe", &json!({
+            "target": "lead_cloud",
+            "keyframes": [
+                { "frame": 11.4, "transform": { "tx": 25.0 }, "easing": "ease_out_quint" },
+                { "frame": 23.6, "transform": { "tx": 80.0 }, "easing": "ease_in_out_circ" }
+            ]
+        }));
+        assert_eq!(qk["ok"], json!(true), "quint/circ keyframe failed: {qk}");
+        let snap = reg.call(&mut ctx1_b, "set_animation_keyframe", &json!({
+            "snap_to_bpm": 120.0,
+            "bpm_subdivision": 1.0,
+            "add_beat_markers": true
+        }));
+        assert_eq!(snap["ok"], json!(true), "snap_to_bpm failed: {snap}");
+        assert!(snap["snapped_keyframes"].as_u64().unwrap_or(0) >= 1);
+        assert!(snap["markers_count"].as_u64().unwrap_or(0) >= 1);
     }
 }

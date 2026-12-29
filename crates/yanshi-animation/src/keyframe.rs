@@ -35,6 +35,18 @@ pub enum Easing {
     EaseOutQuart,
     /// 四次缓入缓出。
     EaseInOutQuart,
+    /// 五次缓入。
+    EaseInQuint,
+    /// 五次缓出。
+    EaseOutQuint,
+    /// 五次缓入缓出。
+    EaseInOutQuint,
+    /// 圆形缓入。
+    EaseInCirc,
+    /// 圆形缓出。
+    EaseOutCirc,
+    /// 圆形缓入缓出。
+    EaseInOutCirc,
     /// 指数缓入。
     EaseInExpo,
     /// 指数缓出。
@@ -109,6 +121,29 @@ impl Easing {
                 } else {
                     let u = -2.0 * t + 2.0;
                     1.0 - (u * u * u * u) * 0.5
+                }
+            }
+            Self::EaseInQuint => t * t * t * t * t,
+            Self::EaseOutQuint => {
+                let u = 1.0 - t;
+                1.0 - u * u * u * u * u
+            }
+            Self::EaseInOutQuint => {
+                if t < 0.5 {
+                    16.0 * t * t * t * t * t
+                } else {
+                    let u = -2.0 * t + 2.0;
+                    1.0 - (u * u * u * u * u) * 0.5
+                }
+            }
+            Self::EaseInCirc => 1.0 - (1.0 - t * t).max(0.0).sqrt(),
+            Self::EaseOutCirc => (1.0 - (t - 1.0) * (t - 1.0)).max(0.0).sqrt(),
+            Self::EaseInOutCirc => {
+                if t < 0.5 {
+                    (1.0 - (1.0 - (2.0 * t) * (2.0 * t)).max(0.0).sqrt()) * 0.5
+                } else {
+                    let u = -2.0 * t + 2.0;
+                    ((1.0 - u * u).max(0.0).sqrt() + 1.0) * 0.5
                 }
             }
             Self::EaseInExpo => libm::powf(2.0, 10.0 * (t - 1.0)),
@@ -519,6 +554,53 @@ impl<T: Interpolate> AnimTrack<T> {
     pub fn shift_frames(&mut self, delta_frames: f32) {
         for k in &mut self.keyframes {
             k.frame += delta_frames;
+        }
+    }
+
+    /// 按固定步长烘焙采样曲线为离散帧值表（适合导出预览、诊断或转其他引擎）。
+    #[must_use]
+    pub fn bake_frames(&self, start_frame: u32, end_frame: u32, step: u32) -> Vec<(u32, T)> {
+        let s = step.max(1);
+        let mut out = Vec::new();
+        let mut f = start_frame;
+        while f <= end_frame {
+            out.push((f, self.sample(f as f32)));
+            if let Some(next) = f.checked_add(s) {
+                f = next;
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
+    /// 将所有关键帧时间吸附到指定节拍网格（`snap_fn` 返回对齐后的帧号），并重新排序。
+    pub fn quantize_frames_with<F: Fn(f32) -> f32>(&mut self, snap_fn: F) -> usize {
+        let mut snapped = 0usize;
+        for kf in &mut self.keyframes {
+            let new_f = snap_fn(kf.frame).max(0.0);
+            if (new_f - kf.frame).abs() > 1e-4 {
+                snapped += 1;
+            }
+            kf.frame = new_f;
+        }
+        self.keyframes.sort_by(|a, b| a.frame.total_cmp(&b.frame));
+        snapped
+    }
+}
+
+impl AnimTrack<f32> {
+    /// 对内部关键帧值做保端点三点平滑滤波（`factor ∈ [0, 1]`），消除手工/捕捉关键帧高频抖动。
+    pub fn smooth_values(&mut self, factor: f32) {
+        let n = self.keyframes.len();
+        if n < 3 {
+            return;
+        }
+        let a = factor.clamp(0.0, 1.0);
+        let orig: Vec<f32> = self.keyframes.iter().map(|k| k.value).collect();
+        for i in 1..(n - 1) {
+            let avg = 0.25 * orig[i - 1] + 0.5 * orig[i] + 0.25 * orig[i + 1];
+            self.keyframes[i].value = orig[i] * (1.0 - a) + avg * a;
         }
     }
 }
@@ -1000,5 +1082,40 @@ where
                 ))),
             }
         }
+    }
+}
+
+
+#[cfg(test)]
+mod curve_utility_tests {
+    use super::*;
+
+    #[test]
+    fn quint_circ_easings_bake_and_smooth_work() {
+        for e in [
+            Easing::EaseInQuint,
+            Easing::EaseOutQuint,
+            Easing::EaseInOutQuint,
+            Easing::EaseInCirc,
+            Easing::EaseOutCirc,
+            Easing::EaseInOutCirc,
+        ] {
+            assert!((e.eval(0.0) - 0.0).abs() < 1e-5, "{e:?} at 0");
+            assert!((e.eval(1.0) - 1.0).abs() < 1e-5, "{e:?} at 1");
+            let mid = e.eval(0.5);
+            assert!(mid.is_finite() && mid > 0.0 && mid < 1.0, "{e:?} at 0.5 = {mid}");
+        }
+        let mut tr = AnimTrack::from_keyframes(0.0f32, vec![
+            Keyframe::new(0.0, 0.0, Easing::Linear),
+            Keyframe::new(5.0, 100.0, Easing::Linear),
+            Keyframe::new(10.0, 10.0, Easing::Linear),
+        ]);
+        let baked = tr.bake_frames(0, 10, 5);
+        assert_eq!(baked.len(), 3);
+        assert!((baked[1].1 - 100.0).abs() < 1e-4);
+        tr.smooth_values(1.0);
+        assert!((tr.keyframes[0].value - 0.0).abs() < 1e-5);
+        assert!((tr.keyframes[2].value - 10.0).abs() < 1e-5);
+        assert!(tr.keyframes[1].value < 60.0);
     }
 }

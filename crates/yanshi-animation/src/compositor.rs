@@ -5044,6 +5044,22 @@ fn apply_post_process_in_place(
                 g += warmth * 0.02;
                 b -= warmth * 0.08;
             }
+            if pp.split_tone_strength > 0.002 && (pp.shadows_tint.is_some() || pp.highlights_tint.is_some()) {
+                let st_str = pp.split_tone_strength.clamp(0.0, 1.0);
+                let luma = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
+                if let Some(sh) = pp.shadows_tint {
+                    let w_sh = (1.0 - luma) * (1.0 - luma) * st_str;
+                    r = r * (1.0 - w_sh) + (f32::from(sh[0]) / 255.0) * w_sh;
+                    g = g * (1.0 - w_sh) + (f32::from(sh[1]) / 255.0) * w_sh;
+                    b = b * (1.0 - w_sh) + (f32::from(sh[2]) / 255.0) * w_sh;
+                }
+                if let Some(hi_c) = pp.highlights_tint {
+                    let w_hi = luma * luma * st_str;
+                    r = r * (1.0 - w_hi) + (f32::from(hi_c[0]) / 255.0) * w_hi;
+                    g = g * (1.0 - w_hi) + (f32::from(hi_c[1]) / 255.0) * w_hi;
+                    b = b * (1.0 - w_hi) + (f32::from(hi_c[2]) / 255.0) * w_hi;
+                }
+            }
             if filmic {
                 // 适度保留原色明度，仅柔和滚降高光区，避免过暗
                 r = r * 0.35 + aces_filmic(r * 1.15) * 0.65;

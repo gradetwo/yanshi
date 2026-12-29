@@ -80,7 +80,21 @@ pub struct ShotClip {
     /// 本镜头末尾与下一镜头首段真正的 A/B 双帧重叠融合转场（交叉叠化/软边划像/推拉/水墨渗化）。
     #[serde(default)]
     pub cross_transition_out: Option<CrossTransition>,
+    /// 可选镜头裁剪起始帧（含，默认从 0 开始）。
+    #[serde(default)]
+    pub trim_start_frame: Option<u32>,
+    /// 可选镜头裁剪结束帧（含，默认至镜头末尾）。
+    #[serde(default)]
+    pub trim_end_frame: Option<u32>,
+    /// 镜头播放倍速（`0.25..=4.0`，默认 `1.0`；>1 加速，<1 慢动作）。
+    #[serde(default = "default_shot_speed")]
+    pub speed_scale: f32,
+    /// 是否倒放该镜头（默认 `false`）。
+    #[serde(default)]
+    pub reverse: bool,
 }
+
+fn default_shot_speed() -> f32 { 1.0 }
 
 /// 全局双语字幕配置（覆盖整个多镜头串片）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -318,6 +332,34 @@ pub fn export_shot_sequence(
             }
         }
 
+        // 应用单镜头非线性裁剪（trim）、倒放（reverse）与变速（speed_scale）
+        if !shot_frames.is_empty() {
+            let max_idx = shot_frames.len().saturating_sub(1);
+            let s_idx = shot.trim_start_frame.map(|v| (v as usize).min(max_idx)).unwrap_or(0);
+            let e_idx = shot.trim_end_frame.map(|v| (v as usize).min(max_idx)).unwrap_or(max_idx);
+            if s_idx > 0 || e_idx < max_idx {
+                if s_idx <= e_idx {
+                    shot_frames = shot_frames[s_idx..=e_idx].to_vec();
+                } else {
+                    shot_frames.truncate(1);
+                }
+            }
+            if shot.reverse {
+                shot_frames.reverse();
+            }
+            let spd = if shot.speed_scale > 0.01 { shot.speed_scale.clamp(0.25, 4.0) } else { 1.0 };
+            if (spd - 1.0).abs() > 0.01 && shot_frames.len() > 1 {
+                let src_len = shot_frames.len();
+                let dst_len = ((src_len as f32 / spd).round() as usize).max(1);
+                let mut resampled = Vec::with_capacity(dst_len);
+                for i in 0..dst_len {
+                    let src_pos = ((i as f32 * spd).round() as usize).min(src_len - 1);
+                    resampled.push(shot_frames[src_pos].clone());
+                }
+                shot_frames = resampled;
+            }
+        }
+
         // 若上一镜头配置了 A/B 双帧重叠转场，将上一镜头尾段与本镜头首段像素级混合
         if let Some(cross) = pending_cross.take() {
             let overlap = (cross.frames as usize)
@@ -408,7 +450,7 @@ pub fn export_shot_sequence(
                     .map_err(ExportError::Io)?;
             }
         }
-        ExportFormat::Mp4H264 | ExportFormat::WebmVp9Alpha | ExportFormat::ProRes4444Alpha => {
+        ExportFormat::Mp4H264 | ExportFormat::Mp4Hevc10Bit | ExportFormat::AnimatedWebp | ExportFormat::WebmVp9Alpha | ExportFormat::ProRes4444Alpha => {
             let mut cmd = Command::new("ffmpeg");
             cmd.args([
                 "-y",
@@ -452,6 +494,45 @@ pub fn export_shot_sequence(
                         "0",
                         "-crf",
                         &opts.crf.clamp(12, 40).to_string(),
+                    ]);
+                }
+                ExportFormat::Mp4Hevc10Bit => {
+                    cmd.args([
+                        "-c:v",
+                        "libx265",
+                        "-preset",
+                        "medium",
+                        "-crf",
+                        &opts.crf.clamp(0, 51).to_string(),
+                        "-pix_fmt",
+                        "yuv420p10le",
+                        "-tag:v",
+                        "hvc1",
+                        "-colorspace",
+                        "bt709",
+                        "-color_primaries",
+                        "bt709",
+                        "-color_trc",
+                        "bt709",
+                        "-color_range",
+                        "tv",
+                        "-movflags",
+                        "+faststart",
+                    ]);
+                }
+                ExportFormat::AnimatedWebp => {
+                    let q = (100u32.saturating_sub(opts.crf.min(51) * 2)).clamp(30, 95);
+                    cmd.args([
+                        "-c:v",
+                        "libwebp_anim",
+                        "-lossless",
+                        "0",
+                        "-q:v",
+                        &q.to_string(),
+                        "-loop",
+                        "0",
+                        "-pix_fmt",
+                        "yuva420p",
                     ]);
                 }
                 ExportFormat::ProRes4444Alpha => {
@@ -508,6 +589,10 @@ impl ShotClip {
             project_path: None,
             transition_out: None,
             cross_transition_out: None,
+            trim_start_frame: None,
+            trim_end_frame: None,
+            speed_scale: 1.0,
+            reverse: false,
         }
     }
 
@@ -550,6 +635,29 @@ impl ShotSequence {
     pub fn with_audio(mut self, clip: AudioClip) -> Self {
         self.audio_tracks.push(clip);
         self
+    }
+
+    /// 估算多镜头序列在应用裁剪、变速与 A/B 交叠转场后的总输出帧数。
+    #[must_use]
+    pub fn estimate_total_frames(&self) -> u32 {
+        let mut total = 0u32;
+        let mut pending_overlap = 0u32;
+        for shot in &self.shots {
+            let raw = shot
+                .project
+                .as_ref()
+                .map(|p| p.total_frames.max(1))
+                .unwrap_or(24);
+            let s = shot.trim_start_frame.unwrap_or(0).min(raw.saturating_sub(1));
+            let e = shot.trim_end_frame.unwrap_or(raw.saturating_sub(1)).min(raw.saturating_sub(1));
+            let trimmed = if s <= e { e - s + 1 } else { 1 };
+            let spd = if shot.speed_scale > 0.01 { shot.speed_scale.clamp(0.25, 4.0) } else { 1.0 };
+            let effective = ((trimmed as f32 / spd).round() as u32).max(1);
+            let overlap = pending_overlap.min(total).min(effective);
+            total = total + effective - overlap;
+            pending_overlap = shot.cross_transition_out.as_ref().map(|c| c.frames).unwrap_or(0);
+        }
+        total
     }
 }
 
@@ -757,5 +865,24 @@ mod cross_transition_tests {
             let sum: u64 = buf.iter().map(|&v| u64::from(v)).sum();
             assert!(sum > 0 && sum < (255u64 * buf.len() as u64), "{kind:?} mid-blend failed");
         }
+    }
+
+    #[test]
+    fn shot_sequence_estimates_trimmed_speed_and_overlap_frames() {
+        let p1 = AnimationProject::new("s1", 64, 64, 24, 40);
+        let p2 = AnimationProject::new("s2", 64, 64, 24, 30);
+        let mut c1 = ShotClip::new("s1", p1);
+        c1.trim_start_frame = Some(10);
+        c1.trim_end_frame = Some(29);
+        c1.speed_scale = 2.0;
+        c1.cross_transition_out = Some(CrossTransition {
+            kind: CrossTransitionKind::CrossDissolve,
+            frames: 4,
+            softness_px: 16.0,
+        });
+        let mut c2 = ShotClip::new("s2", p2);
+        c2.reverse = true;
+        let seq = ShotSequence::new("est", 64, 64, 24).with_shot(c1).with_shot(c2);
+        assert_eq!(seq.estimate_total_frames(), 36);
     }
 }

@@ -1424,6 +1424,15 @@ pub struct PostProcess {
     /// 自动景深虚化强度（像素/单位深度差，0=关闭；推荐 10.0..24.0，自动虚化背景层无需离线双图）。
     #[serde(default)]
     pub dof_strength: f32,
+    /// 电影级分离色调阴影着色 `[r, g, b]`（如青蓝 `[24, 58, 92]`，`None` 关闭）。
+    #[serde(default)]
+    pub shadows_tint: Option<[u8; 3]>,
+    /// 电影级分离色调高光着色 `[r, g, b]`（如暖金 `[255, 218, 168]`，`None` 关闭）。
+    #[serde(default)]
+    pub highlights_tint: Option<[u8; 3]>,
+    /// 分离色调融合强度（0.0..=1.0，默认 0.0 关闭；推荐 0.15..=0.45）。
+    #[serde(default)]
+    pub split_tone_strength: f32,
 }
 
 fn default_step_print_angle() -> f32 { -7.0 }
@@ -1502,6 +1511,9 @@ impl Default for PostProcess {
             step_print_angle_deg: -7.0,
             dof_focus_depth: 0.0,
             dof_strength: 0.0,
+            shadows_tint: None,
+            highlights_tint: None,
+            split_tone_strength: 0.0,
         }
     }
 }
@@ -1528,6 +1540,7 @@ impl PostProcess {
             || self.scanline_strength > 0.002
             || self.riso_misalign_px > 0.1
             || self.step_print_smear > 0.005
+            || (self.split_tone_strength > 0.002 && (self.shadows_tint.is_some() || self.highlights_tint.is_some()))
     }
 
     /// 在指定帧 `frame` 采样后处理状态（若 `keyframes` 为空则直接返回静态 `self`）。
@@ -1605,6 +1618,19 @@ impl PostProcess {
                     step_print_angle_deg: lerp(va.step_print_angle_deg, vb.step_print_angle_deg),
                     dof_focus_depth: lerp(va.dof_focus_depth, vb.dof_focus_depth),
                     dof_strength: lerp(va.dof_strength, vb.dof_strength),
+                    shadows_tint: match (va.shadows_tint, vb.shadows_tint) {
+                        (Some(ca), Some(cb)) => Some([lerp_u8(ca[0], cb[0]), lerp_u8(ca[1], cb[1]), lerp_u8(ca[2], cb[2])]),
+                        (Some(ca), None) => if t < 0.5 { Some(ca) } else { None },
+                        (None, Some(cb)) => if t >= 0.5 { Some(cb) } else { None },
+                        (None, None) => None,
+                    },
+                    highlights_tint: match (va.highlights_tint, vb.highlights_tint) {
+                        (Some(ca), Some(cb)) => Some([lerp_u8(ca[0], cb[0]), lerp_u8(ca[1], cb[1]), lerp_u8(ca[2], cb[2])]),
+                        (Some(ca), None) => if t < 0.5 { Some(ca) } else { None },
+                        (None, Some(cb)) => if t >= 0.5 { Some(cb) } else { None },
+                        (None, None) => None,
+                    },
+                    split_tone_strength: lerp(va.split_tone_strength, vb.split_tone_strength),
                 };
             }
         }
@@ -1871,6 +1897,42 @@ impl AnimationProject {
 
     /// 向指定 `InkPhysics` 轨道追加一条水墨笔触片段。
     /// 克隆指定轨道（完整复制其内容、样式与关键帧，并支持可选时间偏移与变速重映射）。
+    /// 将工程内所有轨道与摄影机关键帧一键吸附到指定 BPM 节拍网格，并可选自动生成小节/节拍标记。
+    /// 返回被对齐调整的关键帧总数。
+    pub fn snap_keyframes_to_beat_grid(
+        &mut self,
+        bpm: f32,
+        offset_sec: f32,
+        beats_per_bar: u32,
+        subdivision: f32,
+        add_markers: bool,
+    ) -> usize {
+        let grid = crate::pv_kit::BeatGrid::new(bpm, offset_sec, beats_per_bar);
+        let fps = self.fps.max(1);
+        let sub = subdivision.max(0.25);
+        let snap = |f: f32| grid.snap_frame(f, fps, sub);
+        let mut count = 0usize;
+        for t in &mut self.tracks {
+            count += t.transform.quantize_frames_with(snap);
+        }
+        count += self.camera.x.quantize_frames_with(snap);
+        count += self.camera.y.quantize_frames_with(snap);
+        count += self.camera.zoom.quantize_frames_with(snap);
+        count += self.camera.rotation_deg.quantize_frames_with(snap);
+        count += self.camera.focus_depth.quantize_frames_with(snap);
+        count += self.camera.dof_strength.quantize_frames_with(snap);
+        if add_markers {
+            let gen = grid.generate_markers(self.total_frames, fps);
+            for m in gen {
+                if !self.markers.iter().any(|e| e.frame == m.frame && e.label == m.label) {
+                    self.markers.push(m);
+                }
+            }
+            self.markers.sort_by_key(|m| m.frame);
+        }
+        count
+    }
+
     pub fn clone_track(
         &mut self,
         src_track_id: &str,
@@ -3991,5 +4053,17 @@ mod wiggle_tests {
             let v = Oscillate2D::fbm_wiggle_1d(i as f32 * 0.13, 1.2, 3, 99);
             assert!((-1.05..=1.05).contains(&v), "wiggle out of bounds: {v}");
         }
+    }
+
+    #[test]
+    fn snap_keyframes_to_beat_grid_aligns_tracks_and_generates_markers() {
+        let mut proj = AnimationProject::new("beat_test", 160, 90, 24, 96);
+        proj.camera.x.set_keyframe(11.3, 80.0, Easing::Linear);
+        proj.camera.x.set_keyframe(24.7, 120.0, Easing::Linear);
+        let snapped = proj.snap_keyframes_to_beat_grid(120.0, 0.0, 4, 1.0, true);
+        assert_eq!(snapped, 2);
+        assert!((proj.camera.x.keyframes[0].frame - 12.0).abs() < 1e-4);
+        assert!((proj.camera.x.keyframes[1].frame - 24.0).abs() < 1e-4);
+        assert!(!proj.markers.is_empty(), "beat markers should be generated");
     }
 }
