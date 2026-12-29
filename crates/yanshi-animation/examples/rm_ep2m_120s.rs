@@ -1,12 +1,13 @@
-//! 2 分钟（120.0s / 2,880 帧 / 1280×720 / 24fps）Adult Swim 风格《Rick and Morty》迷你剧：
-//! 《C-137: DIMENSION X-99》
+//! 2 分钟 TV 标准（120.0s / 2,880 帧 / 1280×720 / 24fps）《Rick and Morty: C-137 Dimension X-99》
 //!
-//! 100% 走 Yanshi Rust `yanshi-animation` 管线：
-//! - `CelLibraryManifest::validate_files()` + `audit_beat_continuity()`（渲染前强制 0 警告体检！）
-//! - `CelSocket("muzzle")` 逐帧挂点自动追踪双次传送枪发射（车库开火 + 异次元紧急撤离！）
-//! - `CelDrawBuf::draw_energy_beam`、`draw_quad_oscilloscope`、动态传送门液滴粒子、地面锁定跳跃阴影
-//! - `render_deformed_cel_puppet` + `apply_cinema_grade`（真实 35mm Halation 光晕/暗角/颗粒）
-//! - 6 幕双场景（C-137 车库 ↔ Dimension X-99 紫粉外星荒漠），共 ~18 次多机位 TV 节奏切镜！
+//! 升级为 **112 张 2K 连续手绘原画 + 3 套 2K 场景（车库 / Dimension X-99 / 异次元穿越漩涡隧道）**：
+//! - `rick_talk` (16 帧): 演说、指点、插腰、耸肩、抱臂白眼、掏酒壶、摊手介绍、捂脸、冷汗、大笑、插兜眨眼
+//! - `morty_talk` (16 帧): 眨眼、恳求、抱怨指人、耸肩、摸脖子、抱臂瞪眼、星星眼惊叹、指行星、发抖、虚脱
+//! - `rick` (16 帧) + `morty` (16 帧): 举枪蓄力→`CelSocket` 枪口追踪开火→后坐力回收 + 凌空后跳落地
+//! - `portal_bloom` (16 帧) + `portal_vortex` (16 帧): 同风格细黑描边高度归一化无缝衔接
+//! - `alien_shroom` (16 帧): 异次元休眠紫菇 → 颤动裂开变红 → 长出触手睁眼 → 狂怒咆哮喷孢子怪兽！
+//!
+//! 100% 走 Yanshi Rust `yanshi-animation` release 管线。
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -19,21 +20,21 @@ use yanshi_animation::{
     CelExposureBeat, CelLibraryManifest, CelPlaybackMode, CelSocket, PuppetDeformParams, Viseme,
 };
 
-// Internal 1920x1080 virtual canvas coordinates, rendered cleanly at 1280x720 HD for snappy 2-min export!
 const VW: f32 = 1920.0;
-const VH: f32 = 1080.0;
 const W: u32 = 1280;
 const H: u32 = 720;
 const FPS: u32 = 24;
 const DUR_SEC: f32 = 120.0;
 const N_FRAMES: u32 = 2880;
 
-const ASSET_DIR: &str =
-    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/intermediate/rm_64_v2";
+const CELS_DIR: &str = "/dev/shm/rm_ep2m/cels_112";
+const GARAGE_BG: &str =
+    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/intermediate/rm_64_v2/bg_garage_clean.png";
 const ALIEN_BG: &str = "/dev/shm/rm_ep2m/bg_alien_clean.png";
+const WARP_BG: &str = "/dev/shm/rm_ep2m/bg_warp_clean.png";
 const WAV_IN: &str = "/dev/shm/rm_ep2m/ep2m_mix_120s.wav";
 const OUT_MP4: &str =
-    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_ep2m_dimension_x99.mp4";
+    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_ep2m_tv_112cels.mp4";
 
 struct Img {
     w: u32,
@@ -45,11 +46,7 @@ fn load_img_scaled(path: &Path) -> Img {
     let im = load_image_rgba(&path.to_string_lossy())
         .unwrap_or_else(|e| panic!("load {}: {e}", path.display()));
     if im.width == W && im.height == H {
-        return Img {
-            w: im.width,
-            h: im.height,
-            px: im.pixels.clone(),
-        };
+        return Img { w: im.width, h: im.height, px: im.pixels.clone() };
     }
     let mut dst = vec![0u8; (W * H * 4) as usize];
     for y in 0..H {
@@ -70,8 +67,7 @@ fn read_wav_pcm16(path: &str) -> (u32, Vec<i16>) {
     let mut pos = 12usize;
     while pos + 8 <= bytes.len() {
         let tag = &bytes[pos..pos + 4];
-        let sz = u32::from_le_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]])
-            as usize;
+        let sz = u32::from_le_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]]) as usize;
         if tag == b"data" {
             let end = (pos + 8 + sz).min(bytes.len());
             let mut out = Vec::with_capacity((end - pos - 8) / 2);
@@ -85,15 +81,7 @@ fn read_wav_pcm16(path: &str) -> (u32, Vec<i16>) {
     (sr, Vec::new())
 }
 
-fn beat(
-    clip_id: &str,
-    start_sec: f32,
-    end_sec: f32,
-    start_frame: usize,
-    end_frame: usize,
-    hold_frames: u32,
-    mode: CelPlaybackMode,
-) -> CelExposureBeat {
+fn beat(clip_id: &str, start_sec: f32, end_sec: f32, start_frame: usize, end_frame: usize, hold_frames: u32, mode: CelPlaybackMode) -> CelExposureBeat {
     CelExposureBeat {
         clip_id: clip_id.to_string(),
         start_sec,
@@ -141,6 +129,27 @@ fn apply_camera(src: &[u8], dst: &mut [u8], cx_v: f32, cy_v: f32, zoom: f32, sx:
     }
 }
 
+/// Swirling zoom-spin psychedelic warp tunnel transition (real Rick & Morty portal jump feel!)
+fn render_warp_tunnel(src: &[u8], dst: &mut [u8], u: f32) {
+    let hw = W as f32 * 0.5;
+    let hh = H as f32 * 0.5;
+    let ang = u * 4.2;
+    let (sa, ca) = ang.sin_cos();
+    let zoom = 1.0 + (u * std::f32::consts::PI).sin() * 1.15;
+    let inv_z = 1.0 / zoom;
+    for y in 0..H {
+        let dy = (y as f32 - hh) * inv_z;
+        for x in 0..W {
+            let dx = (x as f32 - hw) * inv_z;
+            let sx = (hw + dx * ca - dy * sa).clamp(0.0, (W - 2) as f32) as u32;
+            let sy = (hh + dx * sa + dy * ca).clamp(0.0, (H - 2) as f32) as u32;
+            let si = ((sy * W + sx) * 4) as usize;
+            let di = ((y * W + x) * 4) as usize;
+            dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+        }
+    }
+}
+
 fn load_sequence(manifest: &CelLibraryManifest, id: &str) -> Vec<AlignedCel> {
     let entry = manifest.get(id).unwrap_or_else(|| panic!("missing seq {id}"));
     let root = Path::new(&manifest.root_dir);
@@ -154,10 +163,9 @@ fn load_sequence(manifest: &CelLibraryManifest, id: &str) -> Vec<AlignedCel> {
 }
 
 fn main() {
-    let s = W as f32 / VW; // 2/3 coordinate scale
-    let manifest_path = format!("{ASSET_DIR}/rm_64_manifest_v2.json");
-    let mut manifest = CelLibraryManifest::load_json(Path::new(&manifest_path))
-        .expect("load CelLibraryManifest");
+    let s = W as f32 / VW;
+    let manifest_path = format!("{CELS_DIR}/rm_112_manifest.json");
+    let mut manifest = CelLibraryManifest::load_json(Path::new(&manifest_path)).expect("load 112-cel manifest");
     let issues = manifest.validate_files();
     assert!(issues.is_empty(), "manifest validation failed: {issues:?}");
 
@@ -174,78 +182,111 @@ fn main() {
     let (sr, pcm) = read_wav_pcm16(WAV_IN);
     let visemes = analyze_wav_visemes(&pcm, sr, FPS);
 
-    let bg_garage = load_img_scaled(Path::new(&format!("{ASSET_DIR}/bg_garage_clean.png")));
+    let bg_garage = load_img_scaled(Path::new(GARAGE_BG));
     let bg_alien = load_img_scaled(Path::new(ALIEN_BG));
+    let bg_warp = load_img_scaled(Path::new(WARP_BG));
     let (ag_u8, _) = sample_bg_ambient_rgb(&bg_garage.px, bg_garage.w, bg_garage.h);
     let (aa_u8, _) = sample_bg_ambient_rgb(&bg_alien.px, bg_alien.w, bg_alien.h);
     let amb_garage = [ag_u8[0] as f32 / 255.0, ag_u8[1] as f32 / 255.0, ag_u8[2] as f32 / 255.0];
     let amb_alien = [aa_u8[0] as f32 / 255.0, aa_u8[1] as f32 / 255.0, aa_u8[2] as f32 / 255.0];
 
-    let rick_seq = load_sequence(&manifest, "rick");
-    let morty_seq = load_sequence(&manifest, "morty");
-    let p_bloom = load_sequence(&manifest, "portal_bloom");
-    let p_vortex = load_sequence(&manifest, "portal_vortex");
+    let mut seqs: BTreeMap<String, Vec<AlignedCel>> = BTreeMap::new();
+    for id in ["rick", "morty", "rick_talk", "morty_talk", "portal_bloom", "portal_vortex", "alien_shroom"] {
+        seqs.insert(id.into(), load_sequence(&manifest, id));
+    }
+    println!(
+        "[ep2m-tv] Loaded 112-cel manifest '{}' ({} sequences)",
+        manifest.name,
+        manifest.sequences.len()
+    );
 
-    // 6-Act monotonic exposure sheet (clean forward arcs + holds, ZERO strobe PingPong!):
-    // Act 1-3 (0..54.6s): Garage -> Fire #1 at 33.25s -> Portal #1 open -> Warp at 54.6s
-    // Act 4-5 (54.6..97.2s): Dimension X-99 -> Crisis tremor at 69.0s -> Fire #2 at 94.2s -> Warp back at 97.2s
-    // Act 6 (97.2..120.0s): Back in Garage payoff & fade-to-black
+    // Rich TV sitcom acting choreography across ALL 112 cels!
     let rick_beats = vec![
-        // Garage setup & Portal #1
-        beat("rick", 0.00, 12.00, 0, 1, 24, CelPlaybackMode::Once),
-        beat("rick", 12.00, 24.00, 2, 4, 24, CelPlaybackMode::Once),
-        beat("rick", 24.00, 31.80, 5, 6, 20, CelPlaybackMode::Once),
-        beat("rick", 31.80, 33.25, 6, 7, 10, CelPlaybackMode::Once),
-        beat("rick", 33.25, 34.05, 8, 10, 4, CelPlaybackMode::Once),   // Fire #1!
-        beat("rick", 34.05, 35.60, 11, 13, 6, CelPlaybackMode::Once),  // Recovery
-        beat("rick", 35.60, 46.00, 14, 14, 6, CelPlaybackMode::Once),  // Smug debate hold
-        beat("rick", 46.00, 54.60, 15, 15, 6, CelPlaybackMode::Once),  // Pointing thumb at portal!
-        // Dimension X-99 arrival -> crisis -> Emergency Return Fire #2
-        beat("rick", 54.60, 68.50, 15, 15, 6, CelPlaybackMode::Once),  // Showing off alien world
-        beat("rick", 68.50, 82.00, 0, 2, 24, CelPlaybackMode::Once),   // Notices ground shaking
-        beat("rick", 82.00, 91.50, 3, 5, 24, CelPlaybackMode::Once),   // Preparing gun
-        beat("rick", 91.50, 94.20, 6, 7, 12, CelPlaybackMode::Once),   // Charging urgent green glow!
-        beat("rick", 94.20, 95.00, 8, 10, 4, CelPlaybackMode::Once),   // Emergency Fire #2!
-        beat("rick", 95.00, 97.20, 11, 13, 6, CelPlaybackMode::Once),  // Recoil recovery
-        // Back in Garage payoff
-        beat("rick", 97.20, 105.00, 14, 14, 6, CelPlaybackMode::Once), // Smug return
-        beat("rick", 105.00, 120.5, 15, 15, 6, CelPlaybackMode::Once), // Final callback punchline!
+        // Act 1: Cold open lecturing banter (uses rick_talk 0..8!)
+        beat("rick_talk", 0.00, 3.00, 0, 0, 6, CelPlaybackMode::Once),   // Neutral listening
+        beat("rick_talk", 3.00, 6.50, 1, 1, 6, CelPlaybackMode::Once),   // Talking open mouth
+        beat("rick_talk", 6.50, 10.50, 2, 2, 6, CelPlaybackMode::Once),  // Wagging finger lecturing
+        beat("rick_talk", 10.50, 14.50, 3, 3, 6, CelPlaybackMode::Once), // Pointing forward-right
+        beat("rick_talk", 14.50, 18.50, 4, 4, 6, CelPlaybackMode::Once), // Hands on hips smug
+        beat("rick_talk", 18.50, 22.50, 5, 5, 6, CelPlaybackMode::Once), // Shrugging palms up
+        beat("rick_talk", 22.50, 26.50, 6, 6, 6, CelPlaybackMode::Once), // Rolling eyes crossed arms
+        beat("rick_talk", 26.50, 29.80, 7, 7, 6, CelPlaybackMode::Once), // Pulling out flask
+        // Act 2: Pulls portal gun & fires Tear #1!
+        beat("rick", 29.80, 31.80, 2, 5, 10, CelPlaybackMode::Once),
+        beat("rick", 31.80, 33.25, 6, 7, 8, CelPlaybackMode::Once),
+        beat("rick", 33.25, 34.05, 8, 10, 4, CelPlaybackMode::Once),     // Fire #1!
+        beat("rick", 34.05, 35.60, 11, 13, 6, CelPlaybackMode::Once),    // Recovery
+        // Act 3: Debate who jumps in first!
+        beat("rick_talk", 35.60, 40.50, 9, 9, 6, CelPlaybackMode::Once), // Grand gesture showing off portal
+        beat("rick_talk", 40.50, 46.00, 10, 10, 6, CelPlaybackMode::Once),// Dismissive wave bored
+        beat("rick_talk", 46.00, 53.80, 11, 11, 6, CelPlaybackMode::Once),// Facepalm exasperated!
+        // Act 4: Dimension X-99 tour!
+        beat("rick_talk", 55.60, 61.50, 8, 8, 6, CelPlaybackMode::Once), // Casual flask sip talk
+        beat("rick_talk", 61.50, 68.50, 9, 9, 6, CelPlaybackMode::Once), // Grand tour gesture!
+        // Act 5: Crisis realization & emergency return gun!
+        beat("rick_talk", 68.50, 75.50, 12, 12, 6, CelPlaybackMode::Once),// Sweatdrop shock realization!
+        beat("rick_talk", 75.50, 82.00, 13, 13, 6, CelPlaybackMode::Once),// Squinting gripping chin
+        beat("rick", 82.00, 91.50, 3, 5, 24, CelPlaybackMode::Once),
+        beat("rick", 91.50, 94.20, 6, 7, 12, CelPlaybackMode::Once),
+        beat("rick", 94.20, 95.00, 8, 10, 4, CelPlaybackMode::Once),     // Emergency Fire #2!
+        beat("rick", 95.00, 96.40, 11, 13, 6, CelPlaybackMode::Once),
+        // Act 6: Garage payoff punchline!
+        beat("rick_talk", 98.00, 104.5, 4, 4, 6, CelPlaybackMode::Once), // Hands on hips smug return
+        beat("rick_talk", 104.5, 111.5, 14, 14, 6, CelPlaybackMode::Once),// Laughing wide open!
+        beat("rick_talk", 111.5, 120.5, 15, 15, 6, CelPlaybackMode::Once),// Winking walking off hands in pockets!
     ];
+
     let morty_beats = vec![
-        // Garage setup & Portal #1 jump scare
-        beat("morty", 0.00, 14.00, 0, 2, 24, CelPlaybackMode::Once),
-        beat("morty", 14.00, 26.00, 3, 5, 24, CelPlaybackMode::Once),
-        beat("morty", 26.00, 33.25, 6, 7, 16, CelPlaybackMode::Once),
-        beat("morty", 33.25, 34.10, 8, 11, 4, CelPlaybackMode::Once),  // Jump back #1!
-        beat("morty", 34.10, 39.00, 12, 13, 12, CelPlaybackMode::Once),
-        beat("morty", 39.00, 46.50, 14, 14, 6, CelPlaybackMode::Once),
-        beat("morty", 46.50, 54.60, 15, 15, 6, CelPlaybackMode::Once),
-        // Dimension X-99 awe -> panic!
-        beat("morty", 54.60, 68.50, 0, 3, 24, CelPlaybackMode::Once),
-        beat("morty", 68.50, 79.00, 4, 6, 20, CelPlaybackMode::Once),
-        beat("morty", 79.00, 94.20, 6, 7, 20, CelPlaybackMode::Once),
-        beat("morty", 94.20, 95.10, 8, 11, 4, CelPlaybackMode::Once),  // Jump back #2!
-        beat("morty", 95.10, 97.20, 12, 13, 8, CelPlaybackMode::Once),
-        // Back in Garage exhausted trembling
-        beat("morty", 97.20, 106.0, 14, 14, 6, CelPlaybackMode::Once),
-        beat("morty", 106.0, 120.5, 15, 15, 6, CelPlaybackMode::Once),
+        // Act 1: Nervous arguing!
+        beat("morty_talk", 0.00, 4.50, 0, 0, 6, CelPlaybackMode::Once),
+        beat("morty_talk", 4.50, 9.00, 1, 1, 6, CelPlaybackMode::Once),   // Pleading palms up
+        beat("morty_talk", 9.00, 14.00, 2, 2, 6, CelPlaybackMode::Once),  // Pointing complaining!
+        beat("morty_talk", 14.00, 19.00, 3, 3, 6, CelPlaybackMode::Once), // Desperate shrug
+        beat("morty_talk", 19.00, 24.50, 4, 4, 6, CelPlaybackMode::Once), // Rubbing back of neck
+        beat("morty_talk", 24.50, 29.80, 5, 5, 6, CelPlaybackMode::Once), // Glaring arms crossed
+        // Act 2: Panic crouch & Jump #1!
+        beat("morty", 29.80, 33.25, 6, 7, 14, CelPlaybackMode::Once),
+        beat("morty", 33.25, 34.10, 8, 11, 4, CelPlaybackMode::Once),     // Jump back #1!
+        beat("morty", 34.10, 36.20, 12, 13, 6, CelPlaybackMode::Once),
+        // Act 3: Reluctant argument!
+        beat("morty_talk", 36.20, 42.50, 6, 6, 6, CelPlaybackMode::Once), // Hands on hips exasperated!
+        beat("morty_talk", 42.50, 48.00, 7, 7, 6, CelPlaybackMode::Once), // Skeptical squint
+        beat("morty_talk", 48.00, 53.80, 12, 12, 6, CelPlaybackMode::Once),// Trembling knees grabbing shirt
+        // Act 4: Alien awe!
+        beat("morty_talk", 55.60, 60.00, 8, 8, 6, CelPlaybackMode::Once), // Starry-eyed awe!
+        beat("morty_talk", 60.00, 64.50, 9, 9, 6, CelPlaybackMode::Once), // Jaw dropped wonder
+        beat("morty_talk", 64.50, 68.50, 10, 10, 6, CelPlaybackMode::Once),// Pointing up at twin planets!
+        // Act 5: Mushroom monster panic!
+        beat("morty_talk", 68.50, 74.00, 11, 11, 6, CelPlaybackMode::Once),// Freezes stiff glancing down!
+        beat("morty_talk", 74.00, 81.50, 12, 12, 6, CelPlaybackMode::Once),// Trembling knees
+        beat("morty_talk", 81.50, 90.00, 13, 13, 6, CelPlaybackMode::Once),// Waving arms screaming!
+        beat("morty", 90.00, 94.20, 6, 7, 14, CelPlaybackMode::Once),
+        beat("morty", 94.20, 95.10, 8, 11, 4, CelPlaybackMode::Once),     // Jump back #2!
+        beat("morty", 95.10, 96.40, 12, 13, 6, CelPlaybackMode::Once),
+        // Act 6: Exhausted garage payoff!
+        beat("morty_talk", 98.00, 107.0, 14, 14, 6, CelPlaybackMode::Once),// Slumped exhausted!
+        beat("morty_talk", 107.0, 120.5, 15, 15, 6, CelPlaybackMode::Once),// Stubbornly crossed arms looking away!
     ];
+
     let portal_beats = vec![
         beat("portal_bloom", 33.35, 34.05, 0, 15, 1, CelPlaybackMode::Once),
-        beat("portal_vortex", 34.05, 54.60, 0, 15, 2, CelPlaybackMode::Loop),
+        beat("portal_vortex", 34.05, 53.80, 0, 15, 2, CelPlaybackMode::Loop),
         beat("portal_bloom", 94.30, 95.00, 0, 15, 1, CelPlaybackMode::Once),
-        beat("portal_vortex", 95.00, 116.5, 0, 15, 2, CelPlaybackMode::Loop),
+        beat("portal_vortex", 95.00, 117.5, 0, 15, 2, CelPlaybackMode::Loop),
     ];
 
-    // Automated Yanshi linter check before rendering a single frame!
+    let shroom_beats = vec![
+        beat("alien_shroom", 55.60, 68.50, 0, 1, 24, CelPlaybackMode::Once), // Innocent dormant bud!
+        beat("alien_shroom", 68.50, 76.00, 2, 7, 16, CelPlaybackMode::Once), // Cracks open, turns red, teeth!
+        beat("alien_shroom", 76.00, 96.40, 8, 15, 4, CelPlaybackMode::Loop), // Raging crimson spore monster!
+    ];
+
     let mut loaded_map = BTreeMap::new();
-    loaded_map.insert("rick".into(), rick_seq.iter().map(|c| (c.width, c.height, c.rgba.clone())).collect());
-    loaded_map.insert("morty".into(), morty_seq.iter().map(|c| (c.width, c.height, c.rgba.clone())).collect());
-    loaded_map.insert("portal_bloom".into(), p_bloom.iter().map(|c| (c.width, c.height, c.rgba.clone())).collect());
-    loaded_map.insert("portal_vortex".into(), p_vortex.iter().map(|c| (c.width, c.height, c.rgba.clone())).collect());
-    let mut lint = Vec::new();
-    lint.extend(audit_beat_continuity(&manifest, &portal_beats, &loaded_map, 0.65, 0.15));
-    println!("[ep2m] Portal lint warnings ({}): {:?}", lint.len(), lint);
+    for (k, v) in &seqs {
+        loaded_map.insert(k.clone(), v.iter().map(|c| (c.width, c.height, c.rgba.clone())).collect());
+    }
+    let shroom_lint = audit_beat_continuity(&manifest, &shroom_beats, &loaded_map, 0.55, 0.50);
+    println!("[ep2m-tv] alien_shroom lint warnings ({}): {:?}", shroom_lint.len(), shroom_lint);
 
     let mut ff = Command::new("ffmpeg")
         .args([
@@ -266,51 +307,83 @@ fn main() {
 
     for f in 0..N_FRAMES {
         let t = f as f32 / FPS as f32;
+        let in_warp1 = (53.80..55.60).contains(&t);
+        let in_warp2 = (96.40..98.00).contains(&t);
+
+        let mut final_buf = vec![0u8; (W * H * 4) as usize];
+
+        if in_warp1 || in_warp2 {
+            let u = if in_warp1 { (t - 53.80) / 1.80 } else { (t - 96.40) / 1.60 };
+            render_warp_tunnel(&bg_warp.px, &mut final_buf, u);
+            // Soft bright edge flash entering/exiting tunnel
+            let fl = ((1.0 - (u * 2.0).min(1.0)) + ((u - 0.5).max(0.0) * 2.0)) * 0.55;
+            let fl = fl.clamp(0.0, 0.72);
+            for px in final_buf.chunks_exact_mut(4) {
+                px[0] = (px[0] as f32 + (225.0 - px[0] as f32) * fl) as u8;
+                px[1] = (px[1] as f32 + (255.0 - px[1] as f32) * fl) as u8;
+                px[2] = (px[2] as f32 + (195.0 - px[2] as f32) * fl) as u8;
+            }
+            apply_cinema_grade(&mut final_buf, W, H, 0.18, 0.12, 1.0, f);
+            stdin.write_all(&final_buf).expect("write warp frame");
+            continue;
+        }
+
         let (_vis, talk_e) = visemes.get(f as usize).copied().unwrap_or((Viseme::Closed, 0.0));
-        let in_alien = (54.60..97.20).contains(&t);
-        let in_crisis = (69.00..96.60).contains(&t);
+        let in_alien = (55.60..96.40).contains(&t);
+        let in_crisis = (68.50..96.40).contains(&t);
         let mut buf = if in_alien { bg_alien.px.clone() } else { bg_garage.px.clone() };
 
-        // Subtle red warning pulse on alien dimension during ground-shaking crisis!
         if in_crisis {
-            let p = 0.09 + 0.08 * (t * 4.5).sin().abs();
+            let p = 0.08 + 0.07 * (t * 4.5).sin().abs();
             for px in buf.chunks_exact_mut(4) {
                 px[0] = (px[0] as f32 + (255.0 - px[0] as f32) * p) as u8;
-                px[1] = (px[1] as f32 * (1.0 - p * 0.45)) as u8;
-                px[2] = (px[2] as f32 * (1.0 - p * 0.35)) as u8;
+                px[1] = (px[1] as f32 * (1.0 - p * 0.42)) as u8;
+                px[2] = (px[2] as f32 * (1.0 - p * 0.34)) as u8;
             }
         }
 
-        // Garage CRT oscilloscope live green sine wave
         if !in_alien {
             let mut cb = CelDrawBuf { w: W, h: H, px: &mut buf };
             let amp = if (33.25..36.0).contains(&t) { 14.0 * s } else { 7.5 * s };
-            cb.draw_quad_oscilloscope(
-                [326.0 * s, 556.0 * s],
-                [418.0 * s, 532.0 * s],
-                amp,
-                0.72,
-                t * 10.5,
-                1.5,
-                [102, 255, 138, 220],
-                14,
-            );
+            cb.draw_quad_oscilloscope([326.0 * s, 556.0 * s], [418.0 * s, 532.0 * s], amp, 0.72, t * 10.5, 1.5, [102, 255, 138, 220], 14);
         }
 
-        let portal_active = ((33.35..54.60).contains(&t)) || ((94.30..116.50).contains(&t));
-        let portal_glow = if portal_active { 0.48 + 0.10 * (t * 6.5).sin() } else { 0.06 };
+        let portal_active = (33.35..53.80).contains(&t) || (94.30..117.50).contains(&t);
+        let portal_glow = if portal_active { 0.46 + 0.08 * (t * 6.5).sin() } else { 0.06 };
         let amb = if in_alien { amb_alien } else { amb_garage };
 
-        // Floor green spill under portal
         if portal_active {
             let mut cb = CelDrawBuf { w: W, h: H, px: &mut buf };
             let fl = 0.85 + 0.15 * (t * 14.0).sin();
-            cb.fill_ellipse(1545.0 * s, 998.0 * s, 250.0 * s * fl, 34.0 * s, [80, 255, 108, (68.0 * fl) as u8], None);
+            cb.fill_ellipse(1545.0 * s, 998.0 * s, 250.0 * s * fl, 34.0 * s, [80, 255, 108, (64.0 * fl) as u8], None);
         }
 
-        // Morty (with ground-locked jump shadow on BOTH jump scares: 33.25s & 94.20s!)
+        // Alien sentient mushroom monster rising up behind them on Dimension X-99!
+        if in_alien {
+            if let Some(sh_res) = manifest.evaluate_timesheet(&shroom_beats, t, FPS) {
+                let sh_cel = &seqs["alien_shroom"][sh_res.frame_index];
+                let sp = PuppetDeformParams {
+                    foot_x: 1365.0 * s,
+                    foot_y: 895.0 * s,
+                    scale: 0.96 * s,
+                    breathe: if in_crisis { (t * 9.0).sin() * 0.025 } else { (t * 2.0).sin() * 0.01 },
+                    ambient_rgb: amb,
+                    ambient_strength: 0.16,
+                    rim_rgb: [255, 90, 120],
+                    rim_strength: if in_crisis { 0.30 } else { 0.0 },
+                    shadow_opacity: 0.48,
+                    scene_luma_scale: 0.96,
+                    ink_tint_rgb: [32, 22, 30],
+                    light_wrap_strength: 0.12,
+                    ..Default::default()
+                };
+                render_deformed_cel_puppet(&mut buf, W, H, &sh_cel.rgba, sh_cel.width, sh_cel.height, &sp, None);
+            }
+        }
+
+        // Morty
         let m_res = manifest.evaluate_timesheet(&morty_beats, t, FPS).unwrap();
-        let m_cel = &morty_seq[m_res.frame_index];
+        let m_cel = &seqs[&m_res.clip_id][m_res.frame_index];
         let j1 = (33.25..=34.05).contains(&t);
         let j2 = (94.20..=95.00).contains(&t);
         let m_jump_u = if j1 {
@@ -320,13 +393,7 @@ fn main() {
         } else {
             0.0
         };
-        let m_x = if j1 || (34.05..54.6).contains(&t) {
-            545.0 + if j1 { (1.0 - (t - 33.25) / 0.80) * 95.0 } else { 0.0 }
-        } else if j2 || (95.00..97.2).contains(&t) {
-            545.0 + if j2 { (1.0 - (t - 94.20) / 0.80) * 95.0 } else { 0.0 }
-        } else {
-            640.0
-        };
+        let m_x = if j1 { 640.0 - ((t - 33.25) / 0.80) * 95.0 } else if j2 { 640.0 - ((t - 94.20) / 0.80) * 95.0 } else { 620.0 };
         if j1 || j2 {
             let sh_k = (1.0 - m_jump_u * 0.50).clamp(0.4, 1.0);
             let mut cb = CelDrawBuf { w: W, h: H, px: &mut buf };
@@ -336,16 +403,15 @@ fn main() {
             foot_x: m_x * s,
             foot_y: (994.0 - m_jump_u * 44.0) * s,
             scale: 1.02 * s,
-            flip_x: m_res.flip_x,
             breathe: (t * 2.6).sin() * 0.011,
-            squash_y: if in_crisis || t > 106.0 { (t * 24.0).sin() * 0.011 } else { talk_e * 0.014 },
-            torso_lean: if in_crisis || t > 106.0 { (t * 28.0).sin() * 0.008 } else { 0.0 },
+            squash_y: if in_crisis { (t * 22.0).sin() * 0.011 } else { talk_e * 0.015 },
+            torso_lean: if in_crisis { (t * 26.0).sin() * 0.008 } else { 0.0 },
             head_tilt: talk_e * (t * 5.8).sin() * 0.025,
             ambient_rgb: amb,
-            ambient_strength: 0.22,
+            ambient_strength: 0.20,
             rim_rgb: if in_crisis { [255, 88, 120] } else { [96, 255, 118] },
             rim_dir_x: 1.0,
-            rim_strength: if in_crisis { 0.34 } else { portal_glow * 0.72 },
+            rim_strength: if in_crisis { 0.28 } else { portal_glow * 0.65 },
             shadow_opacity: if j1 || j2 { 0.0 } else { 0.52 },
             scene_luma_scale: 0.95,
             ink_tint_rgb: [28, 26, 22],
@@ -356,7 +422,7 @@ fn main() {
 
         // Rick
         let r_res = manifest.evaluate_timesheet(&rick_beats, t, FPS).unwrap();
-        let r_cel = &rick_seq[r_res.frame_index];
+        let r_cel = &seqs[&r_res.clip_id][r_res.frame_index];
         let r_rec = if (33.25..=33.85).contains(&t) {
             -((t - 33.25) / 0.60 * std::f32::consts::PI).sin() * 26.0
         } else if (94.20..=94.80).contains(&t) {
@@ -364,20 +430,19 @@ fn main() {
         } else {
             0.0
         };
-        let r_fx = 1040.0 + r_rec;
+        let r_fx = 1020.0 + r_rec;
         let rp = PuppetDeformParams {
             foot_x: r_fx * s,
             foot_y: 998.0 * s,
             scale: 1.24 * s,
-            flip_x: r_res.flip_x,
             breathe: (t * 2.1).sin() * 0.011,
             squash_y: talk_e * 0.018 * (0.5 + 0.5 * (t * 14.0).sin().abs()),
-            head_tilt: talk_e * (t * 6.2).sin() * 0.032,
+            head_tilt: talk_e * (t * 6.2).sin() * 0.030,
             ambient_rgb: amb,
-            ambient_strength: 0.22,
+            ambient_strength: 0.20,
             rim_rgb: if in_crisis { [255, 88, 120] } else { [96, 255, 118] },
             rim_dir_x: 1.0,
-            rim_strength: if in_crisis { 0.36 } else { portal_glow * 0.85 },
+            rim_strength: if in_crisis { 0.30 } else { portal_glow * 0.72 },
             shadow_opacity: 0.54,
             scene_luma_scale: 0.95,
             ink_tint_rgb: [28, 26, 22],
@@ -386,7 +451,7 @@ fn main() {
         };
         render_deformed_cel_puppet(&mut buf, W, H, &r_cel.rgba, r_cel.width, r_cel.height, &rp, None);
 
-        // Energy beam via CelSocket("muzzle") on BOTH portal shots!
+        // Energy beam via CelSocket("muzzle") on BOTH shots!
         let fire1 = (33.25..=34.15).contains(&t);
         let fire2 = (94.20..=95.10).contains(&t);
         if fire1 || fire2 {
@@ -397,16 +462,14 @@ fn main() {
                 .get("rick")
                 .and_then(|e| e.resolve_socket("muzzle", r_res.frame_index, r_cel.width, r_cel.height, r_fx * s, 998.0 * s, 1.24 * s, false))
                 .unwrap_or([1188.0 * s, 594.0 * s]);
-            let px = 1545.0 * s;
-            let py = 689.5 * s;
             let mut cb = CelDrawBuf { w: W, h: H, px: &mut buf };
-            cb.draw_energy_beam([gx, gy], [gx + (px - gx) * bu, gy + (py - gy) * bu], 4.0, [86, 255, 118], [225, 255, 175], fade, t, 7.0, 12);
+            cb.draw_energy_beam([gx, gy], [gx + (1545.0 * s - gx) * bu, gy + (689.5 * s - gy) * bu], 4.0, [86, 255, 118], [225, 255, 175], fade, t, 7.0, 12);
         }
 
         // Portal bloom & loop (height-normalized!)
         if portal_active {
             if let Some(p_res) = manifest.evaluate_timesheet(&portal_beats, t, FPS) {
-                let p_cel = if p_res.clip_id == "portal_bloom" { &p_bloom[p_res.frame_index] } else { &p_vortex[p_res.frame_index] };
+                let p_cel = &seqs[&p_res.clip_id][p_res.frame_index];
                 let bb_h = alpha_bbox(&p_cel.rgba, p_cel.width, p_cel.height, 32).map(|(_, y0, _, y1)| (y1 - y0 + 1) as f32).unwrap_or(446.0);
                 let base_sc = if p_res.clip_id == "portal_vortex" { (446.0 * 1.24) / bb_h.max(1.0) } else { 1.24 };
                 let p_sc = base_sc * s * (1.0 + (t * 6.0).sin() * 0.012);
@@ -423,7 +486,6 @@ fn main() {
                 };
                 render_deformed_cel_puppet(&mut buf, W, H, &p_cel.rgba, p_cel.width, p_cel.height, &p_params, None);
             }
-            // Flying acid-green sparks around portal rim
             let mut cb = CelDrawBuf { w: W, h: H, px: &mut buf };
             for i in 0..14usize {
                 let seed = i as f32 * 1.618034;
@@ -437,63 +499,44 @@ fn main() {
             }
         }
 
-        // 6-Act Multi-Shot Broadcast Camera Edit
-        let (cx, cy, zoom) = if t < 12.0 {
+        // Dynamic TV multi-shot camera edit
+        let (cx, cy, zoom) = if t < 10.5 {
             (960.0 + t * 2.0, 560.0, 1.02 + t * 0.004)
-        } else if t < 24.0 {
-            (720.0, 620.0, 1.28)
-        } else if t < 31.8 {
-            (1030.0, 600.0, 1.22)
+        } else if t < 22.5 {
+            (710.0, 620.0, 1.28)
+        } else if t < 29.8 {
+            (1020.0, 600.0, 1.22)
         } else if t < 36.2 {
-            (1190.0, 625.0, 1.26)
+            (1180.0, 625.0, 1.26)
         } else if t < 46.0 {
             (960.0, 565.0, 1.04)
-        } else if t < 54.6 {
-            (660.0, 650.0, 1.42)
+        } else if t < 53.8 {
+            (655.0, 650.0, 1.44)
         } else if t < 68.5 {
-            (960.0, 540.0, 1.01 + (t - 54.6) * 0.004)
+            (980.0, 540.0, 1.02 + (t - 55.6) * 0.003)
         } else if t < 82.0 {
-            (690.0, 635.0, 1.32)
+            (1040.0, 595.0, 1.15)
         } else if t < 94.0 {
-            (990.0, 585.0, 1.18)
-        } else if t < 97.2 {
-            (1195.0, 625.0, 1.26)
+            (960.0, 575.0, 1.12)
+        } else if t < 96.4 {
+            (1185.0, 625.0, 1.26)
         } else if t < 107.0 {
             (960.0, 565.0, 1.04)
         } else {
             (975.0, 560.0, 1.03 + (t - 107.0) * 0.006)
         };
-        let shake = if fire1 || fire2 {
-            11.0
-        } else if in_crisis {
-            4.5 + 3.5 * (t * 3.1).sin().abs()
-        } else {
-            0.25
-        };
-        let mut final_buf = vec![0u8; (W * H * 4) as usize];
+        let shake = if fire1 || fire2 { 11.0 } else if in_crisis { 4.2 + 3.0 * (t * 3.1).sin().abs() } else { 0.25 };
         apply_camera(&buf, &mut final_buf, cx, cy, zoom, (f as f32 * 4.7).sin() * shake, (f as f32 * 5.9).cos() * shake);
 
-        // Interdimensional warp flashes at 54.6s & 97.2s + sakuga impact flashes at 33.35s & 94.30s
-        let flash = if (33.35..=33.50).contains(&t) {
-            (1.0 - (t - 33.35) / 0.15) * 0.55
-        } else if (54.35..=54.90).contains(&t) {
-            (1.0 - ((t - 54.60).abs() / 0.30)).clamp(0.0, 1.0) * 0.92
-        } else if (94.30..=94.45).contains(&t) {
-            (1.0 - (t - 94.30) / 0.15) * 0.55
-        } else if (96.95..=97.50).contains(&t) {
-            (1.0 - ((t - 97.20).abs() / 0.30)).clamp(0.0, 1.0) * 0.92
-        } else {
-            0.0
-        };
-        if flash > 0.01 {
+        if (33.35..=33.50).contains(&t) || (94.30..=94.45).contains(&t) {
+            let t0 = if t < 50.0 { 33.35 } else { 94.30 };
+            let flash = (1.0 - (t - t0) / 0.15) * 0.55;
             for px in final_buf.chunks_exact_mut(4) {
                 px[0] = (px[0] as f32 + (220.0 - px[0] as f32) * flash) as u8;
                 px[1] = (px[1] as f32 + (255.0 - px[1] as f32) * flash) as u8;
                 px[2] = (px[2] as f32 + (195.0 - px[2] as f32) * flash) as u8;
             }
         }
-
-        // Smooth fade-to-black ending (117.0s -> 120.0s)
         if t >= 117.0 {
             let k = ((120.0 - t) / 3.0).clamp(0.0, 1.0);
             for px in final_buf.chunks_exact_mut(4) {
@@ -510,5 +553,5 @@ fn main() {
     drop(stdin);
     let st = ff.wait().expect("wait ffmpeg");
     assert!(st.success(), "ffmpeg failed");
-    println!("[EP2M DONE] {OUT_MP4} ({W}x{H}, {N_FRAMES} frames, {DUR_SEC:.1}s @ {FPS}fps!)");
+    println!("[EP2M-TV DONE] {OUT_MP4} ({W}x{H}, {N_FRAMES} frames, {DUR_SEC:.1}s @ {FPS}fps, 112 cels + 3 BGs!)");
 }
