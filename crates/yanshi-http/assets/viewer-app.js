@@ -8793,6 +8793,22 @@ board.addEventListener("pointerup", async (event) => {
     redraw();
     return;
   }
+  if (state.tool === "smart_select") {
+    const pt = localPoint(event);
+    state.points = [];
+    try {
+      await callTool("smart_select", {
+        seed: [Math.round(pt.x), Math.round(pt.y)],
+        tolerance: 24,
+        mode: "new",
+      });
+      await refreshSelectionHint();
+    } catch (error) {
+      log("智能选区失败：" + (error && error.message ? error.message : String(error)), "#c33");
+    }
+    redraw();
+    return;
+  }
   if (MASK_TOOLS.has(state.tool) || GRADIENT_MASK_TOOLS.has(state.tool)) {
     state.points.push(localPoint(event));
     await commitMask();
@@ -9244,6 +9260,7 @@ const TOOL_ICONS = {
   move_layer: '<rect x="4" y="8" width="10" height="10" rx="1"/><path d="M8 5h10a1 1 0 0 1 1 1v10"/><path d="M17 4l3 3-3 3"/>',
   pan: '<path d="M8 12V6.5a1.5 1.5 0 0 1 3 0V11"/><path d="M11 11V5.5a1.5 1.5 0 0 1 3 0V11"/><path d="M14 11V7a1.5 1.5 0 0 1 3 0v7"/><path d="M17 12v-1a1.5 1.5 0 0 1 3 0v4a5 5 0 0 1-5 5h-3a5 5 0 0 1-5-5v-3l-2 2"/>',
   select_rect: '<rect x="4" y="6" width="16" height="12" stroke-dasharray="3 2"/>',
+  smart_select: '<path d="M5 19L15 9"/><path d="M15 4v3"/><path d="M19 8h-3"/><path d="M18 5l-1.5 1.5"/><path d="M12 5l1.5 1.5"/>',
   clearSelection: '<rect x="4" y="6" width="16" height="12" stroke-dasharray="3 2"/><path d="M7 17L17 7"/>',
   text: '<path d="M5 5h14"/><path d="M12 5v14"/><path d="M9 19h6"/>',
   medium_dab: '<path d="M12 3c4 5 6 7.5 6 10a6 6 0 0 1-12 0c0-2.5 2-5 6-10z"/>',
@@ -9271,6 +9288,7 @@ const TOOL_DEFS = [
   { tool: "move_layer", label: "移动图层", key: "y" },
   { tool: "pan", label: "平移画布", key: "h" },
   { tool: "select_rect", label: "选区", key: "m" },
+  { tool: "smart_select", label: "智能选区", key: "w" },
   { id: "clearSelection", label: "清除选区", key: "d", icon: "clearSelection" },
   { tool: "text", label: "文本", key: "t" },
   { tool: "medium_dab", label: "介质", key: "" },
@@ -9284,6 +9302,53 @@ const TOOL_DEFS = [
   { tool: "mask_erase", label: "蒙版擦除", key: "" },
   { id: "fillLayer", label: "填充图层", key: "g", icon: "fillLayer" },
 ];
+function setupCanvasOpsMenu() {
+  const sel = document.getElementById("canvasOps");
+  if (!sel || sel.dataset.bound === "1") return;
+  sel.dataset.bound = "1";
+  sel.addEventListener("change", async () => {
+    const op = sel.value;
+    sel.value = "";
+    if (!op) return;
+    try {
+      if (op === "flip_h") {
+        await callTool("flip_canvas", { axis: "horizontal" });
+      } else if (op === "flip_v") {
+        await callTool("flip_canvas", { axis: "vertical" });
+      } else if (op === "rotate_90" || op === "rotate_180" || op === "rotate_270") {
+        const angle = Number(op.split("_")[1]);
+        await callTool("rotate_canvas", { angle });
+      } else if (op === "crop") {
+        const raw = window.prompt("裁剪画布 x,y,width,height（像素）：", `0,0,${state.width},${state.height}`);
+        if (!raw) return;
+        const nums = raw.split(",").map((s) => Number(s.trim()));
+        if (nums.length !== 4 || nums.some((n) => !Number.isFinite(n))) return;
+        await callTool("crop_canvas", { x: nums[0], y: nums[1], width: nums[2], height: nums[3] });
+      } else if (op === "scale") {
+        const raw = window.prompt("缩放画布 width,height（像素）：", `${state.width},${state.height}`);
+        if (!raw) return;
+        const nums = raw.split(",").map((s) => Number(s.trim()));
+        if (nums.length !== 2 || nums.some((n) => !Number.isFinite(n) || n <= 0)) return;
+        await callTool("scale_canvas", { width: Math.round(nums[0]), height: Math.round(nums[1]) });
+      } else if (op === "extend") {
+        const raw = window.prompt("扩展画布边距 top,right,bottom,left（像素）：", "64,64,64,64");
+        if (!raw) return;
+        const nums = raw.split(",").map((s) => Number(s.trim()));
+        if (nums.length !== 4 || nums.some((n) => !Number.isFinite(n))) return;
+        await callTool("extend_canvas", { top: nums[0], right: nums[1], bottom: nums[2], left: nums[3] });
+      } else if (op === "transform_sel") {
+        const raw = window.prompt("平移当前选区 dx,dy（像素）：", "0,0");
+        if (!raw) return;
+        const nums = raw.split(",").map((s) => Number(s.trim()));
+        if (nums.length !== 2 || nums.some((n) => !Number.isFinite(n))) return;
+        await callTool("transform_selection", { selection_id: "latest", dx: nums[0], dy: nums[1] });
+        await refreshSelectionHint();
+      }
+    } catch (error) {
+      log("画布/选区操作失败：" + (error && error.message ? error.message : String(error)), "#c33");
+    }
+  });
+}
 function renderToolStrip() {
   const nav = document.getElementById("tools");
   if (!nav) return;
@@ -9294,6 +9359,7 @@ function renderToolStrip() {
     return `<button${attrs} title="${hint}" aria-label="${hint}" aria-pressed="${def.tool === state.tool}">` +
       `<svg viewBox="0 0 24 24" aria-hidden="true">${TOOL_ICONS[key] || ""}</svg></button>`;
   }).join("");
+  setupCanvasOpsMenu();
 }
 renderToolStrip();
 
