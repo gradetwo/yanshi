@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use yanshi_animation::{
-    alpha_bbox, apply_cinema_grade, analyze_wav_visemes, draw_viseme_mouth, load_image_rgba, render_deformed_cel_puppet,
+    alpha_bbox, apply_cinema_grade, analyze_wav_visemes, load_image_rgba, render_deformed_cel_puppet,
     sample_bg_ambient_rgb, to_aligned_cel, AlignedCel, CelDrawBuf, CelExposureBeat,
     CelLibraryManifest, CelPlaybackMode, CelSocket, PuppetDeformParams, Viseme,
 };
@@ -24,7 +24,7 @@ const N_FRAMES: u32 = 240;
 const ASSET_DIR: &str =
     "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/intermediate/rm_64_v2";
 const OUT_MP4: &str =
-    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_garage_portal_tv_v4.mp4";
+    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_garage_portal_tv_v5.mp4";
 
 struct Img {
     w: u32,
@@ -346,7 +346,7 @@ fn main() {
             ambient_strength: 0.22,
             rim_rgb: [96, 255, 118],
             rim_dir_x: 1.0,
-            rim_strength: portal_glow * 0.80,
+            rim_strength: portal_glow * 0.38,
             shadow_opacity: if m_jumping { 0.0 } else { 0.54 },
             scene_luma_scale: 0.95,
             ink_tint_rgb: [28, 26, 22],
@@ -395,7 +395,7 @@ fn main() {
             ambient_strength: 0.22,
             rim_rgb: [96, 255, 118],
             rim_dir_x: 1.0,
-            rim_strength: portal_glow * 0.95,
+            rim_strength: portal_glow * 0.46,
             shadow_opacity: 0.56,
             scene_luma_scale: 0.95,
             ink_tint_rgb: [28, 26, 22],
@@ -412,25 +412,6 @@ fn main() {
             &rp,
             None,
         );
-
-        // 4b. Real syllable-accurate lip-sync mouth overlay on Rick during dialogue beats
-        if r_talking && matches!(r_res.frame_index, 0 | 1 | 14 | 15) {
-            if let Some([mx, my]) = manifest.get("rick").and_then(|e| {
-                e.resolve_socket(
-                    "mouth",
-                    r_res.frame_index,
-                    r_cel.width,
-                    r_cel.height,
-                    1040.0 + r_recoil_x,
-                    998.0,
-                    1.24,
-                    r_res.flip_x,
-                )
-            }) {
-                let mut cb = CelDrawBuf { w: W, h: H, px: &mut buf };
-                draw_viseme_mouth(&mut cb, mx, my, 0.78, _vis, [34, 30, 26, 235], true);
-            }
-        }
 
         // 5. Continuous neon-green plasma beam connecting Rick's portal gun nozzle directly to portal center!
         // Zero mid-air gap between muzzle flash & blooming portal (3.45s -> 4.35s)
@@ -548,7 +529,7 @@ fn main() {
             (1165.0 + u * 55.0, 625.0, 1.24 + u * 0.05)
         } else if t < 7.35 {
             let u = (t - 4.50) / 2.85;
-            (725.0 - u * 14.0, 650.0, 1.36 + u * 0.03)
+            (655.0 - u * 12.0, 650.0, 1.44 + u * 0.02)
         } else {
             let u = (t - 7.35) / 2.65;
             (980.0, 558.0, 1.02 + u * 0.07)
