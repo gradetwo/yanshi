@@ -664,6 +664,7 @@ impl Puppet25D {
                 .copied()
                 .unwrap_or_else(|| WorldXform2D::identity(self.origin));
             let deform = deltas.get(&part.id).map(|d| d.deform.as_slice()).unwrap_or(&[]);
+            let (s_rot, c_rot) = xf.rot_rad.sin_cos();
             let verts: Vec<[f32; 2]> = part
                 .mesh
                 .vertices
@@ -671,7 +672,7 @@ impl Puppet25D {
                 .enumerate()
                 .map(|(i, &[vx, vy])| {
                     let (dx, dy) = deform.get(i).copied().map(|v| (v[0], v[1])).unwrap_or((0.0, 0.0));
-                    xf.transform_point(vx + dx, vy + dy)
+                    xf.transform_point_sc(vx + dx, vy + dy, s_rot, c_rot)
                 })
                 .collect();
             world_verts.insert(part.id.as_str(), verts);
@@ -689,8 +690,9 @@ impl Puppet25D {
             .collect();
         order.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 
-        // 缓存已渲染过的裁切遮罩 Alpha，避免重复光栅化同一眼白/脸底遮罩。
+        // 缓存已渲染过的裁切遮罩 Alpha，并复用帧级暂存画布与脏矩形 ROI，消除每部件整画布堆分配。
         let mut mask_alpha_cache: HashMap<String, Vec<u8>> = HashMap::new();
+        let mut scratch_rgba: Vec<u8> = Vec::new();
         let part_index_by_id: HashMap<&str, usize> = self
             .parts
             .iter()
@@ -713,6 +715,9 @@ impl Puppet25D {
             let Some(verts) = world_verts.get(part.id.as_str()) else {
                 continue;
             };
+            let Some(roi) = verts_screen_roi(verts, cw, ch) else {
+                continue;
+            };
             let Some(tex) = resolve_part_texture(part, tex_cache) else {
                 continue;
             };
@@ -726,28 +731,45 @@ impl Puppet25D {
                             world_verts.get(m_part.id.as_str()),
                             resolve_part_texture(m_part, tex_cache),
                         ) {
-                            let mut m_buf = vec![0u8; (cw as usize) * (ch as usize) * 4];
-                            rasterize_textured_mesh(
-                                &mut m_buf,
-                                cw,
-                                ch,
-                                m_verts,
-                                &m_part.mesh.uvs,
-                                &m_part.mesh.indices,
-                                &m_tex.pixels,
-                                m_tex.width,
-                                m_tex.height,
-                                1.0,
-                            );
-                            let alpha: Vec<u8> = m_buf.chunks_exact(4).map(|px| px[3]).collect();
-                            mask_alpha_cache.insert(mask_id.clone(), alpha);
+                            if let Some(m_roi) = verts_screen_roi(m_verts, cw, ch) {
+                                if scratch_rgba.is_empty() {
+                                    scratch_rgba.resize((cw as usize) * (ch as usize) * 4, 0);
+                                }
+                                rasterize_textured_mesh(
+                                    &mut scratch_rgba,
+                                    cw,
+                                    ch,
+                                    m_verts,
+                                    &m_part.mesh.uvs,
+                                    &m_part.mesh.indices,
+                                    &m_tex.pixels,
+                                    m_tex.width,
+                                    m_tex.height,
+                                    1.0,
+                                );
+                                let mut alpha = vec![0u8; (cw as usize) * (ch as usize)];
+                                let (mx0, my0, mx1, my1) = m_roi;
+                                let cwi = cw as usize;
+                                for y in my0..my1 {
+                                    let row_px = y * cwi;
+                                    for x in mx0..mx1 {
+                                        alpha[row_px + x] = scratch_rgba[(row_px + x) * 4 + 3];
+                                    }
+                                }
+                                clear_rgba_roi(&mut scratch_rgba, cw, m_roi);
+                                mask_alpha_cache.insert(mask_id.clone(), alpha);
+                            } else {
+                                mask_alpha_cache.insert(mask_id.clone(), vec![0u8; (cw as usize) * (ch as usize)]);
+                            }
                         }
                     }
                 }
                 if let Some(mask_a) = mask_alpha_cache.get(mask_id) {
-                    let mut tmp = vec![0u8; (cw as usize) * (ch as usize) * 4];
+                    if scratch_rgba.is_empty() {
+                        scratch_rgba.resize((cw as usize) * (ch as usize) * 4, 0);
+                    }
                     rasterize_textured_mesh(
-                        &mut tmp,
+                        &mut scratch_rgba,
                         cw,
                         ch,
                         verts,
@@ -758,7 +780,8 @@ impl Puppet25D {
                         tex.height,
                         xf.opacity,
                     );
-                    composite_masked_src_over(&mut out, &tmp, mask_a, part.blend_mode);
+                    composite_masked_roi(&mut out, &scratch_rgba, Some(mask_a), cw, roi, part.blend_mode);
+                    clear_rgba_roi(&mut scratch_rgba, cw, roi);
                     continue;
                 }
             }
@@ -777,9 +800,11 @@ impl Puppet25D {
                     xf.opacity,
                 );
             } else {
-                let mut tmp = vec![0u8; (cw as usize) * (ch as usize) * 4];
+                if scratch_rgba.is_empty() {
+                    scratch_rgba.resize((cw as usize) * (ch as usize) * 4, 0);
+                }
                 rasterize_textured_mesh(
-                    &mut tmp,
+                    &mut scratch_rgba,
                     cw,
                     ch,
                     verts,
@@ -790,8 +815,8 @@ impl Puppet25D {
                     tex.height,
                     xf.opacity,
                 );
-                let full_mask = vec![255u8; (cw as usize) * (ch as usize)];
-                composite_masked_src_over(&mut out, &tmp, &full_mask, part.blend_mode);
+                composite_masked_roi(&mut out, &scratch_rgba, None, cw, roi, part.blend_mode);
+                clear_rgba_roi(&mut scratch_rgba, cw, roi);
             }
         }
 
@@ -863,8 +888,7 @@ impl WorldXform2D {
     }
 
     #[inline]
-    fn transform_point(&self, x: f32, y: f32) -> [f32; 2] {
-        let (s, c) = self.rot_rad.sin_cos();
+    fn transform_point_sc(&self, x: f32, y: f32, s: f32, c: f32) -> [f32; 2] {
         let sx = x * self.sx;
         let sy = y * self.sy;
         [self.tx + c * sx - s * sy, self.ty + s * sx + c * sy]
@@ -940,47 +964,135 @@ fn resolve_part_texture(
     Some(loaded_arc)
 }
 
-fn composite_masked_src_over(dst: &mut [u8], src: &[u8], mask_a: &[u8], blend: BlendMode) {
-    for ((d, s), &ma) in dst
-        .chunks_exact_mut(4)
-        .zip(src.chunks_exact(4))
-        .zip(mask_a.iter())
-    {
-        if s[3] == 0 || ma == 0 {
-            continue;
-        }
-        let sa = (s[3] as f32 / 255.0) * (ma as f32 / 255.0);
-        if sa <= 1e-4 {
-            continue;
-        }
-        let sr = s[0] as f32 / 255.0;
-        let sg = s[1] as f32 / 255.0;
-        let sb = s[2] as f32 / 255.0;
+fn verts_screen_roi(verts: &[[f32; 2]], cw: u32, ch: u32) -> Option<(usize, usize, usize, usize)> {
+    if verts.is_empty() || cw == 0 || ch == 0 {
+        return None;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for &[vx, vy] in verts {
+        if vx < min_x { min_x = vx; }
+        if vx > max_x { max_x = vx; }
+        if vy < min_y { min_y = vy; }
+        if vy > max_y { max_y = vy; }
+    }
+    let x0 = (min_x.floor() as i32 - 1).clamp(0, cw as i32) as usize;
+    let x1 = (max_x.ceil() as i32 + 1).clamp(0, cw as i32) as usize;
+    let y0 = (min_y.floor() as i32 - 1).clamp(0, ch as i32) as usize;
+    let y1 = (max_y.ceil() as i32 + 1).clamp(0, ch as i32) as usize;
+    if x0 < x1 && y0 < y1 {
+        Some((x0, y0, x1, y1))
+    } else {
+        None
+    }
+}
 
-        let da = d[3] as f32 / 255.0;
-        let dr = d[0] as f32 / 255.0;
-        let dg = d[1] as f32 / 255.0;
-        let db = d[2] as f32 / 255.0;
+fn clear_rgba_roi(buf: &mut [u8], cw: u32, roi: (usize, usize, usize, usize)) {
+    let (x0, y0, x1, y1) = roi;
+    let cwi = cw as usize;
+    for y in y0..y1 {
+        let start = (y * cwi + x0) * 4;
+        let end = (y * cwi + x1) * 4;
+        buf[start..end].fill(0);
+    }
+}
 
-        let (br, bg, bb) = match blend {
-            BlendMode::Multiply => (sr * dr, sg * dg, sb * db),
-            BlendMode::Screen => (1.0 - (1.0 - sr) * (1.0 - dr), 1.0 - (1.0 - sg) * (1.0 - dg), 1.0 - (1.0 - sb) * (1.0 - db)),
-            BlendMode::Add => ((sr + dr).min(1.0), (sg + dg).min(1.0), (sb + db).min(1.0)),
-            _ => (sr, sg, sb),
-        };
+fn composite_masked_roi(
+    dst: &mut [u8],
+    src: &[u8],
+    mask_a: Option<&[u8]>,
+    cw: u32,
+    roi: (usize, usize, usize, usize),
+    blend: BlendMode,
+) {
+    const INV_255: f32 = 1.0 / 255.0;
+    let (x0, y0, x1, y1) = roi;
+    let cwi = cw as usize;
+    let is_src_over = blend == BlendMode::SrcOver;
 
-        let out_a = sa + da * (1.0 - sa);
-        if out_a <= 1e-5 {
-            continue;
+    for y in y0..y1 {
+        let row_px = y * cwi;
+        for x in x0..x1 {
+            let px_idx = row_px + x;
+            let off = px_idx * 4;
+            let s_a = src[off + 3];
+            if s_a == 0 {
+                continue;
+            }
+            let ma = match mask_a {
+                Some(m) => m[px_idx],
+                None => 255,
+            };
+            if ma == 0 {
+                continue;
+            }
+            let sa = (s_a as f32 * INV_255) * (ma as f32 * INV_255);
+            if sa <= 1e-4 {
+                continue;
+            }
+
+            if is_src_over {
+                if sa >= 0.998 {
+                    dst[off..off + 4].copy_from_slice(&[src[off], src[off + 1], src[off + 2], 255]);
+                    continue;
+                }
+                if dst[off + 3] == 255 {
+                    let inv_sa = 1.0 - sa;
+                    dst[off] = (src[off] as f32 * sa + dst[off] as f32 * inv_sa).round().clamp(0.0, 255.0) as u8;
+                    dst[off + 1] = (src[off + 1] as f32 * sa + dst[off + 1] as f32 * inv_sa).round().clamp(0.0, 255.0) as u8;
+                    dst[off + 2] = (src[off + 2] as f32 * sa + dst[off + 2] as f32 * inv_sa).round().clamp(0.0, 255.0) as u8;
+                    continue;
+                }
+            }
+
+            let sr = src[off] as f32 * INV_255;
+            let sg = src[off + 1] as f32 * INV_255;
+            let sb = src[off + 2] as f32 * INV_255;
+
+            let da = dst[off + 3] as f32 * INV_255;
+            let dr = dst[off] as f32 * INV_255;
+            let dg = dst[off + 1] as f32 * INV_255;
+            let db = dst[off + 2] as f32 * INV_255;
+
+            let (br, bg, bb) = match blend {
+                BlendMode::Multiply => (sr * dr, sg * dg, sb * db),
+                BlendMode::Screen => (
+                    1.0 - (1.0 - sr) * (1.0 - dr),
+                    1.0 - (1.0 - sg) * (1.0 - dg),
+                    1.0 - (1.0 - sb) * (1.0 - db),
+                ),
+                BlendMode::Add => ((sr + dr).min(1.0), (sg + dg).min(1.0), (sb + db).min(1.0)),
+                BlendMode::Overlay => (
+                    if dr < 0.5 { 2.0 * sr * dr } else { 1.0 - 2.0 * (1.0 - sr) * (1.0 - dr) },
+                    if dg < 0.5 { 2.0 * sg * dg } else { 1.0 - 2.0 * (1.0 - sg) * (1.0 - dg) },
+                    if db < 0.5 { 2.0 * sb * db } else { 1.0 - 2.0 * (1.0 - sb) * (1.0 - db) },
+                ),
+                _ => (sr, sg, sb),
+            };
+            // 标准 Porter-Duff 混合：底图透明处退回源色，防止 Multiply 在透明底图上变黑
+            let (mr, mg, mb) = if da > 0.001 && !is_src_over {
+                let inv_da = 1.0 - da;
+                (br * da + sr * inv_da, bg * da + sg * inv_da, bb * da + sb * inv_da)
+            } else {
+                (sr, sg, sb)
+            };
+
+            let da_rem = da * (1.0 - sa);
+            let out_a = sa + da_rem;
+            if out_a <= 1e-5 {
+                continue;
+            }
+            let inv = 1.0 / out_a;
+            let out_r = (mr * sa + dr * da_rem) * inv;
+            let out_g = (mg * sa + dg * da_rem) * inv;
+            let out_b = (mb * sa + db * da_rem) * inv;
+            dst[off] = (out_r.clamp(0.0, 1.0) * 255.0).round() as u8;
+            dst[off + 1] = (out_g.clamp(0.0, 1.0) * 255.0).round() as u8;
+            dst[off + 2] = (out_b.clamp(0.0, 1.0) * 255.0).round() as u8;
+            dst[off + 3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
         }
-        let inv = 1.0 / out_a;
-        let out_r = (br * sa + dr * da * (1.0 - sa)) * inv;
-        let out_g = (bg * sa + dg * da * (1.0 - sa)) * inv;
-        let out_b = (bb * sa + db * da * (1.0 - sa)) * inv;
-        d[0] = (out_r.clamp(0.0, 1.0) * 255.0).round() as u8;
-        d[1] = (out_g.clamp(0.0, 1.0) * 255.0).round() as u8;
-        d[2] = (out_b.clamp(0.0, 1.0) * 255.0).round() as u8;
-        d[3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
     }
 }
 
@@ -1686,5 +1798,16 @@ mod tests {
         let iris_z = rig.parts.iter().find(|x| x.id == "iris_L").unwrap().z_sort;
         let lid_z = rig.parts.iter().find(|x| x.id == "eyelid_L").unwrap().z_sort;
         assert!(iris_z > sclera_z && lid_z > iris_z);
+    }
+
+    #[test]
+    fn multiply_part_over_transparent_bg_preserves_source_color() {
+        let mut dst = vec![0u8; 4 * 4 * 4];
+        let mut src = vec![0u8; 4 * 4 * 4];
+        for px in src.chunks_exact_mut(4) {
+            px.copy_from_slice(&[200, 120, 60, 255]);
+        }
+        composite_masked_roi(&mut dst, &src, None, 4, (0, 0, 4, 4), BlendMode::Multiply);
+        assert_eq!(&dst[0..4], &[200, 120, 60, 255]);
     }
 }

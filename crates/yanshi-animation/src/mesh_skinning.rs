@@ -559,7 +559,9 @@ pub fn rasterize_textured_mesh(
     if canvas_w == 0 || canvas_h == 0 || tex_w == 0 || tex_h == 0 || opacity <= 1e-4 {
         return;
     }
-    if tex_pixels.len() < (tex_w as usize) * (tex_h as usize) * 4 {
+    if buf.len() < (canvas_w as usize) * (canvas_h as usize) * 4
+        || tex_pixels.len() < (tex_w as usize) * (tex_h as usize) * 4
+    {
         return;
     }
 
@@ -618,50 +620,73 @@ pub fn rasterize_textured_mesh(
         let tl1 = is_top_left(p2, p0);
         let tl2 = is_top_left(p0, p1);
 
+        const INV_255: f32 = 1.0 / 255.0;
+        let de0_dx = p2[1] - p1[1];
+        let de1_dx = p0[1] - p2[1];
+        let de2_dx = p1[1] - p0[1];
+        let de0_dy = p1[0] - p2[0];
+        let de1_dy = p2[0] - p0[0];
+        let de2_dy = p0[0] - p1[0];
+
+        let p_start = [x0 as f32 + 0.5, y0 as f32 + 0.5];
+        let mut e0_row = edge_fn(p1, p2, p_start);
+        let mut e1_row = edge_fn(p2, p0, p_start);
+        let mut e2_row = edge_fn(p0, p1, p_start);
+
         for py in y0..=y1 {
-            let cy = py as f32 + 0.5;
+            let mut e0 = e0_row;
+            let mut e1 = e1_row;
+            let mut e2 = e2_row;
             let row_off = (py as u32 * canvas_w) as usize;
             for px in x0..=x1 {
-                let p = [px as f32 + 0.5, cy];
-                let e0 = edge_fn(p1, p2, p);
-                let e1 = edge_fn(p2, p0, p);
-                let e2 = edge_fn(p0, p1, p);
-
                 let inside = (e0 > 0.0 || (e0 == 0.0 && tl0))
                     && (e1 > 0.0 || (e1 == 0.0 && tl1))
                     && (e2 > 0.0 || (e2 == 0.0 && tl2));
-                if !inside {
-                    continue;
+                if inside {
+                    let b0 = e0 * inv_area;
+                    let b1 = e1 * inv_area;
+                    let b2 = e2 * inv_area;
+
+                    let u = b0 * uv0[0] + b1 * uv1[0] + b2 * uv2[0];
+                    let v = b0 * uv0[1] + b1 * uv1[1] + b2 * uv2[1];
+                    let src = sample_bilinear_rgba(tex_pixels, tex_w, tex_h, u, v);
+                    let sa = src[3] * op;
+                    if sa > 1e-4 {
+                        let dst_idx = (row_off + px as usize) * 4;
+                        if sa >= 0.998 {
+                            buf[dst_idx] = src[0].clamp(0.0, 255.0) as u8;
+                            buf[dst_idx + 1] = src[1].clamp(0.0, 255.0) as u8;
+                            buf[dst_idx + 2] = src[2].clamp(0.0, 255.0) as u8;
+                            buf[dst_idx + 3] = 255;
+                        } else if buf[dst_idx + 3] == 255 {
+                            let inv_sa = 1.0 - sa;
+                            buf[dst_idx] = (src[0] * sa + buf[dst_idx] as f32 * inv_sa).clamp(0.0, 255.0) as u8;
+                            buf[dst_idx + 1] = (src[1] * sa + buf[dst_idx + 1] as f32 * inv_sa).clamp(0.0, 255.0) as u8;
+                            buf[dst_idx + 2] = (src[2] * sa + buf[dst_idx + 2] as f32 * inv_sa).clamp(0.0, 255.0) as u8;
+                        } else {
+                            let da = buf[dst_idx + 3] as f32 * INV_255;
+                            let da_rem = da * (1.0 - sa);
+                            let out_a = sa + da_rem;
+                            if out_a > 1e-5 {
+                                let inv_out_a = 1.0 / out_a;
+                                let dr = buf[dst_idx] as f32;
+                                let dg = buf[dst_idx + 1] as f32;
+                                let db = buf[dst_idx + 2] as f32;
+                                buf[dst_idx] = ((src[0] * sa + dr * da_rem) * inv_out_a).clamp(0.0, 255.0) as u8;
+                                buf[dst_idx + 1] = ((src[1] * sa + dg * da_rem) * inv_out_a).clamp(0.0, 255.0) as u8;
+                                buf[dst_idx + 2] = ((src[2] * sa + db * da_rem) * inv_out_a).clamp(0.0, 255.0) as u8;
+                                buf[dst_idx + 3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
+                            }
+                        }
+                    }
                 }
-
-                let b0 = e0 * inv_area;
-                let b1 = e1 * inv_area;
-                let b2 = e2 * inv_area;
-
-                let u = b0 * uv0[0] + b1 * uv1[0] + b2 * uv2[0];
-                let v = b0 * uv0[1] + b1 * uv1[1] + b2 * uv2[1];
-                let src = sample_bilinear_rgba(tex_pixels, tex_w, tex_h, u, v);
-                let sa = src[3] * op;
-                if sa <= 1e-4 {
-                    continue;
-                }
-
-                let dst_idx = (row_off + px as usize) * 4;
-                let da = buf[dst_idx + 3] as f32 / 255.0;
-                let out_a = sa + da * (1.0 - sa);
-                if out_a <= 1e-5 {
-                    continue;
-                }
-                let inv_out_a = 1.0 / out_a;
-                let dr = buf[dst_idx] as f32;
-                let dg = buf[dst_idx + 1] as f32;
-                let db = buf[dst_idx + 2] as f32;
-
-                buf[dst_idx] = ((src[0] * sa + dr * da * (1.0 - sa)) * inv_out_a).clamp(0.0, 255.0) as u8;
-                buf[dst_idx + 1] = ((src[1] * sa + dg * da * (1.0 - sa)) * inv_out_a).clamp(0.0, 255.0) as u8;
-                buf[dst_idx + 2] = ((src[2] * sa + db * da * (1.0 - sa)) * inv_out_a).clamp(0.0, 255.0) as u8;
-                buf[dst_idx + 3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
+                e0 += de0_dx;
+                e1 += de1_dx;
+                e2 += de2_dx;
             }
+            e0_row += de0_dy;
+            e1_row += de1_dy;
+            e2_row += de2_dy;
         }
     }
 }
