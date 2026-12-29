@@ -596,8 +596,14 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
             }
             let state = Arc::clone(&accept_state);
             thread::spawn(move || {
-                let _ = handle_connection(state.clone(), stream);
-                state.connections.fetch_sub(1, Ordering::SeqCst);
+                struct ConnGuard(Arc<ServerState>);
+                impl Drop for ConnGuard {
+                    fn drop(&mut self) {
+                        self.0.connections.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                let _conn_guard = ConnGuard(state.clone());
+                let _ = handle_connection(state, stream);
             });
         }
     });
@@ -1105,8 +1111,11 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
             ))
         }
     };
-    if let Some(response) = require_write_access(state, request) {
-        return response;
+    let read_only_viewer_open = state.options.read_only && matches!(requested_role, Role::Viewer);
+    if !read_only_viewer_open {
+        if let Some(response) = require_write_access(state, request) {
+            return response;
+        }
     }
     if matches!(requested_role, Role::Owner) {
         if let Some(key) = expected_api_key() {
@@ -1139,12 +1148,28 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
             spec.background = background.clone();
         }
     }
-    if let Err(error) = workspace.open_or_create(spec, &actor, "session:web") {
+    if read_only_viewer_open {
+        if !workspace.document_exists(&doc_id) {
+            return crate::http::not_found(format!(
+                "只读模式下文档 {doc_id} 不存在，无法新建"
+            ));
+        }
+        if let Err(error) = workspace.open_document(&doc_id) {
+            return Response::from_error(&error);
+        }
+    } else if let Err(error) = workspace.open_or_create(spec, &actor, "session:web") {
         return Response::from_error(&error);
     }
-    let (token, evicted) = match workspace.issue_token(&doc_id, &actor, requested_role) {
-        Ok(pair) => pair,
-        Err(error) => return Response::from_error(&error),
+    let (token, evicted) = if read_only_viewer_open {
+        let Ok(document) = workspace.document_mut(&doc_id) else {
+            return crate::http::not_found(format!("文档 {doc_id} 未打开"));
+        };
+        document.authority_mut().issue(&actor, Role::Viewer)
+    } else {
+        match workspace.issue_token(&doc_id, &actor, requested_role) {
+            Ok(pair) => pair,
+            Err(error) => return Response::from_error(&error),
+        }
     };
     let summary = workspace
         .summary_json(&doc_id)
@@ -1310,6 +1335,18 @@ fn authorize(
         .map(|text| yanshi_server::CapabilityToken::parse(&text))
         .transpose()
         .map_err(|error| Response::from_error(&error))?;
+    {
+        let workspace = state
+            .workspace
+            .read()
+            .map_err(|_| internal("工作区锁中毒"))?;
+        if let Some(doc) = workspace.document(doc_id) {
+            return doc
+                .authority()
+                .authorize(token.as_ref(), TransportKind::Http, "local:http")
+                .map_err(|error| Response::from_error(&error));
+        }
+    }
     let mut workspace = state
         .workspace
         .write()
@@ -1332,6 +1369,18 @@ fn authorize_with_token(
                 .map_err(|error| Response::from_error(&error))?,
         )
     };
+    {
+        let workspace = state
+            .workspace
+            .read()
+            .map_err(|_| internal("工作区锁中毒"))?;
+        if let Some(doc) = workspace.document(doc_id) {
+            return doc
+                .authority()
+                .authorize(token.as_ref(), TransportKind::Http, "local:http")
+                .map_err(|error| Response::from_error(&error));
+        }
+    }
     let mut workspace = state
         .workspace
         .write()
@@ -1646,9 +1695,25 @@ fn tool_call_with(
         None
     };
 
-    if state.options.read_only && state.registry.get(name).is_some_and(|spec| spec.mutating) {
+    let has_side_effects = state.registry.get(name).is_some_and(|spec| spec.mutating)
+        || matches!(
+            name,
+            "collect_garbage"
+                | "put_blob"
+                | "save_palette"
+                | "import_asset"
+                | "begin_transaction"
+                | "commit_transaction"
+                | "rollback_transaction"
+                | "discard_stroke"
+                | "export_book_pngs"
+                | "export_png"
+                | "export_svg"
+                | "export_project"
+        );
+    if state.options.read_only && has_side_effects {
         return crate::http::forbidden(format!(
-            "服务处于只读模式（--read-only）⇒ 拒绝写入类工具 `{name}`"
+            "服务处于只读模式（--read-only）⇒ 拒绝有副作用的工具 `{name}`"
         ));
     }
     let Ok(mut workspace) = state.workspace.write() else {
@@ -1686,11 +1751,18 @@ fn tool_call_with(
     }
     let owner = principal.role.can_revert_others();
     let diagnostics_facts = web_diagnostics_facts(state, request, &principal, workspace.len());
+    let http_session = {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        request.token().unwrap_or_default().hash(&mut h);
+        principal.actor.hash(&mut h);
+        format!("session:http:{:016x}", h.finish())
+    };
     let mut context = ToolContext::new(
         &mut workspace,
         doc_id.clone(),
         principal.actor.clone(),
-        "session:http",
+        &http_session,
     )
     .with_owner(owner)
     .with_role(principal.role)

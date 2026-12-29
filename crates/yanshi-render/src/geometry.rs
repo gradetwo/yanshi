@@ -1001,13 +1001,20 @@ pub fn dashed_line(
         if segment <= f64::EPSILON {
             continue;
         }
-        while next_at <= arc + segment + 1e-9 {
+        const MAX_STAMPS: usize = 100_000;
+        if !segment.is_finite() || segment > 1_000_000.0 {
+            break;
+        }
+        while next_at <= arc + segment + 1e-9 && stamps.len() < MAX_STAMPS {
             let t = ((next_at - arc) / segment).clamp(0.0, 1.0);
             let keep = dash.map(|d| (next_at % (d * 2.0)) < d).unwrap_or(true);
             if keep {
                 stamps.push((x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, p0 + (p1 - p0) * t));
             }
             next_at += spacing;
+        }
+        if stamps.len() >= MAX_STAMPS {
+            break;
         }
         arc += segment;
     }

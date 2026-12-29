@@ -140,6 +140,12 @@ pub(super) fn write_try_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result
     let mut attempt_ids: Vec<String> = Vec::new();
     let mut total_pixels = 0u64;
     for (index, stroke) in strokes.iter().enumerate() {
+        if !stroke.is_object() {
+            return Err(err_detail!(
+                InvalidArgument,
+                format!("strokes[{index}] 必须是 JSON 对象")
+            ));
+        }
         let mut single = stroke.clone();
         single["layer_id"] = json!(layer_id);
         if let Some(label) = label.as_ref() {

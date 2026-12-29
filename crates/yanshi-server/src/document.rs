@@ -1376,8 +1376,7 @@ impl Document {
             Some(declare_head) => SnapshotBase::DeclareHead(declare_head.id.clone()),
             None => SnapshotBase::Snapshot("root".to_owned()),
         };
-        let mut cache = yanshi_core::StateAtCache::new();
-        let snapshot: Snapshot = Snapshot::create(&self.log, head, base_ref, &mut cache)?;
+        let snapshot: Snapshot = Snapshot::from_state(head, base_ref, self.state.clone())?;
         let id = snapshot.id.clone();
         self.snapshots.insert(snapshot);
         self.snapshots.pin_recent_declare_head_bases(&self.log, 2);
@@ -1431,9 +1430,12 @@ impl Document {
     /// 该文档的 GC 根集：**全日志引用闭包 ∪ 活跃 Manifest**（设计 6.3）。
     pub fn gc_roots(
         &self,
-        now: i64,
+        _now: i64,
     ) -> Result<std::collections::BTreeSet<yanshi_core::atom::BlobHash>> {
-        Ok(self.plan_garbage(now)?.roots)
+        let mut roots = self.log.blob_roots();
+        roots.extend(self.state.active_blob_manifest());
+        roots.extend(self.pinned_blobs.iter().cloned());
+        Ok(roots)
     }
 
     /// Blob GC 的**计划**（不删除任何东西）：用于干跑与容量报告。

@@ -203,11 +203,10 @@ impl Server {
                     ));
                 }
                 Err(err) => {
-                    yanshi_server::diagnostics::log_line(format!(
-                        "警告：文件存储 {root} 初始化失败（{err}）⇒ 已回退到内存存储，本次会话的文档不会落盘",
+                    return Err(format!(
+                        "{SERVER_NAME} 启动失败：文件存储 {root} 初始化失败（{err}）",
                         root = root.display()
                     ));
-                    Workspace::in_memory(settings)
                 }
             },
             None => Workspace::in_memory(settings),

@@ -201,13 +201,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         "layer_id": layer_id,
         "type": "raster_patch",
         "bitmap": bitmap,
-        "region": {
-            "x": region.x,
-            "y": region.y,
-            "w": region.w,
-            "h": region.h,
-        },
-        "bitmap": bitmap,
         "refs": {"blobs": blob_refs},
         "region": {"x": region.x, "y": region.y, "w": region.w, "h": region.h},
         "width": region.w as u64,

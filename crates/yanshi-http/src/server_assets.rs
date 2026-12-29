@@ -274,11 +274,9 @@ pub(super) fn medium_asset(state: &ServerState, file: &str) -> Response {
     {
         return crate::http::bad_request("非法介质资源名（只接受 assets/mediums 下的 *.wasm）");
     }
-    let dir = state
-        .options
-        .medium_dir
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("assets/mediums"));
+    let Some(dir) = state.options.medium_dir.clone() else {
+        return crate::http::not_found("介质插件已禁用（--no-mediums）");
+    };
     let path = dir.join(file);
     match std::fs::read(&path) {
         Ok(bytes) => Response::bytes(200, "application/wasm", bytes)

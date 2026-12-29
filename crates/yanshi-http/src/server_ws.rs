@@ -52,6 +52,7 @@ pub(super) fn handle_websocket(
         Ok(doc_id) => doc_id,
         Err(response) => return response.write(&mut writer, false),
     };
+    let ws_token = request.token();
     let principal = match authorize(&state, &request, &doc_id) {
         Ok(principal) => principal,
         Err(response) => return response.write(&mut writer, false),
@@ -122,6 +123,7 @@ pub(super) fn handle_websocket(
         .saturating_mul(8)
         .min(Duration::from_millis(100))
         .max(interval);
+    let push_session = session.clone();
     let pusher = thread::spawn(move || {
         let mut last_ping = std::time::Instant::now();
         let mut cur_sleep = interval;
@@ -158,7 +160,7 @@ pub(super) fn handle_websocket(
                                     );
                                 } else if let Ok(document) = workspace.document_mut(&push_doc) {
                                     let fresh =
-                                        document.subscribe(&session, PushChannel::WebSocket);
+                                        document.subscribe(&push_session, PushChannel::WebSocket);
                                     push_subscriber
                                         .store(fresh, std::sync::atomic::Ordering::SeqCst);
                                     for atom in &polled.atoms {
@@ -216,7 +218,25 @@ pub(super) fn handle_websocket(
         if state.shutdown.load(Ordering::SeqCst) {
             break;
         }
-        let message = match read_message(&mut reader, &mut writer) {
+        struct LockedWriter<'a>(&'a Arc<Mutex<TcpStream>>);
+        impl std::io::Write for LockedWriter<'_> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let mut stream = self
+                    .0
+                    .lock()
+                    .map_err(|_| std::io::Error::other("ws write lock poisoned"))?;
+                stream.write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                let mut stream = self
+                    .0
+                    .lock()
+                    .map_err(|_| std::io::Error::other("ws write lock poisoned"))?;
+                stream.flush()
+            }
+        }
+        let mut locked_writer = LockedWriter(&write_stream);
+        let message = match read_message(&mut reader, &mut locked_writer) {
             Ok(message) => message,
             Err(_) => break,
         };
@@ -241,6 +261,8 @@ pub(super) fn handle_websocket(
             &write_stream,
             &doc_id,
             &principal.actor,
+            &session,
+            ws_token.as_deref(),
             principal.role,
             subscriber_cell.load(std::sync::atomic::Ordering::SeqCst),
             &request_value,
@@ -259,11 +281,14 @@ pub(super) fn handle_websocket(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_ws_message(
     state: &Arc<ServerState>,
     write_stream: &Arc<Mutex<TcpStream>>,
     doc_id: &str,
     actor: &str,
+    session: &str,
+    token: Option<&str>,
     role: Role,
     subscriber: u64,
     message: &Value,
@@ -305,6 +330,22 @@ pub(super) fn handle_ws_message(
         }
         "tool" | "call" => {
             let request_id = message.get("request_id").cloned().unwrap_or(Value::Null);
+            if let Some(raw_token) = token {
+                let valid = state
+                    .workspace
+                    .read()
+                    .ok()
+                    .and_then(|ws| ws.document(doc_id).map(|doc| yanshi_server::CapabilityToken::parse(raw_token).ok().is_some_and(|tok| doc.authority().authorize(Some(&tok), TransportKind::Http, "").is_ok())))
+                    .unwrap_or(false);
+                if !valid {
+                    let _ = send_json(
+                        write_stream,
+                        &json!({"type": "error", "request_id": request_id,
+                                "error": {"code": "permission_denied", "message": "令牌已吊销或过期"}}),
+                    );
+                    return;
+                }
+            }
             let name = message.get("name").and_then(Value::as_str).unwrap_or("");
             let arguments = message
                 .get("arguments")
@@ -323,7 +364,7 @@ pub(super) fn handle_ws_message(
                             return;
                         };
                         let mut context =
-                            ToolContext::new(&mut workspace, doc_id, actor, "session:ws")
+                            ToolContext::new(&mut workspace, doc_id, actor, session)
                                 .with_owner(matches!(role, Role::Owner))
                                 .with_role(role)
                                 .with_wait_for_render(true, 500);
@@ -331,8 +372,13 @@ pub(super) fn handle_ws_message(
                     }
                 }
             };
-            let result =
-                rewrite_blob_urls_value(state, result, doc_id, state.options.rewrite_blob_urls);
+            let result = rewrite_blob_urls_value(
+                state,
+                result,
+                doc_id,
+                token,
+                state.options.rewrite_blob_urls,
+            );
             let _ = send_json(
                 write_stream,
                 &json!({"type": "ack", "request_id": request_id, "result": result}),
@@ -351,10 +397,11 @@ pub(super) fn rewrite_blob_urls_value(
     state: &ServerState,
     value: Value,
     doc_id: &str,
+    token: Option<&str>,
     rewrite: bool,
 ) -> Value {
     if rewrite {
-        let value = rewrite_blob_urls(value, doc_id, None, None);
+        let value = rewrite_blob_urls(value, doc_id, token, None);
         state.record_derived_blobs(&value, doc_id);
         value
     } else {

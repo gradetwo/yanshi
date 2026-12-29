@@ -72,6 +72,15 @@ pub(super) fn write_import_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
 }
 
 pub(super) fn write_delete_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    if !ctx.owner && !matches!(ctx.role, crate::token::Role::Owner) {
+        return Err(err_detail!(
+            PermissionDenied,
+            format!(
+                "delete_document 需要 owner 角色（当前角色：{}）",
+                ctx.role.as_str()
+            )
+        ));
+    }
     let document_id = require_str(args, "document_id")?;
     crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &document_id)?;
     ctx.workspace.delete_document(&document_id)

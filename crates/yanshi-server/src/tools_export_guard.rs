@@ -87,7 +87,7 @@ pub(crate) fn export_root_for(workspace_root: Option<&Path>) -> PathBuf {
 fn canonicalize_with_nonexistent_tail(path: &Path) -> Result<PathBuf> {
     let mut cur = path;
     let mut tail: Vec<OsString> = Vec::new();
-    while !cur.exists() {
+    while std::fs::symlink_metadata(cur).is_err() {
         let Some(name) = cur.file_name() else {
             break;
         };
@@ -104,7 +104,7 @@ fn canonicalize_with_nonexistent_tail(path: &Path) -> Result<PathBuf> {
     Ok(base)
 }
 
-pub(super) fn guarded_output_path(ctx: &ToolContext<'_>, raw: &str) -> Result<PathBuf> {
+pub(crate) fn guarded_output_path(ctx: &ToolContext<'_>, raw: &str) -> Result<PathBuf> {
     if ctx.workspace.is_read_only() {
         return Err(err_detail!(
             PermissionDenied,
@@ -167,11 +167,18 @@ pub(super) fn guarded_output_path(ctx: &ToolContext<'_>, raw: &str) -> Result<Pa
 
 pub(crate) struct DeleteTargetOnFailure {
     path: Option<PathBuf>,
+    existed_before: bool,
 }
 
 impl DeleteTargetOnFailure {
     pub(crate) fn new(path: Option<PathBuf>) -> Self {
-        Self { path }
+        let existed_before = path
+            .as_ref()
+            .is_some_and(|p| std::fs::symlink_metadata(p).is_ok());
+        Self {
+            path,
+            existed_before,
+        }
     }
 
     /// 成功时调用：此后 `Drop` 不再删文件。
@@ -182,8 +189,10 @@ impl DeleteTargetOnFailure {
 
 impl Drop for DeleteTargetOnFailure {
     fn drop(&mut self) {
-        if let Some(path) = &self.path {
-            let _ = std::fs::remove_file(path);
+        if !self.existed_before {
+            if let Some(path) = &self.path {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 }

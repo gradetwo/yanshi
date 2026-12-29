@@ -380,26 +380,40 @@ impl Workspace {
         if estimate > budget_bytes {
             return Err(crate::tools::err_detail!(ResourceExhausted, format!("blob_gc 需要把所有文档载入内存来算引用闭包 ⇒ 估算 **{} MB**（{} 个原子 × ≈100 KB/原子）超过本服务的上限 **{} MB** ⇒ **已拒绝，进程不会被 OOM 杀掉**。出路：① 先 `close_document` 掉不用的文档再跑；② 分阶段跑（关掉一批、跑一次）；③ 真的只需要**计划**时，给 `dry_run:true` 也要走同一条闸（本函数就是它）", estimate / (1_024 * 1_024), unloaded_atoms + loaded_atoms, budget_bytes / (1_024 * 1_024), )));
         }
-        for doc_id in &known {
-            if !self.documents.contains_key(doc_id) {
-                let _ = self.open_document(doc_id);
-            }
-        }
         use std::collections::BTreeSet;
         let mut log = yanshi_core::AtomLog::new();
         let mut active_manifest: BTreeSet<yanshi_core::BlobHash> = BTreeSet::new();
+        let mut extra_roots: BTreeSet<yanshi_core::BlobHash> = BTreeSet::new();
         for document in self.documents.values() {
             for atom in document.log().iter() {
                 let _ = log.append(atom.clone());
             }
             active_manifest.extend(document.state().active_blob_manifest());
+            extra_roots.extend(document.gc_roots(now_ms)?);
+        }
+        if let Some(persist) = &self.persist {
+            for doc_id in &known {
+                if self.documents.contains_key(doc_id) {
+                    continue;
+                }
+                for atom in persist.load_atoms(doc_id)? {
+                    extra_roots.extend(atom.all_blob_refs());
+                    let _ = log.append(atom);
+                }
+            }
+            extra_roots.extend(persisted_stash_roots(persist)?);
         }
         for stash in self.stashes.values() {
             for atom in &stash.atoms {
+                extra_roots.extend(atom.all_blob_refs());
                 let _ = log.append(atom.clone());
             }
+            for text in &stash.blob_refs {
+                if let Ok(hash) = text.parse() {
+                    extra_roots.insert(hash);
+                }
+            }
         }
-        let extra_roots: BTreeSet<yanshi_core::BlobHash> = BTreeSet::new();
         let plan = yanshi_core::plan_gc(
             &*self.store,
             &log,
@@ -409,7 +423,7 @@ impl Workspace {
             ttl_days.max(0) * 24 * 60 * 60,
         )?;
         let mut report = BlobLifecycle {
-            documents_considered: self.documents.len(),
+            documents_considered: known.len(),
             ..BlobLifecycle::default()
         };
         report.active_count = plan.active.len();
@@ -651,11 +665,14 @@ impl Workspace {
     }
 
     fn from_file_store(persist: FileStore, settings: DocumentSettings) -> Result<Self> {
-        let store: Arc<dyn BlobStore> = Arc::new(
-            persist
-                .blob_store()?
-                .with_codec(Arc::new(crate::blob_codec::RenderCodec)),
-        );
+        let fs_store = persist
+            .blob_store()?
+            .with_codec(Arc::new(crate::blob_codec::RenderCodec));
+        if !persist.is_read_only() {
+            let _ = fs_store.sweep_tmp_files();
+        }
+        let store: Arc<dyn BlobStore> = Arc::new(fs_store);
+        let stashes = persist.load_all_stashes().unwrap_or_default();
         Ok(Self {
             preview_pending_at: std::collections::BTreeMap::new(),
             doc_last_used: BTreeMap::new(),
@@ -677,7 +694,7 @@ impl Workspace {
             open_changesets: BTreeMap::new(),
             warned_time_insensitive_brushes: std::collections::HashSet::new(),
             transactions: BTreeMap::new(),
-            stashes: BTreeMap::new(),
+            stashes,
             session_commits: 0,
             session_memory_last_level: "ok",
         })
@@ -925,6 +942,9 @@ impl Workspace {
     /// **#11 路线 A 采样**：成功提交后调用。量度每笔都算（成本与
     fn attach_session_memory_sample(&mut self, result: &mut CommitResult) {
         self.session_commits += 1;
+        if self.session_commits % 16 != 0 && self.session_memory_last_level == "ok" {
+            return;
+        }
         let status = self.session_memory_status();
         if self.session_commits % 100 == 0 || status.level != self.session_memory_last_level {
             self.session_memory_last_level = status.level;
@@ -934,6 +954,9 @@ impl Workspace {
 
     /// **#11 路线 C 硬闸（单条）**：提交**之前**算量度，总量超过
     fn check_session_memory_hard_gate(&self) -> Result<()> {
+        if self.session_commits % 16 != 0 && self.session_memory_last_level == "ok" {
+            return Ok(());
+        }
         let status = self.session_memory_status();
         if status.total_bytes > status.hard_bytes {
             let journal: u64 = status.documents.iter().map(|doc| doc.journal_bytes).sum();
@@ -1021,7 +1044,16 @@ impl Workspace {
     /// **C2 预算闸**（期 2）：在真正装入一份**尚未载入**的文档
     fn enforce_doc_budget_for_open(&mut self, incoming_doc_id: &str) -> Result<()> {
         let max_loaded = Self::doc_max_loaded();
+        let can_evict = self.persist.is_some();
         while self.documents.len() >= max_loaded {
+            if !can_evict {
+                return Err(crate::tools::err_detail!(
+                    ResourceExhausted,
+                    format!(
+                        "纯内存模式下已载入文档数达到上限 {max_loaded}（YANSHI_DOC_MAX_LOADED），无法安全卸载已有文档以免丢失数据。请先 close_document 或启用 --root 持久化。"
+                    )
+                ));
+            }
             match self.lru_idle_candidate(incoming_doc_id) {
                 Some(victim) => self.evict_document_for_budget(
                     &victim,
@@ -1044,6 +1076,16 @@ impl Workspace {
                 .sum();
             if loaded_estimate.saturating_add(incoming_estimate) <= budget_bytes {
                 return Ok(());
+            }
+            if !can_evict {
+                return Err(crate::tools::err_detail!(
+                    ResourceExhausted,
+                    format!(
+                        "纯内存模式下打开文档 {incoming_doc_id} 后估算内存将达 {} MB，超过上限 {} MB（YANSHI_DOC_MEMORY_BUDGET_MB），无法卸载未持久化文档以免丢失数据。",
+                        (loaded_estimate + incoming_estimate) / (1_024 * 1_024),
+                        budget_bytes / (1_024 * 1_024),
+                    )
+                ));
             }
             match self.lru_idle_candidate(incoming_doc_id) {
                 Some(victim) => self.evict_document_for_budget(
@@ -1122,7 +1164,13 @@ impl Workspace {
             let (atoms, base, render, preview) = match &self.persist {
                 Some(persist) => {
                     mark("load_atoms");
-                    let (atoms, base) = (persist.load_atoms(doc_id)?, None);
+                    let (atoms, base) = if let Some(snapshot) = persist.load_latest_snapshot(doc_id)
+                    {
+                        let tail = persist.load_atoms_since(doc_id, snapshot.seq_at)?;
+                        (tail, Some((snapshot.seq_at, snapshot.state)))
+                    } else {
+                        (persist.load_atoms(doc_id)?, None)
+                    };
                     mark("load_render");
                     let render = persist.load_render(doc_id)?;
                     mark("load_preview");
@@ -1178,16 +1226,20 @@ impl Workspace {
                     let hashed = meta.tokens_hashed;
                     for record in meta.tokens {
                         if hashed {
-                            document.authority_mut().restore_digest(
+                            document.authority_mut().restore_digest_with_expiry(
                                 &record.token,
                                 &record.actor,
                                 record.role,
+                                record.issued_at,
+                                record.expires_at,
                             )?;
                         } else {
-                            document.authority_mut().restore(
+                            document.authority_mut().restore_with_expiry(
                                 &record.token,
                                 &record.actor,
                                 record.role,
+                                record.issued_at,
+                                record.expires_at,
                             )?;
                         }
                     }
@@ -1281,6 +1333,17 @@ impl Workspace {
                 }
                 for atom in persist.load_atoms(&doc_id)? {
                     extra_roots.extend(atom.all_blob_refs());
+                }
+            }
+            extra_roots.extend(persisted_stash_roots(persist)?);
+        }
+        for stash in self.stashes.values() {
+            for atom in &stash.atoms {
+                extra_roots.extend(atom.all_blob_refs());
+            }
+            for text in &stash.blob_refs {
+                if let Ok(hash) = text.parse() {
+                    extra_roots.insert(hash);
                 }
             }
         }
@@ -1525,7 +1588,7 @@ impl Workspace {
                     roots.extend(atom.all_blob_refs());
                 }
             }
-            roots.extend(persisted_stash_roots(persist));
+            roots.extend(persisted_stash_roots(persist)?);
         }
         for stash in self.stashes.values() {
             for atom in &stash.atoms {
@@ -1846,18 +1909,11 @@ fn directory_bytes(dir: &std::path::Path) -> u64 {
     total
 }
 
-fn persisted_stash_roots(persist: &FileStore) -> std::collections::BTreeSet<yanshi_core::BlobHash> {
+fn persisted_stash_roots(
+    persist: &FileStore,
+) -> Result<std::collections::BTreeSet<yanshi_core::BlobHash>> {
     let mut roots = std::collections::BTreeSet::new();
-    let Ok(entries) = std::fs::read_dir(persist.root().join("stash")) else {
-        return roots;
-    };
-    for entry in entries.flatten() {
-        let Ok(text) = std::fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        let Ok(stash) = serde_json::from_str::<Stash>(&text) else {
-            continue;
-        };
+    for stash in persist.load_all_stashes()?.values() {
         for atom in &stash.atoms {
             roots.extend(atom.all_blob_refs());
         }
@@ -1867,7 +1923,7 @@ fn persisted_stash_roots(persist: &FileStore) -> std::collections::BTreeSet<yans
             }
         }
     }
-    roots
+    Ok(roots)
 }
 
 #[cfg(test)]

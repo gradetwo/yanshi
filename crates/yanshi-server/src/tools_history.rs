@@ -801,17 +801,15 @@ pub(super) fn parse_offline_atoms(ctx: &ToolContext<'_>, args: &Value) -> Result
             )
         })?;
         let payload = entry.get("payload").cloned().unwrap_or_else(|| json!({}));
-        let actor = entry
-            .get("actor")
-            .and_then(Value::as_str)
-            .unwrap_or(&ctx.actor)
-            .to_owned();
-        let session = entry
-            .get("session")
-            .and_then(Value::as_str)
-            .unwrap_or(&ctx.session)
-            .to_owned();
-        atoms.push(Atom::new(kind, actor, session, payload));
+        let mut atom = Atom::new(kind, ctx.actor.clone(), ctx.session.clone(), payload);
+        if let Some(parents) = entry.get("parents").and_then(Value::as_array) {
+            atom.parents = parents
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+        }
+        atoms.push(atom);
     }
     Ok(atoms)
 }
@@ -871,6 +869,7 @@ pub(super) fn read_list_stashes(ctx: &mut ToolContext<'_>, _args: &Value) -> Res
         .workspace
         .stashes()
         .into_iter()
+        .filter(|stash| ctx.owner || matches!(ctx.role, crate::token::Role::Owner) || stash.doc_id == ctx.doc_id)
         .map(|stash| {
             json!({
                 "stash_id": stash.id,
@@ -895,6 +894,7 @@ pub(super) fn write_apply_stash(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .find(|stash| stash.id == stash_id)
         .cloned()
         .ok_or_else(|| err_detail!(ReferenceNotFound, format!("悬空变更集 {stash_id} 不存在")))?;
+    crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &entry.doc_id)?;
     {
         let document = ctx.workspace.document(&entry.doc_id).ok_or_else(|| {
             err_detail!(ReferenceNotFound, format!("文档 {} 未打开", entry.doc_id))
@@ -930,6 +930,14 @@ pub(super) fn write_apply_stash(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
 
 pub(super) fn write_discard_stash(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let stash_id = require_str(_args, "stash_id")?;
+    if let Some(existing) = ctx
+        .workspace
+        .stashes()
+        .into_iter()
+        .find(|stash| stash.id == stash_id)
+    {
+        crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &existing.doc_id)?;
+    }
     let taken = ctx.workspace.take_stash(&stash_id)?;
     match taken {
         Some(entry) => Ok(json!({

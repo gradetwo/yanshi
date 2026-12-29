@@ -146,8 +146,15 @@ impl Request {
             if length > MAX_BODY_BYTES {
                 return Err(invalid("请求体过大"));
             }
-            body = vec![0u8; length];
-            reader.read_exact(&mut body)?;
+            body = Vec::with_capacity(length.min(64 * 1024));
+            let mut remaining = length;
+            let mut chunk = [0u8; 64 * 1024];
+            while remaining > 0 {
+                let want = remaining.min(chunk.len());
+                reader.read_exact(&mut chunk[..want])?;
+                body.extend_from_slice(&chunk[..want]);
+                remaining -= want;
+            }
         } else if headers
             .get("transfer-encoding")
             .map(|value| value.contains("chunked"))

@@ -242,6 +242,7 @@ pub(super) fn write_export_book_pngs(ctx: &mut ToolContext<'_>, args: &Value) ->
     })?;
     let mut pages: Vec<Value> = Vec::new();
     for (index, doc_id) in doc_ids.iter().enumerate() {
+        crate::ensure_doc_scope(&ctx.doc_id, ctx.role, doc_id)?;
         let (width, height, pixels) = {
             let document = ctx.workspace.document(doc_id).ok_or_else(|| {
                 crate::tools::err_detail!(
@@ -368,7 +369,15 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         ));
     }
     let (target_w, target_h) = match (asked_width, asked_height, max_edge) {
-        (Some(w), Some(h), _) => (w, h),
+        (Some(w), Some(h), _) => {
+            if w == 0 || h == 0 || w > 16_384 || h > 16_384 || (w as u64) * (h as u64) > 64_000_000 {
+                return Err(crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("导出尺寸 {w}×{h} 超出安全上限（单边 ≤ 16384，总像素 ≤ 64M）")
+                ));
+            }
+            (w, h)
+        }
         (None, None, Some(edge)) if edge > 0 => {
             let longest = width.max(height) as f64;
             let scale = (edge as f64 / longest).min(1.0);

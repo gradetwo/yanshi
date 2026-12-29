@@ -237,7 +237,7 @@ fn collect_refs(value: &Value, key: Option<&str>, refs: &mut Refs) {
         Value::String(text) => {
             let Some(key) = key else { return };
             match key {
-                "blob_hash" | "blob" => {
+                "blob_hash" | "blob" | "subset_blob" | "blobs" => {
                     if text.starts_with("sha256:") {
                         if let Ok(hash) = BlobHash::from_str(text) {
                             refs.blobs.push(hash);
@@ -273,7 +273,10 @@ fn collect_payload_blobs(value: &Value, key: Option<&str>, out: &mut BTreeSet<Bl
             }
         }
         Value::String(text)
-            if matches!(key, Some("blob_hash") | Some("blob")) && text.starts_with("sha256:") =>
+            if matches!(
+                key,
+                Some("blob_hash") | Some("blob") | Some("subset_blob") | Some("blobs")
+            ) && text.starts_with("sha256:") =>
         {
             if let Ok(hash) = BlobHash::from_str(text) {
                 out.insert(hash);
@@ -292,7 +295,10 @@ fn payload_references_blob(value: &Value, key: Option<&str>, target: &BlobHash) 
             .iter()
             .any(|item| payload_references_blob(item, key, target)),
         Value::String(text) => {
-            matches!(key, Some("blob_hash") | Some("blob"))
+            matches!(
+                key,
+                Some("blob_hash") | Some("blob") | Some("subset_blob") | Some("blobs")
+            )
                 && text.starts_with("sha256:")
                 && BlobHash::from_str(text).ok().as_ref() == Some(target)
         }

@@ -441,6 +441,7 @@ impl Workspace {
         if let Some(meta) = &meta {
             let mut meta = meta.clone();
             meta.doc_id = doc_id.clone();
+            meta.tokens.clear();
             persist.save_meta(&meta)?;
         }
         if let Some((seq, png)) = &render {
@@ -591,24 +592,52 @@ impl Workspace {
             }
             match serde_json::from_str::<serde_json::Value>(line) {
                 Ok(atom) => {
+                    let mut atom_blobs: Vec<&str> = Vec::new();
                     if let Some(blobs) = atom
                         .get("refs")
-                        .or_else(|| atom.get("payload").and_then(|payload| payload.get("refs")))
                         .and_then(|refs| refs.get("blobs"))
                         .and_then(serde_json::Value::as_array)
                     {
-                        let payload = atom
+                        atom_blobs.extend(blobs.iter().filter_map(serde_json::Value::as_str));
+                    }
+                    if let Some(blobs) = atom
+                        .get("payload")
+                        .and_then(|payload| payload.get("refs"))
+                        .and_then(|refs| refs.get("blobs"))
+                        .and_then(serde_json::Value::as_array)
+                    {
+                        atom_blobs.extend(blobs.iter().filter_map(serde_json::Value::as_str));
+                    }
+                    if let Some(subset) = atom
+                        .get("payload")
+                        .and_then(|payload| payload.get("text_provenance"))
+                        .and_then(|prov| prov.get("subset_blob"))
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        atom_blobs.push(subset);
+                    }
+                    if !atom_blobs.is_empty() {
+                        atom_blobs.sort_unstable();
+                        atom_blobs.dedup();
+                        let minimal_payload = atom
                             .get("payload")
-                            .cloned()
+                            .and_then(serde_json::Value::as_object)
+                            .map(|map| {
+                                let mut out = serde_json::Map::new();
+                                for key in ["source", "bitmap", "replayable", "medium", "text_provenance"] {
+                                    if let Some(v) = map.get(key) {
+                                        out.insert(key.to_owned(), v.clone());
+                                    }
+                                }
+                                serde_json::Value::Object(out)
+                            })
                             .unwrap_or(serde_json::Value::Null);
-                        for blob in blobs {
-                            if let Some(hash) = blob.as_str() {
-                                wanted.insert(hash.to_owned());
-                                refs_by_blob
-                                    .entry(hash.to_owned())
-                                    .or_default()
-                                    .push(payload.clone());
-                            }
+                        for hash in atom_blobs {
+                            wanted.insert(hash.to_owned());
+                            refs_by_blob
+                                .entry(hash.to_owned())
+                                .or_default()
+                                .push(minimal_payload.clone());
                         }
                     }
                     if let Some(tiles) = atom
