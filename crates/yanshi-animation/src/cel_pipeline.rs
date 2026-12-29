@@ -89,6 +89,34 @@ pub struct CelCompositeOptions {
     /// 是否在多帧停留期间沿路径向下一条律表微滑行（默认 false = 经典 `1拍2/1拍3` 去重极速模式）。
     #[serde(default)]
     pub glide_between_entries: bool,
+    /// 防冰面打滑保护：停留帧数超过该阈值的静止表演拍绝不滑行（默认 6 帧）。
+    #[serde(default = "default_max_glide_hold")]
+    pub max_glide_hold: u32,
+    /// 镜头角色明度匹配（如屋檐阴影下设为 0.84，晴天户外 1.0）。
+    #[serde(default = "default_one")]
+    pub cel_brightness: f32,
+    /// 逆光/门廊暖光轮廓缘光颜色（默认暖金色 [255, 224, 152]）。
+    #[serde(default = "default_rim_rgb")]
+    pub rim_light_rgb: [u8; 3],
+    /// 轮廓缘光强度（0.0..0.6，默认 0.0 关闭）。
+    #[serde(default)]
+    pub rim_light_strength: f32,
+    /// 轮廓缘光方向（+1.0 表示光源在右侧如室内门光，-1.0 表示光源在左侧）。
+    #[serde(default = "default_one")]
+    pub rim_light_dir_x: f32,
+    /// 35mm 赛璐珞摄影台统一胶片颗粒强度（0.0..0.08，默认 0.0，推荐 0.016 消除贴图感）。
+    #[serde(default)]
+    pub film_grain_strength: f32,
+    /// 柔和暖光晕（Halation，0.0..0.35，默认 0.0，推荐 0.08 模拟实拍赛璐珞光学晕染）。
+    #[serde(default)]
+    pub halation_strength: f32,
+}
+
+fn default_max_glide_hold() -> u32 {
+    6
+}
+fn default_rim_rgb() -> [u8; 3] {
+    [255, 224, 152]
 }
 
 fn default_shadow_opacity() -> f32 {
@@ -117,6 +145,13 @@ impl Default for CelCompositeOptions {
             auto_env_tint: true,
             depth_haze_strength: default_depth_haze(),
             glide_between_entries: false,
+            max_glide_hold: default_max_glide_hold(),
+            cel_brightness: 1.0,
+            rim_light_rgb: default_rim_rgb(),
+            rim_light_strength: 0.0,
+            rim_light_dir_x: 1.0,
+            film_grain_strength: 0.0,
+            halation_strength: 0.0,
         }
     }
 }
@@ -145,6 +180,12 @@ pub struct XSheetEntry {
     /// 是否水平镜像翻转（支持一套右向原画表双向奔跑复用）。
     #[serde(default)]
     pub flip_x: bool,
+    /// 静止表演锁脚标记：为 true 时强制禁止子帧滑行，杜绝冰面漂移感。
+    #[serde(default)]
+    pub locked: bool,
+    /// 腾空拍标记（如奔跑推蹬离地帧）：自动将脚底接触阴影变柔变淡以体现重量感。
+    #[serde(default)]
+    pub airborne: bool,
 }
 
 /// 去重渲染输出：仅存唯一画面缓冲区 + 每帧指向唯一画面的索引（节省 5–8 倍内存与编码时间）。
@@ -233,6 +274,8 @@ pub fn build_xsheet_waypoints(
                 foot_y: wp.1,
                 scale: wp.2,
                 flip_x: false,
+                airborne: false,
+                locked: false,
             })
             .collect();
     }
@@ -267,6 +310,8 @@ pub fn build_xsheet_waypoints(
                 foot_y: a.1 + (b.1 - a.1) * lt,
                 scale: a.2 + (b.2 - a.2) * lt,
                 flip_x: auto_flip_x && (b.0 < a.0 - 1.0),
+                airborne: false,
+                locked: false,
             }
         })
         .collect()
@@ -635,9 +680,15 @@ pub fn composite_cel_with_shadow_ex(
     });
     let tint_rgb = if opts.auto_env_tint { amb_rgb } else { opts.env_tint_rgb };
     let tint_s = opts.env_tint_strength.clamp(0.0, 0.45);
-    let mul_r = 1.0 - tint_s + tint_s * (tint_rgb[0] as f32 / 255.0);
-    let mul_g = 1.0 - tint_s + tint_s * (tint_rgb[1] as f32 / 255.0);
-    let mul_b = 1.0 - tint_s + tint_s * (tint_rgb[2] as f32 / 255.0);
+    let bright = opts.cel_brightness.clamp(0.4, 1.4);
+    let mul_r = (1.0 - tint_s + tint_s * (tint_rgb[0] as f32 / 255.0)) * bright;
+    let mul_g = (1.0 - tint_s + tint_s * (tint_rgb[1] as f32 / 255.0)) * bright;
+    let mul_b = (1.0 - tint_s + tint_s * (tint_rgb[2] as f32 / 255.0)) * bright;
+    let rim_s = opts.rim_light_strength.clamp(0.0, 0.65);
+    let rim_dir = if opts.rim_light_dir_x >= 0.0 { 1.0f32 } else { -1.0f32 };
+    let rr = opts.rim_light_rgb[0] as f32;
+    let rg = opts.rim_light_rgb[1] as f32;
+    let rb = opts.rim_light_rgb[2] as f32;
     // 远景空气透视：scale 越小，融入地平线大气雾的比例越高
     let haze_w = ((1.0 - scale.clamp(0.15, 1.0)) * opts.depth_haze_strength.clamp(0.0, 0.45)).clamp(0.0, 0.38);
     let hr = haze_rgb[0] as f32;
@@ -690,6 +741,18 @@ pub fn composite_cel_with_shadow_ex(
             let mut r = (cel.rgba[i00] as f32 * w00 + cel.rgba[i10] as f32 * w10 + cel.rgba[i01] as f32 * w01 + cel.rgba[i11] as f32 * w11) * mul_r;
             let mut g = (cel.rgba[i00 + 1] as f32 * w00 + cel.rgba[i10 + 1] as f32 * w10 + cel.rgba[i01 + 1] as f32 * w01 + cel.rgba[i11 + 1] as f32 * w11) * mul_g;
             let mut b = (cel.rgba[i00 + 2] as f32 * w00 + cel.rgba[i10 + 2] as f32 * w10 + cel.rgba[i01 + 2] as f32 * w01 + cel.rgba[i11 + 2] as f32 * w11) * mul_b;
+            if rim_s > 0.005 {
+                // 检测面向光源一侧的赛璐珞边缘，叠加柔和的门光/日照轮廓缘光
+                let probe_x = (sx + rim_dir * 3.0).clamp(0.0, max_sx) as i32;
+                let probe_i = (r0_base + probe_x as usize) * 4 + 3;
+                let probe_a = cel.rgba[probe_i] as f32 * (1.0 / 255.0);
+                if probe_a < 0.45 {
+                    let edge_w = ((1.0 - probe_a) * rim_s).clamp(0.0, 0.65);
+                    r = r * (1.0 - edge_w) + rr * edge_w;
+                    g = g * (1.0 - edge_w) + rg * edge_w;
+                    b = b * (1.0 - edge_w) + rb * edge_w;
+                }
+            }
             if haze_w > 0.002 {
                 r = r * (1.0 - haze_w) + hr * haze_w;
                 g = g * (1.0 - haze_w) + hg * haze_w;
@@ -1039,6 +1102,37 @@ pub fn key_white_bg_rgba(
     out
 }
 
+/// 独立 B 层赛璐珞道具关键帧（如随风翻滚的草帽、飘落丝带等，完全脱离角色 A 层避免瞬移）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CelPropKeyframe {
+    /// 关键帧所在帧号（0-based）。
+    pub frame: f32,
+    /// 对应道具原画表中的 0-based 索引。
+    pub cel_index: usize,
+    /// 道具中心 X 坐标（画布像素）。
+    pub x: f32,
+    /// 道具中心 Y 坐标（画布像素）。
+    pub y: f32,
+    /// 道具缩放系数。
+    #[serde(default = "default_one")]
+    pub scale: f32,
+    /// 道具平面旋转角度（度，用于空中翻滚）。
+    #[serde(default)]
+    pub rotation_deg: f32,
+    /// 道具不透明度（0..1，默认 1.0；用于进出画面自然显隐）。
+    #[serde(default = "default_one")]
+    pub opacity: f32,
+}
+
+/// 独立 B 层赛璐珞道具轨道（原画切片 + 关键帧物理轨迹）。
+#[derive(Debug, Clone)]
+pub struct CelPropTrack {
+    pub cels: Vec<AlignedCel>,
+    pub keyframes: Vec<CelPropKeyframe>,
+    /// 可选地面投影高度（若 Some(y)，在道具正下方绘制随高度变淡的柔和投影）。
+    pub ground_shadow_y: Option<f32>,
+}
+
 /// 传统赛璐珞多平面摄影台（Multiplane Camera）与前景 BOOK 遮挡参数。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CelMultiplaneCamera {
@@ -1075,9 +1169,19 @@ pub struct CelMultiplaneCamera {
     /// 前景 BOOK 层额外微风漂移像素（即便静态镜头也能有微风草丛流动，默认 0.0）。
     #[serde(default)]
     pub fg_book_drift_x: f32,
+    /// 前景 BOOK 草丛微风摇曳幅度（像素，根部锁定、草尖随风波浪摆动，替代死板水平传送带滑动）。
+    #[serde(default)]
+    pub fg_book_wind_sway_amp: f32,
+    /// 前景 BOOK 草丛微风摇曳频率（整段镜头内的正弦周期数，默认 2.2）。
+    #[serde(default = "default_sway_freq")]
+    pub fg_book_wind_sway_freq: f32,
     /// 夏风蒲公英/花瓣粒子数（0=关闭）。
     #[serde(default)]
     pub dandelion_count: usize,
+}
+
+fn default_sway_freq() -> f32 {
+    2.2
 }
 
 fn default_one() -> f32 {
@@ -1104,6 +1208,8 @@ impl Default for CelMultiplaneCamera {
             fg_book_tile_x: true,
             fg_book_y_offset: 0.0,
             fg_book_drift_x: 0.0,
+            fg_book_wind_sway_amp: 0.0,
+            fg_book_wind_sway_freq: default_sway_freq(),
             dandelion_count: 0,
         }
     }
@@ -1116,6 +1222,7 @@ impl CelMultiplaneCamera {
             && (self.bg_zoom_start - 1.0).abs() < 1e-4
             && (self.bg_zoom_end - 1.0).abs() < 1e-4
             && self.fg_book_drift_x.abs() < 1e-3
+            && self.fg_book_wind_sway_amp.abs() < 1e-3
             && self.dandelion_count == 0
     }
 }
@@ -1248,14 +1355,25 @@ fn overlay_fg_book(
         // 前景草丛/野花视差 BOOK：水平无缝平铺 + 视差高速掠过脚踝！
         let inv_s = 1.0 / base_s;
         let shift_x = (pan_x * cam.fg_book_parallax + t * cam.fg_book_drift_x) * inv_s;
+        let sway_amp = cam.fg_book_wind_sway_amp;
+        let sway_phase = t * cam.fg_book_wind_sway_freq * std::f32::consts::TAU;
+        let out_hf = out_h.max(1) as f32;
         for dy in 0..out_h {
             let sy = (dy as f32 - cam.fg_book_y_offset) * inv_s;
             if sy < 0.0 || sy > (bh - 1) as f32 {
                 continue;
             }
+            // 根部锁定在画面底边（y=out_h 时摆动为 0），草尖随夏风呈波浪形自然弯曲摇曳
+            let tip_w = ((out_hf - dy as f32) / (out_hf * 0.42)).clamp(0.0, 1.0);
+            let tip_sway = sway_amp * tip_w * tip_w.sqrt();
             let row = (dy * out_w) as usize;
             for dx in 0..out_w {
-                let sx = dx as f32 * inv_s + shift_x;
+                let wind_dx = if tip_sway.abs() > 1e-3 {
+                    (sway_phase + dx as f32 * 0.014).sin() * tip_sway
+                } else {
+                    0.0
+                };
+                let sx = (dx as f32 + wind_dx) * inv_s + shift_x;
                 let p = sample_rgba_bilinear(book_rgba, bw, bh, sx, sy, true);
                 let a = p[3] * (1.0 / 255.0);
                 if a <= 0.004 {
@@ -1311,6 +1429,361 @@ fn overlay_dandelion_breeze(frame: &mut [u8], w: u32, h: u32, t: f32, count: usi
                 frame[di + 2] = (238.0 * a + frame[di + 2] as f32 * inv_a).min(255.0) as u8;
             }
         }
+    }
+}
+
+
+fn composite_rotated_prop(
+    frame: &mut [u8],
+    out_w: u32,
+    out_h: u32,
+    prop: &CelPropTrack,
+    frame_idx: f32,
+    opts: &CelCompositeOptions,
+    ambient: ([u8; 3], [u8; 3]),
+) {
+    if prop.cels.is_empty() || prop.keyframes.is_empty() {
+        return;
+    }
+    let kfs = &prop.keyframes;
+    if frame_idx < kfs[0].frame || frame_idx > kfs[kfs.len() - 1].frame {
+        return;
+    }
+    // 查找当前所在关键帧区间并平滑插值位置/缩放/旋转/不透明度
+    let mut k0 = &kfs[0];
+    let mut k1 = &kfs[0];
+    for w in kfs.windows(2) {
+        if frame_idx >= w[0].frame && frame_idx <= w[1].frame {
+            k0 = &w[0];
+            k1 = &w[1];
+            break;
+        }
+    }
+    let span = (k1.frame - k0.frame).max(1e-4);
+    let u = ((frame_idx - k0.frame) / span).clamp(0.0, 1.0);
+    // Smoothstep 用于柔和风力加减速
+    let su = u * u * (3.0 - 2.0 * u);
+    let cx = k0.x + (k1.x - k0.x) * su;
+    let cy = k0.y + (k1.y - k0.y) * su;
+    let sc = (k0.scale + (k1.scale - k0.scale) * su).max(0.05);
+    let rot = (k0.rotation_deg + (k1.rotation_deg - k0.rotation_deg) * su).to_radians();
+    let op = (k0.opacity + (k1.opacity - k0.opacity) * u).clamp(0.0, 1.0);
+    if op <= 0.01 {
+        return;
+    }
+    let cel_idx = if u < 0.5 { k0.cel_index } else { k1.cel_index };
+    let Some(cel) = prop.cels.get(cel_idx) else {
+        return;
+    };
+
+    // 可选地面投影（草帽飞高时影子自然变淡变宽，落地时变实！）
+    if let Some(gy) = prop.ground_shadow_y {
+        let height_above = (gy - cy).max(0.0);
+        let sh_op = (0.30 * (1.0 - height_above / 260.0)).clamp(0.0, 0.30) * op;
+        if sh_op > 0.01 {
+            let rx = (cel.width as f32 * sc * 0.42 * (1.0 + height_above / 320.0)).max(6.0);
+            let ry = (rx * 0.20).max(2.0);
+            let wi = out_w as i32;
+            let hi = out_h as i32;
+            let bx0 = (cx - rx).floor().max(0.0) as i32;
+            let bx1 = (cx + rx).ceil().min((wi - 1) as f32) as i32;
+            let by0 = (gy - ry).floor().max(0.0) as i32;
+            let by1 = (gy + ry).ceil().min((hi - 1) as f32) as i32;
+            for y in by0..=by1 {
+                let dy = (y as f32 - gy) / ry;
+                for x in bx0..=bx1 {
+                    let dx = (x as f32 - cx) / rx;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 < 1.0 {
+                        let m = 1.0 - sh_op * (1.0 - d2) * (1.0 - d2);
+                        let i = ((y * wi + x) * 4) as usize;
+                        frame[i] = (frame[i] as f32 * m) as u8;
+                        frame[i + 1] = (frame[i + 1] as f32 * m) as u8;
+                        frame[i + 2] = (frame[i + 2] as f32 * m) as u8;
+                    }
+                }
+            }
+        }
+    }
+
+    let cos_r = rot.cos();
+    let sin_r = rot.sin();
+    let half_w = cel.width as f32 * 0.5;
+    let half_h = cel.height as f32 * 0.5;
+    let bound_r = (half_w.hypot(half_h) * sc).ceil() as i32 + 2;
+    let wi = out_w as i32;
+    let hi = out_h as i32;
+    let x0 = (cx.floor() as i32 - bound_r).max(0);
+    let x1 = (cx.ceil() as i32 + bound_r).min(wi - 1);
+    let y0 = (cy.floor() as i32 - bound_r).max(0);
+    let y1 = (cy.ceil() as i32 + bound_r).min(hi - 1);
+    let inv_s = 1.0 / sc;
+
+    let tint_rgb = if opts.auto_env_tint { ambient.0 } else { opts.env_tint_rgb };
+    let tint_s = opts.env_tint_strength.clamp(0.0, 0.45);
+    let bright = opts.cel_brightness.clamp(0.4, 1.4);
+    let mul_r = (1.0 - tint_s + tint_s * (tint_rgb[0] as f32 / 255.0)) * bright;
+    let mul_g = (1.0 - tint_s + tint_s * (tint_rgb[1] as f32 / 255.0)) * bright;
+    let mul_b = (1.0 - tint_s + tint_s * (tint_rgb[2] as f32 / 255.0)) * bright;
+
+    let sw = cel.width as i32;
+    let sh = cel.height as i32;
+    for dy in y0..=y1 {
+        let ry = (dy as f32 - cy) * inv_s;
+        let row = (dy * wi) as usize;
+        for dx in x0..=x1 {
+            let rx = (dx as f32 - cx) * inv_s;
+            let sx = rx * cos_r + ry * sin_r + half_w;
+            let sy = -rx * sin_r + ry * cos_r + half_h;
+            if sx < 0.0 || sx > (sw - 1) as f32 || sy < 0.0 || sy > (sh - 1) as f32 {
+                continue;
+            }
+            let p = sample_rgba_bilinear(&cel.rgba, sw, sh, sx, sy, false);
+            let a = p[3] * (1.0 / 255.0) * op;
+            if a <= 0.004 {
+                continue;
+            }
+            let di = (row + dx as usize) * 4;
+            let inv_a = 1.0 - a;
+            frame[di] = ((p[0] * mul_r) * a + frame[di] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+            frame[di + 1] = ((p[1] * mul_g) * a + frame[di + 1] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+            frame[di + 2] = ((p[2] * mul_b) * a + frame[di + 2] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+/// 实拍 35mm 赛璐珞摄影台光学质感处理：高光微暖晕染（Halation）+ 全画面统一胶片细颗粒。
+fn apply_cel_film_photography(
+    frame: &mut [u8],
+    w: u32,
+    h: u32,
+    frame_idx: u32,
+    halation_strength: f32,
+    film_grain_strength: f32,
+) {
+    let hal = halation_strength.clamp(0.0, 0.35);
+    let gr = film_grain_strength.clamp(0.0, 0.08);
+    if hal <= 0.002 && gr <= 0.0005 {
+        return;
+    }
+    let wu = w as usize;
+    let hu = h as usize;
+    // 1. 轻度胶片高光暖晕（仅在明亮阳光区触发，将赛璐珞边缘自然柔化进背景）
+    if hal > 0.002 {
+        let amp = hal * 0.45;
+        for px in frame.chunks_exact_mut(4) {
+            let luma = (px[0] as f32 * 0.299 + px[1] as f32 * 0.587 + px[2] as f32 * 0.114) / 255.0;
+            if luma > 0.72 {
+                let w_hi = ((luma - 0.72) / 0.28) * amp;
+                px[0] = (px[0] as f32 + 28.0 * w_hi).min(255.0) as u8;
+                px[1] = (px[1] as f32 + 18.0 * w_hi).min(255.0) as u8;
+                px[2] = (px[2] as f32 + 4.0 * w_hi).min(255.0) as u8;
+            }
+        }
+    }
+    // 2. 逐帧微动 35mm 胶片细颗粒（跨 BG + A-Cel + B-Cel + BOOK 统一感光乳剂质感）
+    if gr > 0.0005 {
+        let scale = gr * 255.0;
+        let f_seed = frame_idx.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        for y in 0..hu {
+            let row_seed = (y as u32).wrapping_mul(277_803_737) ^ f_seed;
+            let row_base = y * wu;
+            for x in 0..wu {
+                let mut h_val = row_seed ^ (x as u32).wrapping_mul(374_761_393);
+                h_val = (h_val ^ (h_val >> 13)).wrapping_mul(1_274_126_177);
+                let n = ((h_val >> 24) as f32 * (1.0 / 127.5) - 1.0) * scale;
+                let i = (row_base + x) * 4;
+                frame[i] = (frame[i] as f32 + n).clamp(0.0, 255.0) as u8;
+                frame[i + 1] = (frame[i + 1] as f32 + n * 0.96).clamp(0.0, 255.0) as u8;
+                frame[i + 2] = (frame[i + 2] as f32 + n * 0.90).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// 完整多平面赛璐珞摄影台并行渲染器（支持 BG 摇镜推拉 + A-Cel 角色防打滑/腾空影/缘光 + B-Cel 独立物理道具 + BOOK 风吹草丛/建筑遮挡 + 35mm 胶片实拍质感）。
+#[allow(clippy::too_many_arguments)]
+pub fn render_multiplane_scene(
+    bg_rgba: &[u8],
+    bg_w: u32,
+    bg_h: u32,
+    out_w: u32,
+    out_h: u32,
+    cels: &[AlignedCel],
+    entries: &[XSheetEntry],
+    opts: &CelCompositeOptions,
+    prop_tracks: &[CelPropTrack],
+    fg_book: Option<(&[u8], u32, u32)>,
+    camera: &CelMultiplaneCamera,
+) -> RenderedXSheetFrames {
+    if cels.is_empty() || entries.is_empty() {
+        return RenderedXSheetFrames {
+            unique_frames: Vec::new(),
+            timeline_indices: Vec::new(),
+        };
+    }
+    if camera.is_static()
+        && fg_book.is_none()
+        && prop_tracks.is_empty()
+        && bg_w == out_w
+        && bg_h == out_h
+        && opts.film_grain_strength <= 0.0005
+        && opts.halation_strength <= 0.002
+    {
+        return render_xsheet_unique_frames(bg_rgba, bg_w, bg_h, cels, entries, opts);
+    }
+
+    let ambient = sample_bg_ambient_rgb(bg_rgba, bg_w, bg_h);
+
+    struct FrameJob {
+        frame_idx: u32,
+        cel_index: usize,
+        foot_x: f32,
+        foot_y: f32,
+        scale: f32,
+        flip_x: bool,
+        airborne: bool,
+        t: f32,
+    }
+    let total_frames: u32 = entries
+        .iter()
+        .filter(|e| cels.get(e.cel_index).is_some())
+        .map(|e| e.hold_frames.max(1))
+        .sum();
+    if total_frames == 0 {
+        return RenderedXSheetFrames {
+            unique_frames: Vec::new(),
+            timeline_indices: Vec::new(),
+        };
+    }
+    let denom = total_frames.saturating_sub(1).max(1) as f32;
+    let mut jobs: Vec<FrameJob> = Vec::with_capacity(total_frames as usize);
+    let mut f_cursor = 0u32;
+    for (i, e) in entries.iter().enumerate() {
+        if cels.get(e.cel_index).is_none() {
+            continue;
+        }
+        let hold = e.hold_frames.max(1);
+        let next_opt = entries.get(i + 1);
+        // 防冰面打滑：locked=true 或 停留 > max_glide_hold 的静止表演拍绝不滑行！
+        let do_glide = opts.glide_between_entries
+            && !e.locked
+            && hold > 1
+            && hold <= opts.max_glide_hold
+            && next_opt
+                .map(|n| !n.locked && (n.foot_x - e.foot_x).hypot(n.foot_y - e.foot_y) > 4.0)
+                .unwrap_or(false);
+        for sub in 0..hold {
+            let frac = if do_glide { sub as f32 / hold as f32 } else { 0.0 };
+            let (fx, fy, sc) = if let Some(n) = next_opt.filter(|_| do_glide) {
+                (
+                    e.foot_x + (n.foot_x - e.foot_x) * frac,
+                    e.foot_y + (n.foot_y - e.foot_y) * frac,
+                    e.scale + (n.scale - e.scale) * frac,
+                )
+            } else {
+                (e.foot_x, e.foot_y, e.scale)
+            };
+            jobs.push(FrameJob {
+                frame_idx: f_cursor,
+                cel_index: e.cel_index,
+                foot_x: fx,
+                foot_y: fy,
+                scale: sc,
+                flip_x: e.flip_x,
+                airborne: e.airborne,
+                t: f_cursor as f32 / denom,
+            });
+            f_cursor += 1;
+        }
+    }
+
+    let mut rendered: Vec<Option<Vec<u8>>> = vec![None; jobs.len()];
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(jobs.len())
+        .max(1);
+    let chunk = (jobs.len() + threads - 1) / threads;
+
+    std::thread::scope(|s| {
+        for (ci, slot_slice) in rendered.chunks_mut(chunk).enumerate() {
+            let start = ci * chunk;
+            let jobs_ref = &jobs;
+            s.spawn(move || {
+                for (off, slot) in slot_slice.iter_mut().enumerate() {
+                    let j = &jobs_ref[start + off];
+                    let zoom = camera.bg_zoom_start + (camera.bg_zoom_end - camera.bg_zoom_start) * j.t;
+                    let pan_x = camera.bg_pan_start_x + (camera.bg_pan_end_x - camera.bg_pan_start_x) * j.t;
+                    let bg_frame = render_bg_camera_frame(
+                        bg_rgba,
+                        bg_w,
+                        bg_h,
+                        out_w,
+                        out_h,
+                        zoom,
+                        pan_x,
+                        camera.zoom_anchor_x,
+                        camera.zoom_anchor_y,
+                    );
+                    let (cfx, cfy, csc) = if camera.lock_cel_to_zoom && (zoom - 1.0).abs() > 1e-4 {
+                        let ax = out_w as f32 * camera.zoom_anchor_x;
+                        let ay = out_h as f32 * camera.zoom_anchor_y;
+                        (
+                            ax + (j.foot_x - ax) * zoom,
+                            ay + (j.foot_y - ay) * zoom,
+                            j.scale * zoom,
+                        )
+                    } else {
+                        (j.foot_x, j.foot_y, j.scale)
+                    };
+                    // 腾空拍柔和减淡脚底接触阴影，落地拍扎实接触，强化物理重量感
+                    let mut frame_opts = opts.clone();
+                    if j.airborne {
+                        frame_opts.shadow_opacity *= 0.52;
+                    }
+                    let mut frame = composite_cel_with_shadow_ex(
+                        &bg_frame,
+                        out_w,
+                        out_h,
+                        &cels[j.cel_index],
+                        cfx,
+                        cfy,
+                        csc,
+                        j.flip_x,
+                        &frame_opts,
+                        Some(ambient),
+                    );
+                    // 叠加独立 B 层赛璐珞道具（如空中翻滚草帽）
+                    for prop in prop_tracks {
+                        composite_rotated_prop(&mut frame, out_w, out_h, prop, j.frame_idx as f32, opts, ambient);
+                    }
+                    // 叠加前景 BOOK 遮挡层（风吹草丛 / 门框建筑）
+                    if let Some((book_rgba, bw, bh)) = fg_book {
+                        overlay_fg_book(&mut frame, out_w, out_h, book_rgba, bw, bh, zoom, pan_x, j.t, camera);
+                    }
+                    if camera.dandelion_count > 0 {
+                        overlay_dandelion_breeze(&mut frame, out_w, out_h, j.t, camera.dandelion_count);
+                    }
+                    apply_cel_film_photography(
+                        &mut frame,
+                        out_w,
+                        out_h,
+                        j.frame_idx,
+                        opts.halation_strength,
+                        opts.film_grain_strength,
+                    );
+                    *slot = Some(frame);
+                }
+            });
+        }
+    });
+
+    let unique_frames: Vec<Vec<u8>> = rendered.into_iter().map(Option::unwrap).collect();
+    let timeline_indices: Vec<usize> = (0..unique_frames.len()).collect();
+    RenderedXSheetFrames {
+        unique_frames,
+        timeline_indices,
     }
 }
 
@@ -1552,8 +2025,8 @@ mod tests {
             height: 30,
         };
         let entries = vec![
-            XSheetEntry { cel_index: 0, hold_frames: 4, foot_x: 30.0, foot_y: 65.0, scale: 1.0, flip_x: false },
-            XSheetEntry { cel_index: 0, hold_frames: 6, foot_x: 70.0, foot_y: 65.0, scale: 0.5, flip_x: true },
+            XSheetEntry { cel_index: 0, hold_frames: 4, foot_x: 30.0, foot_y: 65.0, scale: 1.0, flip_x: false, locked: false, airborne: false },
+            XSheetEntry { cel_index: 0, hold_frames: 6, foot_x: 70.0, foot_y: 65.0, scale: 0.5, flip_x: true, locked: false, airborne: false },
         ];
         // 去重模式：10 帧时间轴仅需渲染 2 张唯一帧！
         let dedup = render_xsheet_unique_frames(&bg, w, h, &[cel.clone()], &entries, &CelCompositeOptions::default());
@@ -1595,7 +2068,7 @@ mod tests {
         let keyed = key_white_bg_rgba(&book, w, h, 232, 24, false);
         assert_eq!(keyed[3], 0, "top white sky should be transparent");
         let entries = vec![
-            XSheetEntry { cel_index: 0, hold_frames: 2, foot_x: 40.0, foot_y: 58.0, scale: 1.0, flip_x: false },
+            XSheetEntry { cel_index: 0, hold_frames: 2, foot_x: 40.0, foot_y: 58.0, scale: 1.0, flip_x: false, locked: false, airborne: false },
         ];
         let cam = CelMultiplaneCamera {
             bg_zoom_start: 1.0,
@@ -1615,5 +2088,39 @@ mod tests {
         // Bottom row at foot (x=40, y=54) must be occluded by green BOOK grass, NOT blue character!
         let p = ((54 * w + 40) * 4) as usize;
         assert!(out.unique_frames[0][p + 1] > 140 && out.unique_frames[0][p + 2] < 100);
+    }
+
+    #[test]
+    fn b_cel_prop_rotation_and_locked_hold_work() {
+        let (w, h) = (80u32, 60u32);
+        let bg = vec![140u8; (w * h * 4) as usize];
+        let cel = AlignedCel { rgba: vec![80, 140, 220, 255].repeat(16 * 24), width: 16, height: 24 };
+        let hat = AlignedCel { rgba: vec![240, 195, 70, 255].repeat(12 * 8), width: 12, height: 8 };
+        let prop = CelPropTrack {
+            cels: vec![hat],
+            keyframes: vec![
+                CelPropKeyframe { frame: 0.0, cel_index: 0, x: 20.0, y: 20.0, scale: 1.0, rotation_deg: -15.0, opacity: 1.0 },
+                CelPropKeyframe { frame: 3.0, cel_index: 0, x: 60.0, y: 30.0, scale: 1.0, rotation_deg: 25.0, opacity: 1.0 },
+            ],
+            ground_shadow_y: Some(52.0),
+        };
+        let entries = vec![
+            XSheetEntry { cel_index: 0, hold_frames: 4, foot_x: 30.0, foot_y: 55.0, scale: 1.0, flip_x: false, locked: true, airborne: false },
+        ];
+        let opts = CelCompositeOptions {
+            glide_between_entries: true,
+            cel_brightness: 0.88,
+            rim_light_strength: 0.35,
+            film_grain_strength: 0.015,
+            halation_strength: 0.08,
+            ..Default::default()
+        };
+        let out = render_multiplane_scene(
+            &bg, w, h, w, h, &[cel], &entries, &opts, &[prop], None, &CelMultiplaneCamera::default(),
+        );
+        assert_eq!(out.unique_frames.len(), 4);
+        // Frame 3 should have golden hat pixels around (60, 30)
+        let p = ((30 * w + 60) * 4) as usize;
+        assert!(out.unique_frames[3][p] > 180 && out.unique_frames[3][p + 2] < 130);
     }
 }
