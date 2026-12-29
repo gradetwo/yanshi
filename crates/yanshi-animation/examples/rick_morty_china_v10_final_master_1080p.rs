@@ -259,12 +259,16 @@ fn render_shot_scene(
                 }
             }
             5 => {
-                // Fuxing HSR Cabin: high-speed neon streaks gliding outside windows!
-                for k in 0..8 {
-                    let sx = (1920.0 - ((t * 1350.0 + k as f32 * 320.0) % 2100.0)).clamp(20.0, 1880.0);
-                    let sy = 360.0 + (k % 4) as f32 * 52.0;
-                    let col = if k % 2 == 0 { [80, 245, 255, 105] } else { [255, 90, 220, 105] };
-                    cb.fill_capsule([sx - 110.0, sy], [sx + 110.0, sy], 4.0, col, None);
+                // Fuxing HSR Cabin: high-speed neon streaks STRICTLY clipped inside the left window pane!
+                for k in 0..6 {
+                    let raw_x = 580.0 - ((t * 1100.0 + k as f32 * 140.0) % 720.0);
+                    let x0 = (raw_x - 85.0).max(20.0);
+                    let x1 = (raw_x + 85.0).min(558.0);
+                    if x1 > x0 + 6.0 {
+                        let sy = 375.0 + (k % 4) as f32 * 44.0;
+                        let col = if k % 2 == 0 { [80, 245, 255, 95] } else { [255, 90, 220, 95] };
+                        cb.fill_capsule([x0, sy], [x1, sy], 3.5, col, None);
+                    }
                 }
             }
             2 => {
@@ -346,7 +350,11 @@ fn render_shot_scene(
                     (18.8, 18), // leaning forward wide-eyed
                     (22.0, 20), // stepping forward cautiously
                 ]);
-                (ri, rs, mi, ms, 1080.0, 620.0, 1018.0, 1016.0, 1.00, 0.99)
+                let walk_u = ((st_t - 21.8) / 2.6).clamp(0.0, 1.0);
+                let rx_g = 1080.0 + walk_u * 435.0;
+                let mx_g = 620.0 + walk_u * 780.0;
+                let sc_g = 1.00 - walk_u * 0.24;
+                (ri, rs, mi, ms, rx_g, mx_g, 1018.0, 1016.0, sc_g, sc_g * 0.99)
             }
             2 => {
                 let (ri, rs) = pick_beat(st_t, &[
@@ -371,7 +379,7 @@ fn render_shot_scene(
                 ]);
                 if bg_idx == 5 {
                     // Cleanly grounded & proportioned in HSR aisle (below luggage rack!)
-                    (ri, rs, mi, ms, 1220.0, 820.0, 1042.0, 1038.0, 1.00, 1.00)
+                    (ri, rs, mi, ms, 1235.0, 1015.0, 1040.0, 1022.0, 0.90, 0.88)
                 } else {
                     (ri, rs, mi, ms, 1160.0, 740.0, 1020.0, 1018.0, 1.02, 1.00)
                 }
@@ -399,7 +407,7 @@ fn render_shot_scene(
                 ]);
                 if bg_idx == 6 {
                     // Behind foreground wooden hotpot table!
-                    (ri, rs, mi, ms, 1140.0, 620.0, 995.0, 976.0, 1.02, 1.02)
+                    (ri, rs, mi, ms, 1140.0, 685.0, 995.0, 978.0, 1.02, 1.02)
                 } else {
                     (ri, rs, mi, ms, 1180.0, 740.0, 1020.0, 1018.0, 1.02, 1.00)
                 }
@@ -420,7 +428,7 @@ fn render_shot_scene(
                     (16.0, 15), // wiping happy tears!
                 ]);
                 if bg_idx == 7 {
-                    (ri, rs, mi, ms, 1310.0, 860.0, 1044.0, 1038.0, 1.00, 1.00)
+                    (ri, rs, mi, ms, 1265.0, 815.0, 1068.0, 1066.0, 0.98, 0.98)
                 } else {
                     // Shaolin: wide clean separation (Master 360, Morty 835, Rick 1335) -> ZERO overlap!
                     (ri, rs, mi, ms, 1335.0, 835.0, 1018.0, 1018.0, 1.01, 1.00)
@@ -446,6 +454,13 @@ fn render_shot_scene(
                 } else {
                     0.0
                 };
+                if jump_y > 1.0 {
+                    // Ground-locked pavement shadows that shrink & soften naturally as jump height rises!
+                    let sh_k = (1.0 - jump_y / 115.0).clamp(0.35, 1.0);
+                    let mut cb_sh = CelDrawBuf { w: W, h: H, px: &mut buf };
+                    cb_sh.fill_ellipse(740.0, 1018.0, 82.0 * sh_k, 14.0 * sh_k, [16, 20, 34, (135.0 * sh_k) as u8], None);
+                    cb_sh.fill_ellipse(1180.0, 1020.0, 96.0 * sh_k, 16.0 * sh_k, [16, 20, 34, (140.0 * sh_k) as u8], None);
+                }
                 (ri, rs, mi, ms, 1180.0, 740.0, 1020.0 - jump_y, 1018.0 - jump_y, 1.02, 1.00)
             }
             _ => {
@@ -492,7 +507,7 @@ fn render_shot_scene(
         // Grounded Chengdu Giant Pandas (moved right of wooden sign so sign stays 100% readable!)
         if bg_idx == 7 {
             let p_left = PuppetDeformParams {
-                foot_x: 505.0, foot_y: 1028.0, scale: 0.72,
+                foot_x: 495.0, foot_y: 1056.0, scale: 0.72,
                 breathe: (t * 2.2).sin() * 0.012,
                 head_tilt: (t * 3.8).sin() * 0.04,
                 ambient_rgb: amb, ambient_strength: 0.22,
@@ -502,7 +517,7 @@ fn render_shot_scene(
                 ..Default::default()
             };
             let p_right = PuppetDeformParams {
-                foot_x: 1650.0, foot_y: 1012.0, scale: 0.86, flip_x: true,
+                foot_x: 1665.0, foot_y: 1052.0, scale: 0.86, flip_x: true,
                 breathe: (t * 2.5 + 1.1).sin() * 0.012,
                 torso_lean: (t * 2.6).sin() * 0.025,
                 head_tilt: (t * 3.4).cos() * 0.04,
@@ -543,7 +558,7 @@ fn render_shot_scene(
             head_tilt: m_talk * (t * 7.2).sin() * 0.048 + (t * 2.1).cos() * 0.015,
             ambient_rgb: amb, ambient_strength: 0.20,
             rim_rgb, rim_dir_x, rim_strength: rim_str,
-            shadow_opacity: if bg_idx == 6 { 0.28 } else { 0.56 },
+            shadow_opacity: if bg_idx == 6 { 0.28 } else if shot_id == 5 && st_t >= 12.8 && st_t < 14.2 { 0.0 } else { 0.56 },
             scene_luma_scale: luma_sc,
             ink_tint_rgb: ink_tint,
             light_wrap_strength: lwrap,
@@ -578,7 +593,7 @@ fn render_shot_scene(
             head_tilt: r_talk * (t * 6.5).sin() * 0.045 + (t * 1.8).sin() * 0.014,
             ambient_rgb: amb, ambient_strength: 0.20,
             rim_rgb, rim_dir_x, rim_strength: rim_str,
-            shadow_opacity: if bg_idx == 6 { 0.28 } else { 0.56 },
+            shadow_opacity: if bg_idx == 6 { 0.28 } else if shot_id == 5 && st_t >= 12.8 && st_t < 14.2 { 0.0 } else { 0.56 },
             scene_luma_scale: luma_sc,
             ink_tint_rgb: ink_tint,
             light_wrap_strength: lwrap,
