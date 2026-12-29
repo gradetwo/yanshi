@@ -7,6 +7,7 @@
 //! - [`CelExposureBeat`]：律表节拍（时间窗、引用序列 ID、播放模式、倍速、倒放、水平镜像、子区间切片）；
 //! - [`resolve_clip_frame`]：纯函数律表帧解析器，支持 `Once` / `Loop` / `PingPong`、`reverse`、`flip_x`。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,64 @@ pub enum CelPlaybackMode {
     Loop,
     /// 往返循环播放（0 → N-1 → 0 → ...）。
     PingPong,
+}
+
+/// 赛璐珞序列上的归一化挂点（如 `"muzzle"` 枪口、`"mouth"` 口型、`"eye"` 视线、`"hand"` 道具挂点），
+/// 支持逐帧覆盖，供光束起点、口型贴片或粒子发射器自动追踪，避免硬编码屏幕坐标。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CelSocket {
+    /// 挂点名（如 `"muzzle"`）。
+    pub name: String,
+    /// 默认归一化位置 `[u, v]`（0..1，相对单帧宽高）。
+    pub default_uv: [f32; 2],
+    /// 可选逐帧覆盖位置（键为帧下标，值为 `[u, v]`）。
+    #[serde(default)]
+    pub frame_overrides: BTreeMap<usize, [f32; 2]>,
+}
+
+impl CelSocket {
+    /// 创建带默认位置 `[u, v]` 的挂点。
+    pub fn new(name: impl Into<String>, u: f32, v: f32) -> Self {
+        Self {
+            name: name.into(),
+            default_uv: [u, v],
+            frame_overrides: BTreeMap::new(),
+        }
+    }
+
+    /// 设置指定帧的覆盖位置。
+    pub fn with_frame(mut self, frame_index: usize, u: f32, v: f32) -> Self {
+        self.frame_overrides.insert(frame_index, [u, v]);
+        self
+    }
+
+    /// 查询指定帧生效的归一化位置 `[u, v]`。
+    pub fn uv_at(&self, frame_index: usize) -> [f32; 2] {
+        self.frame_overrides
+            .get(&frame_index)
+            .copied()
+            .unwrap_or(self.default_uv)
+    }
+}
+
+/// 将单帧归一化挂点 `[u, v]` 变换为合成画面世界坐标 `[x, y]`（自动处理 `flip_x`、`scale` 与 `pivot`）。
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_socket_world_pos(
+    uv: [f32; 2],
+    cel_w: u32,
+    cel_h: u32,
+    pivot_x: f32,
+    pivot_y: f32,
+    foot_x: f32,
+    foot_y: f32,
+    scale: f32,
+    flip_x: bool,
+) -> [f32; 2] {
+    let u = if flip_x { 1.0 - uv[0] } else { uv[0] };
+    let v = uv[1];
+    let local_x = (u - pivot_x) * cel_w as f32 * scale;
+    let local_y = (v - pivot_y) * cel_h as f32 * scale;
+    [foot_x + local_x, foot_y + local_y]
 }
 
 /// 单个可复用赛璐珞原画序列条目。
@@ -58,6 +117,9 @@ pub struct CelSequenceEntry {
     /// 检索标签。
     #[serde(default)]
     pub tags: Vec<String>,
+    /// 可选挂点表（枪口/口型/视线等归一化坐标，兼容旧清单缺省为空）。
+    #[serde(default)]
+    pub sockets: Vec<CelSocket>,
 }
 
 fn default_native_fps() -> f32 {
@@ -89,6 +151,33 @@ impl CelSequenceEntry {
     /// 序列是否为空。
     pub fn is_empty(&self) -> bool {
         self.frame_paths.is_empty()
+    }
+
+    /// 按名称查询指定帧在世界坐标系下的挂点位置。
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_socket(
+        &self,
+        socket_name: &str,
+        frame_index: usize,
+        cel_w: u32,
+        cel_h: u32,
+        foot_x: f32,
+        foot_y: f32,
+        scale: f32,
+        flip_x: bool,
+    ) -> Option<[f32; 2]> {
+        let sock = self.sockets.iter().find(|s| s.name == socket_name)?;
+        Some(resolve_socket_world_pos(
+            sock.uv_at(frame_index),
+            cel_w,
+            cel_h,
+            self.pivot_x,
+            self.pivot_y,
+            foot_x,
+            foot_y,
+            scale,
+            flip_x,
+        ))
     }
 
     /// 将指定帧下标解析为完整文件路径。
@@ -521,6 +610,7 @@ mod tests {
             pivot_x: 0.5,
             pivot_y: 1.0,
             tags: vec!["rick".into(), "portal_gun".into()],
+            sockets: vec![CelSocket::new("muzzle", 0.75, 0.35).with_frame(8, 0.85, 0.32)],
         });
         m.register(CelSequenceEntry {
             id: "portal_vortex".into(),
@@ -534,6 +624,7 @@ mod tests {
             pivot_x: 0.5,
             pivot_y: 1.0,
             tags: vec!["vfx".into(), "loop".into()],
+            sockets: Vec::new(),
         });
         m
     }
@@ -726,5 +817,18 @@ mod tests {
         assert_eq!((sw, sh), (32, 16));
         // Background corner pixel must be pure magenta #FF00FF
         assert_eq!(&qa[0..4], &[255, 0, 255, 255]);
+    }
+
+    #[test]
+    fn socket_world_pos_handles_override_and_flip_x() {
+        let m = sample_manifest();
+        let entry = m.get("rick_action").unwrap();
+        let p_norm = entry.resolve_socket("muzzle", 8, 512, 512, 1000.0, 900.0, 1.0, false).unwrap();
+        let p_flip = entry.resolve_socket("muzzle", 8, 512, 512, 1000.0, 900.0, 1.0, true).unwrap();
+        // override u=0.85 -> (0.85 - 0.5) * 512 = +179.2; flipped u=0.15 -> -179.2
+        assert!((p_norm[0] - (1000.0 + 0.35 * 512.0)).abs() < 0.01);
+        assert!((p_flip[0] - (1000.0 - 0.35 * 512.0)).abs() < 0.01);
+        assert!((p_norm[1] - p_flip[1]).abs() < 0.01);
+        assert!(entry.resolve_socket("nonexistent", 0, 512, 512, 0.0, 0.0, 1.0, false).is_none());
     }
 }

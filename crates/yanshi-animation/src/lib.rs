@@ -45,12 +45,12 @@ pub use text_and_fx::{CastShadow, ChromaKey, DropShadow, LayerEffects, LightSwee
 pub mod timeline;
 
 pub use cel_rig::{analyze_wav_visemes, apply_box_dof_blur, apply_cinema_grade, eval_blink, render_cel_actor, render_deformed_cel_puppet, render_modular_cutout_rig, solve_2bone_ik, to_aligned_cel, ActorEmotion, CelActorState, CelArchetype, CelDrawBuf, FaceRigOverlay, ModularCutoutRig, ModularRigState, PuppetDeformParams, Viseme};
-pub use cel_library::{alpha_bbox, normalize_cel_to_bbox, render_magenta_qa_sheet, resolve_clip_frame, CelExposureBeat, CelLibraryManifest, CelPlaybackMode, CelSequenceEntry, ResolvedCelFrame};
+pub use cel_library::{alpha_bbox, normalize_cel_to_bbox, render_magenta_qa_sheet, resolve_clip_frame, resolve_socket_world_pos, CelExposureBeat, CelLibraryManifest, CelPlaybackMode, CelSequenceEntry, CelSocket, ResolvedCelFrame};
 pub use cel_pipeline::{build_xsheet_path_entries, build_xsheet_waypoints, composite_cel_with_shadow, composite_cel_with_shadow_ex, composite_cel_with_shadow_opts, render_cel_contact_sheet, render_xsheet_sequence, render_xsheet_sequence_opts, CelMultiplaneCamera, CelPropKeyframe, CelPropTrack, key_white_bg_rgba, render_multiplane_scene, synthesize_cel_inbetween, render_multiplane_xsheet, render_xsheet_unique_frames, sample_bg_ambient_rgb, slice_cel_sheet_rgba, AlignedCel, CelCompositeOptions, CelSheetSliceConfig, RenderedXSheetFrames, XSheetEntry};
 pub use camera::{Camera2D, CameraFollowConfig, CameraSample, CameraShake};
 pub use compositor::{audit_project_diagnostics, audit_project_visual_collisions, AnimationEngine, ProjectDiagnostics};
 pub use asset_prep::{audit_image_cutout_artifacts, extract_clean_cutout, extract_clean_cutout_opts, CutoutOptions, extract_ink_wash_layer, auto_color_match_to_background, bleed_seam_padding, clean_enclosed_white_holes, flip_rgba_horizontal, prepare_puppet_parts, sample_bg_env_tint, slice_character_sheet_auto, slice_sprite_sheet_aligned, PuppetPrepReport, SpriteSliceOptions, SpriteSliceResult};
-pub use foley::{render_foley_wav, FoleyCue, FoleyKind};
+pub use foley::{build_atempo_filter_chain, render_foley_wav, time_stretch_wav_pitch_safe, FoleyCue, FoleyKind};
 pub use export::{build_jianying_draft_json, build_otio_timeline_json, collect_qa_key_frames, detect_available_hw_encoders, export_animation, export_animation_with_audio, export_qa_contact_sheet, export_qa_sequence_sheet, export_qa_sheet, resolve_video_encoder, AudioClip, ExportError, ExportFormat, ExportOptions, ExportReport, HardwareEncoderMode};
 pub use pv_kit::{build_anime_blink_track, build_hair_sway_mesh_warp, build_pv_camera, BeatGrid, PvCameraPreset};
 pub use sakuga::{analyze_timing_from_frames, analyze_timing_from_video, apply_smear_frame, add_sakuga_impact_beat, rasterize_cel_fx, rasterize_impact_frame, CelFxKind, CelFxParams, CelSpan, ExposureCadence, ImpactFrameParams, ImpactFrameStyle, SakugaTimingSheet, SmearConfig};

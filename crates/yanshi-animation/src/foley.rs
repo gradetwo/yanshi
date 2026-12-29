@@ -710,6 +710,59 @@ pub fn render_foley_wav(
     })
 }
 
+/// 构建 `ffmpeg atempo` 串联滤镜字符串（单级安全范围 `[0.5, 2.0]`，自动拆分以支持任意倍率）。
+pub fn build_atempo_filter_chain(tempo: f32) -> String {
+    let mut rem = tempo.clamp(0.25, 4.0);
+    let mut parts = Vec::new();
+    while rem > 2.0 {
+        parts.push("atempo=2.0".to_string());
+        rem *= 0.5;
+    }
+    while rem < 0.5 {
+        parts.push("atempo=0.5".to_string());
+        rem *= 2.0;
+    }
+    parts.push(format!("atempo={rem:.4}"));
+    parts.join(",")
+}
+
+/// 调用 `ffmpeg atempo` 对 WAV 配音进行**保音高**变速处理（避免线性重采样导致的音调变尖/变粗）。
+pub fn time_stretch_wav_pitch_safe(
+    input_wav: &Path,
+    output_wav: &Path,
+    tempo: f32,
+    sample_rate: u32,
+) -> Result<(), String> {
+    if let Some(parent) = output_wav.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create output dir {}: {e}", parent.display()))?;
+        }
+    }
+    let filter = build_atempo_filter_chain(tempo);
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-i",
+            &input_wav.to_string_lossy(),
+            "-af",
+            &filter,
+            "-ar",
+            &sample_rate.max(8000).to_string(),
+            "-ac",
+            "1",
+            &output_wav.to_string_lossy(),
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("spawn ffmpeg atempo: {e}"))?;
+    if !status.success() {
+        return Err(format!("ffmpeg atempo failed with status {status}"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -742,5 +795,12 @@ mod tests {
         assert!(bytes.len() > 44 + 44100 * 4);
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(&bytes[8..12], b"WAVE");
+    }
+
+    #[test]
+    fn atempo_filter_chain_handles_wide_range() {
+        assert_eq!(build_atempo_filter_chain(1.25), "atempo=1.2500");
+        assert_eq!(build_atempo_filter_chain(3.0), "atempo=2.0,atempo=1.5000");
+        assert_eq!(build_atempo_filter_chain(0.3), "atempo=0.5,atempo=0.6000");
     }
 }
