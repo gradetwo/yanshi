@@ -2958,6 +2958,9 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 if let Some(v) = args.get("halation_strength").and_then(Value::as_f64) {
                     copts.halation_strength = (v as f32).clamp(0.0, 0.35);
                 }
+                if let Some(v) = args.get("living_hold_breathe").and_then(Value::as_f64) {
+                    copts.living_hold_breathe = (v as f32).clamp(0.0, 0.025);
+                }
 
                 // 解析多平面摄影台与前景 BOOK 遮挡层参数
                 let fg_book_owned: Option<(u32, u32, Vec<u8>)> = if let Some(fp) = args
@@ -3032,6 +3035,9 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 }
                 if let Some(v) = args.get("fg_book_wind_sway_freq").and_then(Value::as_f64) {
                     cam.fg_book_wind_sway_freq = (v as f32).clamp(0.1, 12.0);
+                }
+                if let Some(v) = args.get("camera_ease").and_then(Value::as_bool) {
+                    cam.camera_ease = v;
                 }
                 if let Some(v) = args.get("dandelion_count").and_then(Value::as_u64) {
                     cam.dandelion_count = (v as usize).min(120);

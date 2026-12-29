@@ -1854,6 +1854,8 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("rim_light_rgb", Array, false, "kind=cel_sheet 轮廓缘光颜色 [r, g, b]（默认暖金 [255, 224, 152]）"),
             param!("film_grain_strength", Number, false, "kind=cel_sheet 35mm 胶片统一细颗粒强度（0..0.08，推荐 0.016）"),
             param!("halation_strength", Number, false, "kind=cel_sheet 赛璐珞高光暖晕染强度（0..0.35，推荐 0.08）"),
+            param!("living_hold_breathe", Number, false, "kind=cel_sheet 静止锁脚拍微呼吸幅（0..0.025，推荐 0.008）"),
+            param!("camera_ease", Boolean, false, "kind=cel_sheet 镜头推拉摇镜是否启用 Hermite 缓入缓出（默认 true）"),
             param!("fg_book_wind_sway_amp", Number, false, "kind=cel_sheet 前景草丛 BOOK 根部锁定微风摇曳幅度（像素，默认 0）"),
             param!("fg_book_wind_sway_freq", Number, false, "kind=cel_sheet 前景草丛 BOOK 微风摇曳频率（默认 2.2）"),
             param!("prop_sheet_path", String, false, "kind=cel_sheet 独立 B 层赛璐珞道具原画表路径（如独立翻滚的草帽）"),

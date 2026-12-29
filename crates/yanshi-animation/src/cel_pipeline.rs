@@ -110,6 +110,9 @@ pub struct CelCompositeOptions {
     /// 柔和暖光晕（Halation，0.0..0.35，默认 0.0，推荐 0.08 模拟实拍赛璐珞光学晕染）。
     #[serde(default)]
     pub halation_strength: f32,
+    /// 静止锁脚拍微呼吸幅（0.0..0.025，默认 0.0，推荐 0.008 让静止表演自然呼吸不僵硬）。
+    #[serde(default)]
+    pub living_hold_breathe: f32,
 }
 
 fn default_max_glide_hold() -> u32 {
@@ -152,6 +155,7 @@ impl Default for CelCompositeOptions {
             rim_light_dir_x: 1.0,
             film_grain_strength: 0.0,
             halation_strength: 0.0,
+            living_hold_breathe: 0.0,
         }
     }
 }
@@ -162,6 +166,10 @@ pub struct AlignedCel {
     pub rgba: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// 定位销水平重心锚点（相对裁剪后画幅左侧像素；默认采用躯干重心，避免挥手/伸臂导致躯干左右甩动）。
+    pub pivot_x: f32,
+    /// 定位销垂直接地基准锚点（相对裁剪后画幅顶部像素；保留原画行基准线，腾空帧自然离地不塌陷）。
+    pub pivot_y: f32,
 }
 
 /// 传统动画律表（X-Sheet）单条曝光记录。
@@ -561,10 +569,32 @@ fn process_single_cell(
             rgba[di + 3] = fg[si];
         }
     }
+    // 计算躯干中段（垂直 22%..72%）水平重心作为定位销 pivot_x，避免挥手/伸臂/飘带甩动躯干！
+    let ty0 = ((out_h as f32) * 0.22) as usize;
+    let ty1 = (((out_h as f32) * 0.72) as usize).max(ty0 + 1).min(out_h as usize);
+    let mut sum_wx = 0.0f64;
+    let mut sum_w = 0.0f64;
+    for oy in ty0..ty1 {
+        for ox in 0..out_w as usize {
+            let a = rgba[(oy * out_w as usize + ox) * 4 + 3] as f64;
+            if a > 24.0 {
+                sum_wx += ox as f64 * a;
+                sum_w += a;
+            }
+        }
+    }
+    let pivot_x = if sum_w > 1.0 {
+        (sum_wx / sum_w) as f32
+    } else {
+        out_w as f32 * 0.5
+    };
+    // 暂存原始格内脚底坐标 max_y 到 pivot_y，随后在 slice_cel_sheet_rgba 按行对齐统一地平线！
     Some(AlignedCel {
         rgba,
         width: out_w,
         height: out_h,
+        pivot_x,
+        pivot_y: max_y as f32,
     })
 }
 
@@ -615,6 +645,27 @@ pub fn slice_cel_sheet_rgba(
         }
     });
 
+    // 传统定位销（Peg-Bar）按行对齐接地基准线：
+    // 同行内取最大脚底坐标作为地平线（限制最大离地偏置 <= 18% 身高，防止跪姿/站姿混排时偏移过大），
+    // 让奔跑腾空帧自然离地、缓冲帧扎实踩地，完全保留原画师的垂直弹跳弧线！
+    for r in 0..rows {
+        let r0 = r * cols;
+        let r1 = ((r + 1) * cols).min(slots.len());
+        let mut row_ground = 0.0f32;
+        for slot in &slots[r0..r1] {
+            if let Some(c) = slot {
+                row_ground = row_ground.max(c.pivot_y);
+            }
+        }
+        for slot in &mut slots[r0..r1] {
+            if let Some(c) = slot {
+                let raw_lift = (row_ground - c.pivot_y).max(0.0);
+                let max_lift = c.height as f32 * 0.14;
+                let lift = raw_lift.min(max_lift);
+                c.pivot_y = c.height as f32 + lift;
+            }
+        }
+    }
     slots.into_iter().flatten().collect()
 }
 
@@ -695,9 +746,15 @@ pub fn composite_cel_with_shadow_ex(
     let hg = haze_rgb[1] as f32;
     let hb = haze_rgb[2] as f32;
 
-    // 3. 双线性采样叠加赛璐珞（锚定底部中心，支持 flip_x）
-    let x0 = (foot_x - nw as f32 * 0.5).round() as i32;
-    let y0 = (foot_y - nh as f32).round() as i32;
+    // 3. 双线性采样叠加赛璐珞（按传统定位销躯干重心 pivot_x 与接地基准 pivot_y 对齐，彻底消除甩动与弹跳塌陷）
+    let eff_px = if flip_x {
+        (cel.width as f32 - cel.pivot_x).clamp(0.0, cel.width as f32)
+    } else {
+        cel.pivot_x.clamp(0.0, cel.width as f32)
+    };
+    let eff_py = if cel.pivot_y > 1.0 { cel.pivot_y } else { cel.height as f32 };
+    let x0 = (foot_x - eff_px * scale).round() as i32;
+    let y0 = (foot_y - eff_py * scale).round() as i32;
     let inv_s = 1.0 / scale.max(1e-4);
     let dx0 = x0.max(0);
     let dy0 = y0.max(0);
@@ -1175,6 +1232,9 @@ pub struct CelMultiplaneCamera {
     /// 前景 BOOK 草丛微风摇曳频率（整段镜头内的正弦周期数，默认 2.2）。
     #[serde(default = "default_sway_freq")]
     pub fg_book_wind_sway_freq: f32,
+    /// 镜头推拉与摇镜是否启用 Hermite 缓入缓出（默认 true，消除机械匀速起停感）。
+    #[serde(default = "default_true")]
+    pub camera_ease: bool,
     /// 夏风蒲公英/花瓣粒子数（0=关闭）。
     #[serde(default)]
     pub dandelion_count: usize,
@@ -1210,6 +1270,7 @@ impl Default for CelMultiplaneCamera {
             fg_book_drift_x: 0.0,
             fg_book_wind_sway_amp: 0.0,
             fg_book_wind_sway_freq: default_sway_freq(),
+            camera_ease: true,
             dandelion_count: 0,
         }
     }
@@ -1643,6 +1704,7 @@ pub fn render_multiplane_scene(
         scale: f32,
         flip_x: bool,
         airborne: bool,
+        locked: bool,
         t: f32,
     }
     let total_frames: u32 = entries
@@ -1692,6 +1754,7 @@ pub fn render_multiplane_scene(
                 scale: sc,
                 flip_x: e.flip_x,
                 airborne: e.airborne,
+                locked: e.locked,
                 t: f_cursor as f32 / denom,
             });
             f_cursor += 1;
@@ -1713,8 +1776,13 @@ pub fn render_multiplane_scene(
             s.spawn(move || {
                 for (off, slot) in slot_slice.iter_mut().enumerate() {
                     let j = &jobs_ref[start + off];
-                    let zoom = camera.bg_zoom_start + (camera.bg_zoom_end - camera.bg_zoom_start) * j.t;
-                    let pan_x = camera.bg_pan_start_x + (camera.bg_pan_end_x - camera.bg_pan_start_x) * j.t;
+                    let ct = if camera.camera_ease {
+                        j.t * j.t * (3.0 - 2.0 * j.t)
+                    } else {
+                        j.t
+                    };
+                    let zoom = camera.bg_zoom_start + (camera.bg_zoom_end - camera.bg_zoom_start) * ct;
+                    let pan_x = camera.bg_pan_start_x + (camera.bg_pan_end_x - camera.bg_pan_start_x) * ct;
                     let bg_frame = render_bg_camera_frame(
                         bg_rgba,
                         bg_w,
@@ -1742,6 +1810,13 @@ pub fn render_multiplane_scene(
                     if j.airborne {
                         frame_opts.shadow_opacity *= 0.52;
                     }
+                    // 静止锁脚拍微呼吸：以脚底为锚点做极轻微胸廓呼吸缩放，消除“死贴纸”僵硬感
+                    let final_sc = if j.locked && opts.living_hold_breathe > 0.0005 {
+                        let br = opts.living_hold_breathe.clamp(0.0, 0.025);
+                        csc * (1.0 + (j.frame_idx as f32 * 0.18).sin() * br)
+                    } else {
+                        csc
+                    };
                     let mut frame = composite_cel_with_shadow_ex(
                         &bg_frame,
                         out_w,
@@ -1749,7 +1824,7 @@ pub fn render_multiplane_scene(
                         &cels[j.cel_index],
                         cfx,
                         cfy,
-                        csc,
+                        final_sc,
                         j.flip_x,
                         &frame_opts,
                         Some(ambient),
@@ -2023,6 +2098,8 @@ mod tests {
             },
             width: 20,
             height: 30,
+            pivot_x: 10.0,
+            pivot_y: 30.0,
         };
         let entries = vec![
             XSheetEntry { cel_index: 0, hold_frames: 4, foot_x: 30.0, foot_y: 65.0, scale: 1.0, flip_x: false, locked: false, airborne: false },
@@ -2056,7 +2133,7 @@ mod tests {
         for px in cel_rgba.chunks_exact_mut(4) {
             px[0] = 30; px[1] = 60; px[2] = 220; px[3] = 255;
         }
-        let cel = AlignedCel { rgba: cel_rgba, width: 20, height: 30 };
+        let cel = AlignedCel { rgba: cel_rgba, width: 20, height: 30, pivot_x: 10.0, pivot_y: 30.0 };
         // White-bg green grass BOOK on bottom 15 rows
         let mut book = vec![255u8; (w * h * 4) as usize];
         for y in 45..60 {
@@ -2094,8 +2171,8 @@ mod tests {
     fn b_cel_prop_rotation_and_locked_hold_work() {
         let (w, h) = (80u32, 60u32);
         let bg = vec![140u8; (w * h * 4) as usize];
-        let cel = AlignedCel { rgba: vec![80, 140, 220, 255].repeat(16 * 24), width: 16, height: 24 };
-        let hat = AlignedCel { rgba: vec![240, 195, 70, 255].repeat(12 * 8), width: 12, height: 8 };
+        let cel = AlignedCel { rgba: vec![80, 140, 220, 255].repeat(16 * 24), width: 16, height: 24, pivot_x: 8.0, pivot_y: 24.0 };
+        let hat = AlignedCel { rgba: vec![240, 195, 70, 255].repeat(12 * 8), width: 12, height: 8, pivot_x: 6.0, pivot_y: 8.0 };
         let prop = CelPropTrack {
             cels: vec![hat],
             keyframes: vec![
