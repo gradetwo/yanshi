@@ -32,6 +32,21 @@ struct PixelOpticalInput {
 @group(0) @binding(2) var<storage, read> pixels_in: array<PixelOpticalInput>;
 @group(0) @binding(3) var<storage, read_write> rgba_out: array<u32>;
 
+fn km_smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = clamp((x - e0) / max(e1 - e0, 1e-6), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+fn km_r_inf(k: f32, s: f32) -> f32 {
+    let s_pos = max(s, 0.0);
+    if (s_pos <= 1e-6) {
+        return 0.0;
+    }
+    let k_pos = max(k, 1e-4 * s_pos);
+    let u = sqrt(k_pos * (k_pos + 2.0 * s_pos));
+    return min(s_pos / (s_pos + k_pos + u + 1e-12), 0.985);
+}
+
 fn km_band_over(r_bg: f32, k: f32, s: f32) -> f32 {
     if (k <= 1e-7 && s <= 1e-7) {
         return r_bg;
@@ -116,24 +131,84 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 s_hi += opt.s_hi * m;
             }
         }
+        let r_bg_lo = clamp(r_lo, vec4<f32>(0.0), vec4<f32>(1.0));
+        let r_bg_hi = clamp(r_hi, vec4<f32>(0.0), vec4<f32>(1.0));
         r_lo = vec4<f32>(
-            km_band_over(r_lo.x, k_lo.x, s_lo.x),
-            km_band_over(r_lo.y, k_lo.y, s_lo.y),
-            km_band_over(r_lo.z, k_lo.z, s_lo.z),
-            km_band_over(r_lo.w, k_lo.w, s_lo.w),
+            km_band_over(r_bg_lo.x, k_lo.x, s_lo.x),
+            km_band_over(r_bg_lo.y, k_lo.y, s_lo.y),
+            km_band_over(r_bg_lo.z, k_lo.z, s_lo.z),
+            km_band_over(r_bg_lo.w, k_lo.w, s_lo.w),
         );
         r_hi = vec4<f32>(
-            km_band_over(r_hi.x, k_hi.x, s_hi.x),
-            km_band_over(r_hi.y, k_hi.y, s_hi.y),
-            km_band_over(r_hi.z, k_hi.z, s_hi.z),
-            km_band_over(r_hi.w, k_hi.w, s_hi.w),
+            km_band_over(r_bg_hi.x, k_hi.x, s_hi.x),
+            km_band_over(r_bg_hi.y, k_hi.y, s_hi.y),
+            km_band_over(r_bg_hi.z, k_hi.z, s_hi.z),
+            km_band_over(r_bg_hi.w, k_hi.w, s_hi.w),
         );
+        if ((params.opaque_mineral_mode & 2u) != 0u) {
+            let k_pos_lo = max(k_lo, vec4<f32>(0.0));
+            let k_pos_hi = max(k_hi, vec4<f32>(0.0));
+            let s_pos_lo = max(s_lo, vec4<f32>(0.0));
+            let s_pos_hi = max(s_hi, vec4<f32>(0.0));
+            let k_mean = (k_pos_lo.x + k_pos_lo.y + k_pos_lo.z + k_pos_lo.w
+                        + k_pos_hi.x + k_pos_hi.y + k_pos_hi.z + k_pos_hi.w) * 0.125;
+            let s_mean = (s_pos_lo.x + s_pos_lo.y + s_pos_lo.z + s_pos_lo.w
+                        + s_pos_hi.x + s_pos_hi.y + s_pos_hi.z + s_pos_hi.w) * 0.125;
+            let rb_mean = (r_bg_lo.x + r_bg_lo.y + r_bg_lo.z + r_bg_lo.w
+                         + r_bg_hi.x + r_bg_hi.y + r_bg_hi.z + r_bg_hi.w) * 0.125;
+            let ks_mean = k_mean + s_mean;
+            if (ks_mean > 1e-6) {
+                let scatter_ratio = s_mean / ks_mean;
+                if (scatter_ratio < 0.085) {
+                    let dark_ink_w = 1.0 - km_smoothstep(0.015, 0.085, scatter_ratio);
+                    let heavy_w = km_smoothstep(1.1, 3.0, k_mean);
+                    let dark_stack_w = (1.0 - km_smoothstep(0.06, 0.28, rb_mean)) * km_smoothstep(0.35, 1.1, k_mean);
+                    let bypass_w = clamp(dark_ink_w * max(heavy_w, dark_stack_w), 0.0, 0.92);
+                    if (bypass_w > 1e-4) {
+                        let beer_lo = clamp(r_bg_lo * exp(-min(2.0 * k_pos_lo, vec4<f32>(40.0))), vec4<f32>(0.0), vec4<f32>(1.0));
+                        let beer_hi = clamp(r_bg_hi * exp(-min(2.0 * k_pos_hi, vec4<f32>(40.0))), vec4<f32>(0.0), vec4<f32>(1.0));
+                        r_lo = clamp(mix(r_lo, beer_lo, bypass_w), vec4<f32>(0.0), vec4<f32>(1.0));
+                        r_hi = clamp(mix(r_hi, beer_hi, bypass_w), vec4<f32>(0.0), vec4<f32>(1.0));
+                    }
+                } else if (scatter_ratio > 0.72) {
+                    let ri_lo_inf = vec4<f32>(
+                        km_r_inf(k_pos_lo.x, s_pos_lo.x), km_r_inf(k_pos_lo.y, s_pos_lo.y),
+                        km_r_inf(k_pos_lo.z, s_pos_lo.z), km_r_inf(k_pos_lo.w, s_pos_lo.w),
+                    );
+                    let ri_hi_inf = vec4<f32>(
+                        km_r_inf(k_pos_hi.x, s_pos_hi.x), km_r_inf(k_pos_hi.y, s_pos_hi.y),
+                        km_r_inf(k_pos_hi.z, s_pos_hi.z), km_r_inf(k_pos_hi.w, s_pos_hi.w),
+                    );
+                    let r_inf_mean = (ri_lo_inf.x + ri_lo_inf.y + ri_lo_inf.z + ri_lo_inf.w
+                                    + ri_hi_inf.x + ri_hi_inf.y + ri_hi_inf.z + ri_hi_inf.w) * 0.125;
+                    let opaque_w = km_smoothstep(0.72, 0.92, scatter_ratio)
+                        * km_smoothstep(0.55, 0.80, r_inf_mean)
+                        * km_smoothstep(0.08, 0.35, r_inf_mean - rb_mean);
+                    if (opaque_w > 1e-4) {
+                        let cov_op = clamp(1.0 - exp(-min(s_mean * 1.45, 40.0)), 0.0, 1.0);
+                        let so_lo = mix(r_bg_lo, ri_lo_inf, cov_op);
+                        let so_hi = mix(r_bg_hi, ri_hi_inf, cov_op);
+                        r_lo = clamp(mix(r_lo, so_lo, opaque_w), vec4<f32>(0.0), vec4<f32>(1.0));
+                        r_hi = clamp(mix(r_hi, so_hi, opaque_w), vec4<f32>(0.0), vec4<f32>(1.0));
+                    }
+                }
+            }
+        }
     }
 
     // Saunderson 观察修正
     let wet_surf = clamp(h_s / (h_s + 0.015), 0.0, 1.0);
     let wet_pore = clamp(th, 0.0, 1.0);
-    let k1_diff = 0.0035 + 0.0045 * clamp(glue_seal, 0.0, 1.0) + 0.0040 * wet_surf;
+    var glare_scale: f32 = 1.0;
+    if ((params.opaque_mineral_mode & 2u) != 0u) {
+        let rc_lo = clamp(r_lo, vec4<f32>(0.0), vec4<f32>(1.0));
+        let rc_hi = clamp(r_hi, vec4<f32>(0.0), vec4<f32>(1.0));
+        let r_mean = (rc_lo.x + rc_lo.y + rc_lo.z + rc_lo.w + rc_hi.x + rc_hi.y + rc_hi.z + rc_hi.w) * 0.125;
+        if (r_mean < 0.12) {
+            glare_scale = 0.16 + 0.84 * km_smoothstep(0.004, 0.12, r_mean);
+        }
+    }
+    let k1_diff = (0.0035 + 0.0045 * clamp(glue_seal, 0.0, 1.0) + 0.0040 * wet_surf) * glare_scale;
     let k1 = 0.032 + 0.012 * wet_surf;
     let k2 = 0.42 + 0.16 * wet_surf;
     let wet_darken = 1.0 - 0.12 * wet_pore;
@@ -166,9 +241,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let brightening = diff.x > 0.025 || diff.y > 0.025 || diff.z > 0.025;
-    if (params.opaque_mineral_mode != 0u || brightening) {
+    if ((params.opaque_mineral_mode & 1u) != 0u || brightening) {
         var alpha: f32;
-        if (params.opaque_mineral_mode != 0u) {
+        if ((params.opaque_mineral_mode & 1u) != 0u) {
             let mass_alpha = select(0.0, 1.0 - exp(-min(wet_mass * 2.2, 10.0)), wet_mass > 1e-6);
             alpha = clamp(max(mass_alpha, max_abs_diff * 1.45), 0.0, 1.0);
         } else {

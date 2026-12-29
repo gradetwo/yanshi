@@ -545,6 +545,7 @@ mod gpu_impl {
         pre: Option<&SpectralRectSnapshot>,
         delta_mode: bool,
         opaque_mineral_mode: bool,
+        km_dark_bypass: bool,
     ) -> Option<(Vec<u8>, ActiveComputeBackend)> {
         let w = x1.saturating_sub(x0) as usize;
         let h = y1.saturating_sub(y0) as usize;
@@ -674,7 +675,7 @@ mod gpu_impl {
             width: w as u32,
             height: h as u32,
             mode: u32::from(delta_mode),
-            opaque_mineral_mode: u32::from(opaque_mineral_mode),
+            opaque_mineral_mode: u32::from(opaque_mineral_mode) | (u32::from(km_dark_bypass) << 1),
             paper_lin_r: paper_lin[0],
             paper_lin_g: paper_lin[1],
             paper_lin_b: paper_lin[2],
@@ -699,6 +700,7 @@ mod gpu_impl {
         x1: u32,
         y1: u32,
         paper_lin: [f32; 3],
+        km_dark_bypass: bool,
     ) -> Option<(Vec<[f32; 3]>, ActiveComputeBackend)> {
         let w = x1.saturating_sub(x0) as usize;
         let h = y1.saturating_sub(y0) as usize;
@@ -809,7 +811,7 @@ mod gpu_impl {
             width: w as u32,
             height: h as u32,
             mode: 2,
-            opaque_mineral_mode: 0,
+            opaque_mineral_mode: u32::from(km_dark_bypass) << 1,
             paper_lin_r: paper_lin[0],
             paper_lin_g: paper_lin[1],
             paper_lin_b: paper_lin[2],
@@ -961,6 +963,7 @@ mod gpu_impl {
         _pre: Option<&SpectralRectSnapshot>,
         _delta_mode: bool,
         _opaque_mineral_mode: bool,
+        _km_dark_bypass: bool,
     ) -> Option<(Vec<u8>, ActiveComputeBackend)> {
         None
     }
@@ -976,6 +979,7 @@ mod gpu_impl {
         _x1: u32,
         _y1: u32,
         _paper_lin: [f32; 3],
+        _km_dark_bypass: bool,
     ) -> Option<(Vec<[f32; 3]>, ActiveComputeBackend)> {
         None
     }
