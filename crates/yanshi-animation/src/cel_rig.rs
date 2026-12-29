@@ -1162,151 +1162,56 @@ pub fn render_modular_cutout_rig(
     let s = st.scale;
     let f = if st.facing >= 0.0 { 1.0 } else { -1.0 };
     let flip = f < 0.0;
-    let ink = [20, 22, 26, 255];
-    let ow = (3.4 * s).max(1.8);
-    let amb = st.ambient_rgb;
-    let astr = st.ambient_strength;
-
     let wb = st.walk_blend.clamp(0.0, 1.0);
     let wp = st.walk_phase;
-    let bob = wb * (wp * 2.0).sin().abs() * 16.0 * s + st.talk_energy * (st.time_sec * 16.0).sin().abs() * 6.0 * s;
-
-    let (leg_l, torso_h_ref, arm_l) = if rig.is_rick {
-        (138.0 * s, 268.0 * s, 108.0 * s)
-    } else {
-        (106.0 * s, 185.0 * s, 82.0 * s)
-    };
-    let hip = [st.foot_x, st.foot_y - leg_l * 1.76 - bob];
+    let breathe = (st.time_sec * 2.5).sin() * 0.014;
+    let squash = st.talk_energy * (st.time_sec * 16.0).sin().abs() * 0.024;
     let lean = match st.emotion {
-        ActorEmotion::Firing => 0.12 * f,
-        ActorEmotion::Panic | ActorEmotion::Spicy => -0.09 * f,
-        ActorEmotion::Excited => 0.06 * f,
-        _ => wb * 0.06 * f + st.talk_energy * (st.time_sec * 5.2).sin() * 0.035,
-    };
-    let shoulder = [hip[0] + lean * torso_h_ref, hip[1] - torso_h_ref];
-    let neck = [shoulder[0] + lean * 18.0 * s, shoulder[1] - 10.0 * s];
-
-    let skin = tint(if rig.is_rick { [234, 214, 198] } else { [248, 214, 188] }, amb, astr);
-    let sleeve = tint(if rig.is_rick { [248, 250, 254] } else { [248, 214, 188] }, amb, astr);
-    let pants = tint(if rig.is_rick { [134, 108, 78] } else { [54, 90, 148] }, amb, astr);
-    let shoe = tint(if rig.is_rick { [44, 46, 52] } else { [244, 248, 252] }, amb, astr);
-
-    // 1. 脚底接地阴影 + 2-Bone IK 双腿与鞋子
-    {
-        let mut cb = CelDrawBuf { w: dw, h: dh, px: dst };
-        cb.fill_ellipse(st.foot_x, st.foot_y + 4.0 * s, 72.0 * s, 15.0 * s, [14, 18, 28, 96], None);
-        let stride_x = 68.0 * s * wb;
-        let lift_y = 32.0 * s * wb;
-        let lf = [st.foot_x - 24.0 * s + wp.sin() * stride_x, st.foot_y - wp.cos().max(0.0) * lift_y];
-        let rf = [st.foot_x + 24.0 * s - wp.sin() * stride_x, st.foot_y - (-wp.cos()).max(0.0) * lift_y];
-        let lk = solve_2bone_ik([hip[0] - 18.0 * s, hip[1]], lf, leg_l, leg_l, -f);
-        let rk = solve_2bone_ik([hip[0] + 18.0 * s, hip[1]], rf, leg_l, leg_l, -f);
-        let leg_r = if rig.is_rick { 14.5 * s } else { 15.5 * s };
-        cb.fill_capsule([hip[0] - 18.0 * s, hip[1]], lk, leg_r, pants, Some((ink, ow)));
-        cb.fill_capsule(lk, lf, leg_r * 0.92, pants, Some((ink, ow)));
-        cb.fill_capsule([hip[0] + 18.0 * s, hip[1]], rk, leg_r, pants, Some((ink, ow)));
-        cb.fill_capsule(rk, rf, leg_r * 0.92, pants, Some((ink, ow)));
-        cb.fill_ellipse(lf[0] + 11.0 * s * f, lf[1] - 6.0 * s, 26.0 * s, 12.0 * s, shoe, Some((ink, ow)));
-        cb.fill_ellipse(rf[0] + 11.0 * s * f, rf[1] - 6.0 * s, 26.0 * s, 12.0 * s, shoe, Some((ink, ow)));
-    }
-
-    // 绘制真实 Adult Swim 五指卡通手（手掌 + 拇指 + 四指，绝非圆形肉团！）
-    let draw_hand = |cb: &mut CelDrawBuf, el: [f32; 2], wrist: [f32; 2], r_sc: f32, sk: [u8; 4], ink_c: [u8; 4], o_w: f32| {
-        let ang = (wrist[1] - el[1]).atan2(wrist[0] - el[0]);
-        let ca = ang.cos();
-        let sa = ang.sin();
-        let px = wrist[0] + ca * 10.0 * r_sc;
-        let py = wrist[1] + sa * 10.0 * r_sc;
-        cb.fill_ellipse(px, py, 13.5 * r_sc, 10.5 * r_sc, sk, Some((ink_c, o_w * 0.85)));
-        // 4 fingers fanning along forearm direction
-        for fi in 0..4 {
-            let fa = ang + (fi as f32 - 1.5) * 0.24;
-            let fx0 = px + fa.cos() * 7.0 * r_sc;
-            let fy0 = py + fa.sin() * 7.0 * r_sc;
-            let fx1 = px + fa.cos() * 21.0 * r_sc;
-            let fy1 = py + fa.sin() * 21.0 * r_sc;
-            cb.fill_capsule([fx0, fy0], [fx1, fy1], 3.2 * r_sc, sk, Some((ink_c, o_w * 0.65)));
-        }
-        // Thumb angled out
-        let ta = ang - 0.85;
-        cb.fill_capsule(
-            [px + ta.cos() * 4.0 * r_sc, py + ta.sin() * 4.0 * r_sc],
-            [px + ta.cos() * 17.0 * r_sc, py + ta.sin() * 17.0 * r_sc],
-            3.4 * r_sc,
-            sk,
-            Some((ink_c, o_w * 0.65)),
-        );
+        ActorEmotion::Firing => 0.06 * f,
+        ActorEmotion::Panic | ActorEmotion::Spicy => -0.05 * f,
+        ActorEmotion::Excited => 0.04 * f,
+        _ => wb * 0.04 * f + st.talk_energy * (st.time_sec * 5.2).sin() * 0.022,
     };
 
-    // 自然非对称生活化手势（绝不对称叉腰鸡翅！后臂自然垂落摆动，前臂随说话自然比划/举枪！）
-    let gp = st.gesture_phase;
-    let talk_lift = st.talk_energy * 82.0 * s;
-    let swing = wp.sin() * 58.0 * s * wb;
-    let (back_tgt, front_tgt, bend_back, bend_front) = match (rig.is_rick, st.emotion) {
-        (true, ActorEmotion::Firing) => (
-            [shoulder[0] - 62.0 * s * f, shoulder[1] + 155.0 * s],
-            [shoulder[0] + 172.0 * s * f, shoulder[1] - 10.0 * s],
-            f,
-            -f,
-        ),
-        (false, ActorEmotion::Panic) => (
-            [neck[0] - 88.0 * s, neck[1] - 48.0 * s + (gp * 3.5).sin() * 9.0 * s],
-            [neck[0] + 88.0 * s, neck[1] - 48.0 * s - (gp * 3.5).sin() * 9.0 * s],
-            -1.0,
-            1.0,
-        ),
-        (false, ActorEmotion::Excited) => (
-            [shoulder[0] + 108.0 * s * f, shoulder[1] - 68.0 * s + (gp * 2.5).sin() * 12.0 * s],
-            [shoulder[0] - 32.0 * s * f, shoulder[1] + 132.0 * s],
-            -f,
-            f,
-        ),
-        _ => (
-            // 后臂自然垂放在身侧微摆（或走路自然前后摆臂）
-            [shoulder[0] + 44.0 * s * f + swing, shoulder[1] + (if rig.is_rick { 172.0 } else { 132.0 }) * s - (gp * 1.6).sin().abs() * 14.0 * s],
-            // 前臂随说话能量自然抬起向前比划（非对称！）
-            [shoulder[0] + (36.0 + talk_lift * 0.85) * f - swing * 0.8, shoulder[1] + (if rig.is_rick { 155.0 } else { 122.0 }) * s - talk_lift * 1.05 - (gp * 2.4).sin().abs() * talk_lift * 0.35],
-            -f,
-            -f,
-        ),
+    // 1. 100% 手绘 2K 完整无头身体（自带真实 Adult Swim 手臂、五指手、实心白大褂/黄T恤、双腿与鞋子，零几何棍臂穿帮！）
+    let body_p = PuppetDeformParams {
+        foot_x: st.foot_x,
+        foot_y: st.foot_y,
+        scale: s,
+        flip_x: flip,
+        breathe,
+        squash_y: squash,
+        torso_lean: lean,
+        head_tilt: 0.0,
+        walk_phase: wp,
+        walk_blend: wb,
+        ambient_rgb: st.ambient_rgb,
+        ambient_strength: st.ambient_strength,
+        rim_rgb: st.rim_rgb,
+        rim_dir_x: st.rim_dir_x,
+        rim_strength: st.rim_strength,
+        flush_strength: 0.0,
+        shadow_opacity: 0.44,
     };
-    let sh_back = [shoulder[0] + (if rig.is_rick { 46.0 } else { 36.0 }) * s * f, shoulder[1] + 26.0 * s];
-    let sh_front = [shoulder[0] - (if rig.is_rick { 46.0 } else { 36.0 }) * s * f, shoulder[1] + 26.0 * s];
-    let el_back = solve_2bone_ik(sh_back, back_tgt, arm_l, arm_l, bend_back);
-    let el_front = solve_2bone_ik(sh_front, front_tgt, arm_l, arm_l, bend_front);
-    let arm_r = if rig.is_rick { 10.2 * s } else { 9.5 * s };
-    let tee_yellow = tint([248, 224, 68], amb, astr);
-
-    // 2. 后臂（绘制在躯干后面，立体遮挡关系真实！）
-    {
-        let mut cb = CelDrawBuf { w: dw, h: dh, px: dst };
-        cb.fill_capsule(sh_back, el_back, arm_r, sleeve, Some((ink, ow)));
-        if !rig.is_rick {
-            let sl_end = [sh_back[0] + (el_back[0] - sh_back[0]) * 0.42, sh_back[1] + (el_back[1] - sh_back[1]) * 0.42];
-            cb.fill_capsule(sh_back, sl_end, arm_r * 1.28, tee_yellow, Some((ink, ow)));
-        }
-        cb.fill_capsule(el_back, back_tgt, arm_r * 0.88, sleeve, Some((ink, ow)));
-        draw_hand(&mut cb, el_back, back_tgt, s, skin, ink, ow);
-    }
-
-    // 3. 2K 手绘躯干（带自然呼吸起伏与躯干前倾）
-    let breathe = (st.time_sec * 2.6).sin() * 0.018;
-    let t_sc_x = s * (1.0 + breathe * 0.7);
-    let t_sc_y = s * (1.0 + breathe + st.talk_energy * 0.025);
-    blit_part_rotated(
+    render_deformed_cel_puppet(
         dst, dw, dh,
         &rig.torso.0, rig.torso.1, rig.torso.2,
-        [hip[0], hip[1] + 18.0 * s],
-        [0.5, 0.92],
-        t_sc_x, t_sc_y, lean * 0.85, flip,
-        amb, astr, st.rim_rgb, st.rim_dir_x, st.rim_strength,
+        &body_p,
+        None,
     );
 
-    // 4. 2K 手绘头部实时替换（自然眨眼 + 6 口型声波同步 + 独立点头歪头！）
+    // 2. 精确挂接在衣领颈槽处的 7 套像素锁死 2K 手绘头部（实时 6 口型对嘴 + 自然眨眼 + 独立点头歪头！）
+    let body_h = rig.torso.2 as f32 * s * (1.0 + squash + breathe);
+    let walk_bob = wb * (wp * 2.0).sin().abs() * body_h * 0.022;
+    let collar_frac = if rig.is_rick { 0.70 } else { 0.66 };
+    let inv_h = collar_frac;
+    let neck_x = st.foot_x + lean * inv_h * body_h * 0.42;
+    let neck_y = st.foot_y - walk_bob - body_h * collar_frac + 10.0 * s;
+
     let head_idx = if st.blink > 0.55 && rig.heads.len() > 5 {
-        5 // 闭眼自然眨眼帧！
+        5 // 闭眼自然眨眼帧
     } else if st.talk_energy < 0.08 && st.emotion == ActorEmotion::Excited && rig.heads.len() > 6 {
-        6 // 得意/开心笑！
+        6 // 得意/开心笑
     } else {
         match st.viseme {
             Viseme::Closed => 0,
@@ -1317,35 +1222,17 @@ pub fn render_modular_cutout_rig(
         }
     };
     let (ref h_px, hw, hh) = rig.heads[head_idx];
-    let head_rot = st.head_nod + st.talk_energy * (st.time_sec * 7.5).sin() * 0.065 + (st.time_sec * 1.7).cos() * 0.02;
+    let head_rot = st.head_nod + st.talk_energy * (st.time_sec * 7.2).sin() * 0.06 + (st.time_sec * 1.7).cos() * 0.02;
+    let head_sc = if rig.is_rick { s * 0.74 } else { s * 0.80 };
     blit_part_rotated(
         dst, dw, dh,
         h_px, hw, hh,
-        [neck[0], neck[1] + 12.0 * s],
-        [0.5, 0.92],
-        s * 1.02, s * 1.02, head_rot, flip,
-        amb, astr, st.rim_rgb, st.rim_dir_x, st.rim_strength,
+        [neck_x, neck_y],
+        [0.5, 0.90],
+        head_sc, head_sc, head_rot, flip,
+        st.ambient_rgb, st.ambient_strength,
+        st.rim_rgb, st.rim_dir_x, st.rim_strength,
     );
-
-    // 5. 前臂（绘制在躯干前方 + 真实五指手 + 传送枪联动！）
-    {
-        let mut cb = CelDrawBuf { w: dw, h: dh, px: dst };
-        cb.fill_capsule(sh_front, el_front, arm_r, sleeve, Some((ink, ow)));
-        if !rig.is_rick {
-            let sl_end = [sh_front[0] + (el_front[0] - sh_front[0]) * 0.42, sh_front[1] + (el_front[1] - sh_front[1]) * 0.42];
-            cb.fill_capsule(sh_front, sl_end, arm_r * 1.28, tee_yellow, Some((ink, ow)));
-        }
-        cb.fill_capsule(el_front, front_tgt, arm_r * 0.88, sleeve, Some((ink, ow)));
-        draw_hand(&mut cb, el_front, front_tgt, s, skin, ink, ow);
-        if rig.is_rick && st.emotion == ActorEmotion::Firing {
-            let gx = front_tgt[0] + 26.0 * s * f;
-            let gy = front_tgt[1] - 8.0 * s;
-            cb.fill_capsule([gx - 18.0 * s * f, gy], [gx + 40.0 * s * f, gy], 13.0 * s, tint([214, 220, 228], amb, astr), Some((ink, ow * 0.8)));
-            cb.fill_ellipse(gx + 8.0 * s * f, gy - 18.0 * s, 13.0 * s, 16.0 * s, [112, 248, 92, 255], Some((ink, ow * 0.7)));
-            cb.fill_capsule([gx + 42.0 * s * f, gy], [gx + 340.0 * s * f, gy], 9.5 * s, [116, 252, 96, 235], None);
-            cb.fill_capsule([gx + 42.0 * s * f, gy], [gx + 340.0 * s * f, gy], 3.8 * s, [242, 255, 224, 255], None);
-        }
-    }
 }
 
 #[cfg(test)]

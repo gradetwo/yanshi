@@ -71,7 +71,7 @@ fn load_rig(prefix: &str, is_rick: bool) -> ModularCutoutRig {
             (im.px, im.w, im.h)
         })
         .collect();
-    let t = load_img(&format!("{prefix}_torso.png"));
+    let t = load_img(if is_rick { "rick_body_smug.png" } else { "morty_body_nervous.png" });
     ModularCutoutRig {
         heads,
         torso: (t.px, t.w, t.h),
@@ -195,6 +195,9 @@ fn apply_camera(src: &[u8], dst: &mut [u8], cx: f32, cy: f32, zoom: f32, sx: f32
 struct Assets {
     bgs: Vec<Img>,
     bgs_blur: Vec<Img>,
+    fg_hotpot: Img,
+    fg_robotaxi: Img,
+    fg_hsr: Img,
     ambients: Vec<[f32; 3]>,
     rick_rig: ModularCutoutRig,
     morty_rig: ModularCutoutRig,
@@ -225,24 +228,27 @@ fn draw_npc(
     flip: bool,
     t: f32,
     seed: f32,
+    hop_px: f32,
+    sway_amp: f32,
     amb: [f32; 3],
     rim_rgb: [u8; 3],
     rim_dir: f32,
     rim_str: f32,
 ) {
+    let hop = (t * 4.2 + seed).sin().abs() * hop_px;
     let p = PuppetDeformParams {
-        foot_x: x,
-        foot_y: y,
+        foot_x: x + (t * 1.4 + seed).sin() * (sway_amp * 140.0),
+        foot_y: y - hop,
         scale: sc,
         flip_x: flip,
-        breathe: (t * 2.0 + seed).sin() * 0.008,
-        squash_y: 0.0,
-        torso_lean: (t * 1.2 + seed).sin() * 0.006,
-        head_tilt: (t * 2.2 + seed).cos() * 0.014,
-        walk_phase: 0.0,
-        walk_blend: 0.0,
+        breathe: (t * 3.0 + seed).sin() * 0.016,
+        squash_y: (t * 6.0 + seed).sin().abs() * (sway_amp * 0.28),
+        torso_lean: (t * 2.6 + seed).sin() * sway_amp,
+        head_tilt: (t * 4.4 + seed).cos() * (sway_amp * 1.15),
+        walk_phase: t * 5.0 + seed,
+        walk_blend: if hop_px > 4.0 { 0.45 } else { 0.12 },
         ambient_rgb: amb,
-        ambient_strength: 0.18,
+        ambient_strength: 0.22,
         rim_rgb,
         rim_dir_x: rim_dir,
         rim_strength: rim_str * 0.85,
@@ -382,20 +388,22 @@ fn render_shot_scene(
     if !is_mcu {
         match bg_idx {
             1 => {
-                draw_npc(&mut buf, &a.npcs[0], 250.0, 960.0, 0.84, false, t, 0.4, amb, rim_rgb, 1.0, rim_str);
-                draw_npc(&mut buf, &a.npcs[1], 1640.0, 955.0, 0.82, true, t, 1.7, amb, rim_rgb, -1.0, rim_str);
-                draw_npc(&mut buf, &a.npcs[3], 1455.0, 945.0, 0.80, true, t, 3.1, amb, rim_rgb, -1.0, rim_str);
+                // Shanghai Bund: uncle swaying offering dumplings, fan bouncing & waving, auntie swaying w/ boba!
+                draw_npc(&mut buf, &a.npcs[0], 250.0, 960.0, 0.84, false, t, 0.4, 3.0, 0.032, amb, rim_rgb, 1.0, rim_str);
+                draw_npc(&mut buf, &a.npcs[1], 1640.0, 955.0, 0.82, true, t, 1.7, 22.0, 0.055, amb, rim_rgb, -1.0, rim_str);
+                draw_npc(&mut buf, &a.npcs[3], 1455.0, 945.0, 0.80, true, t, 3.1, 6.0, 0.035, amb, rim_rgb, -1.0, rim_str);
             }
-            2 => draw_npc(&mut buf, &a.npcs[1], 240.0, 965.0, 0.82, false, t, 2.2, amb, rim_rgb, 1.0, rim_str),
-            6 => draw_npc(&mut buf, &a.npcs[2], 1620.0, 975.0, 0.92, true, t, 1.1, amb, rim_rgb, -1.0, rim_str),
-            3 => draw_npc(&mut buf, &a.npcs[5], 1630.0, 960.0, 0.86, true, t, 0.8, amb, rim_rgb, -1.0, rim_str),
+            2 => draw_npc(&mut buf, &a.npcs[1], 240.0, 965.0, 0.82, false, t, 2.2, 20.0, 0.052, amb, rim_rgb, 1.0, rim_str),
+            6 => draw_npc(&mut buf, &a.npcs[2], 1680.0, 995.0, 0.90, true, t, 1.1, 10.0, 0.045, amb, rim_rgb, -1.0, rim_str),
+            3 => draw_npc(&mut buf, &a.npcs[5], 1630.0, 960.0, 0.86, true, t, 0.8, 42.0, 0.065, amb, rim_rgb, -1.0, rim_str),
             7 => {
-                draw_npc(&mut buf, &a.npcs[6], 360.0, 985.0, 1.02, false, t, 0.5, amb, rim_rgb, 1.0, rim_str);
-                draw_npc(&mut buf, &a.npcs[7], 1570.0, 985.0, 0.96, true, t, 2.4, amb, rim_rgb, -1.0, rim_str);
+                // Chengdu Panda Sanctuary: munching panda actively chewing on left bank, baby panda rocking/waving on right bank!
+                draw_npc(&mut buf, &a.npcs[6], 255.0, 970.0, 0.96, false, t, 0.5, 4.0, 0.050, amb, rim_rgb, 1.0, rim_str);
+                draw_npc(&mut buf, &a.npcs[7], 1665.0, 975.0, 0.92, true, t, 2.4, 14.0, 0.075, amb, rim_rgb, -1.0, rim_str);
             }
             4 => {
-                draw_npc(&mut buf, &a.npcs[4], 255.0, 960.0, 0.84, false, t, 1.3, amb, rim_rgb, 1.0, rim_str);
-                draw_npc(&mut buf, &a.npcs[1], 1665.0, 958.0, 0.82, true, t, 3.6, amb, rim_rgb, -1.0, rim_str);
+                draw_npc(&mut buf, &a.npcs[4], 255.0, 960.0, 0.84, false, t, 1.3, 12.0, 0.042, amb, rim_rgb, 1.0, rim_str);
+                draw_npc(&mut buf, &a.npcs[1], 1665.0, 958.0, 0.82, true, t, 3.6, 24.0, 0.058, amb, rim_rgb, -1.0, rim_str);
             }
             _ => {}
         }
@@ -429,9 +437,9 @@ fn render_shot_scene(
 
     if use_specialty_cutaway {
         let (r_img, m_img, rx, ry, mx, my, sc) = match bg_idx {
-            6 => (&a.rick_hotpot, &a.morty_dumpling, 1200.0, 985.0, 520.0, 980.0, 1.05),
+            6 => (&a.rick_hotpot, &a.morty_dumpling, 1140.0, 995.0, 620.0, 975.0, 1.02),
             3 => (&a.rick_kungfu, &a.morty_crane, 1260.0, 975.0, 880.0, 972.0, 1.05),
-            7 => (&a.rick_seated, &a.morty_panda, 1240.0, 985.0, 790.0, 980.0, 1.04),
+            7 => (&a.rick_seated, &a.morty_panda, 1340.0, 1045.0, 760.0, 1040.0, 1.02),
             _ => (&a.rick_highfive, &a.morty_highfive, 1180.0, 980.0, 760.0, 975.0, 1.05),
         };
         let r_talk = if active_spk == "rick" { talk_energy } else { 0.0 };
@@ -463,9 +471,9 @@ fn render_shot_scene(
         let walk_in = (st_t / 3.2).clamp(0.0, 1.0);
         let wb = if st_t < 3.2 && shot_id <= 5 { 1.0 } else { 0.0 };
         let (rx, mx, foot_y_base, rig_sc_mul) = if bg_idx == 5 {
-            (1180.0, 690.0, 1060.0, 1.05) // Standing naturally in 350 km/h HSR cabin aisle!
+            (1360.0, 1160.0, 1055.0, 0.96) // Standing cleanly in 350 km/h HSR center aisle!
         } else if bg_idx == 8 {
-            (1390.0, 530.0, 1340.0, 1.25) // Upper-body seated in Robotaxi back-seat foreground (ZERO double chairs!)
+            (1120.0, 810.0, 1055.0, 0.98)  // Seated in Robotaxi back seat leaning between front headrests!
         } else {
             let (rx0, mx0) = match shot_id {
                 1 => (620.0 + walk_in * 440.0, 320.0 + walk_in * 300.0),
@@ -549,6 +557,15 @@ fn render_shot_scene(
             focus_x = mx;
             focus_y = 510.0;
         }
+    }
+
+    // Real foreground occlusion layers so characters genuinely sit BEHIND tables & vehicle seats!
+    if bg_idx == 6 {
+        blit_overlay(&mut buf, &a.fg_hotpot);
+    } else if bg_idx == 8 {
+        blit_overlay(&mut buf, &a.fg_robotaxi);
+    } else if bg_idx == 5 {
+        blit_overlay(&mut buf, &a.fg_hsr);
     }
 
     // Cel VFX (Portal Lightning)
@@ -713,6 +730,9 @@ fn main() {
     let assets = Assets {
         bgs,
         bgs_blur,
+        fg_hotpot: load_img("fg_hotpot_table.png"),
+        fg_robotaxi: load_img("fg_robotaxi_seats.png"),
+        fg_hsr: load_img("fg_hsr_seats.png"),
         ambients,
         rick_rig: load_rig("rick_rig", true),
         morty_rig: load_rig("morty_rig", false),
