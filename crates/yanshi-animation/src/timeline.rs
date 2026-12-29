@@ -67,6 +67,17 @@ pub enum BlendMode {
     SoftLight,
 }
 
+/// 轨道蒙版（Track Matte）采样通道模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MatteMode {
+    /// 按蒙版轨道 Alpha 通道裁剪（默认）。
+    #[default]
+    Alpha,
+    /// 按蒙版轨道 Rec.709 亮度（`Luma * Alpha`）裁剪，适合灰度渐变、墨韵晕染与烧灼转场。
+    Luma,
+}
+
 /// 宣纸纹理空间锁定策略（解决水墨动画帧间纸纹闪烁问题）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -162,6 +173,17 @@ pub enum VectorShape {
         width_start: f32,
         width_end: f32,
         color: [u8; 4],
+    },
+    /// 抗锯齿等弧长虚线折线（支持地图路线、工程标注与流动蚂蚁线）。
+    DashedPolyline {
+        points: Vec<[f32; 2]>,
+        width_start: f32,
+        width_end: f32,
+        color: [u8; 4],
+        dash_length: f32,
+        dash_gap: f32,
+        #[serde(default)]
+        dash_offset: f32,
     },
     /// 抗锯齿圆角矩形（适合产品广告卡片、按钮与标签）。
     RoundedRect {
@@ -894,6 +916,15 @@ pub enum TrackKind {
         /// 贴图粒子自转角速度（度/秒）。
         #[serde(default = "default_spin_dps")]
         spin_deg_per_sec: f32,
+        /// 重力加速度（像素/秒²，正值向下抛物线坠落，如火星/水滴/落叶，默认 0）。
+        #[serde(default)]
+        gravity_y: f32,
+        /// 涡流/湍流扰动振幅（像素，默认 0）。
+        #[serde(default)]
+        turbulence_amp: f32,
+        /// 涡流/湍流频率（Hz，默认 1.5）。
+        #[serde(default)]
+        turbulence_freq: f32,
     },
     /// 程序化线性/径向渐变背景与聚光灯层（启动时预烘焙至静态缓存，零拷贝合成）。
     Gradient {
@@ -1196,10 +1227,32 @@ pub struct Track {
     /// 可选轨道蒙版边缘软羽化半径（像素，0=硬边，>0.5 启用可分离羽化模糊）。
     #[serde(default)]
     pub matte_feather_px: f32,
+    /// 轨道蒙版采样模式（`Alpha` 或 `Luma`，默认 `Alpha`）。
+    #[serde(default)]
+    pub matte_mode: MatteMode,
+    /// 可选轨道级非线性时间重映射（输入时间轴帧 → 轨道内部采样帧，支持单轨变速坡道、定格与倒放）。
+    #[serde(default)]
+    pub time_remap: Option<AnimTrack<f32>>,
     /// 可选逐像素流体风场形变（让手绘原画中的围巾、发丝、芦苇、水面与云雾柔顺飘动）。
     #[serde(default)]
     pub wind_warp: Option<WindWarp>,
     pub content: TrackKind,
+}
+
+impl Track {
+    /// 计算轨道在全局时间轴 `frame_f` 下的实际采样帧（先应用 `time_remap`，再按 `exposure` 拍数采样）。
+    #[must_use]
+    pub fn effective_frame(&self, frame_f: f32) -> f32 {
+        let mapped = self
+            .time_remap
+            .as_ref()
+            .map(|tr| tr.sample(frame_f).max(0.0))
+            .unwrap_or(frame_f);
+        match self.exposure {
+            ExposureMode::OnOnes => mapped,
+            other => other.quantize_frame(mapped.max(0.0).round() as u32) as f32,
+        }
+    }
 }
 
 impl Default for Track {
@@ -1225,6 +1278,8 @@ impl Default for Track {
             matte_track_id: None,
             matte_inverted: false,
             matte_feather_px: 0.0,
+            matte_mode: MatteMode::Alpha,
+            time_remap: None,
             wind_warp: None,
             content: TrackKind::Group,
         }
@@ -1322,6 +1377,208 @@ impl Oscillate2D {
             freq *= 2.03;
         }
         if norm > 1e-6 { sum / norm } else { 0.0 }
+    }
+}
+
+/// 内置电影级 3D LUT 调色预设（`Copy` 枚举，便于零分配参与 `PostProcess` 关键帧插值）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorLutPreset {
+    #[default]
+    None,
+    /// 好莱坞青橙调色（暗部偏冷青，高光偏暖橙）。
+    TealOrange,
+    /// 柯达 2383 胶片印片（柔和 S 曲线 + 温润肤色 + 略带青绿暗部）。
+    Kodak2383,
+    /// 吉卜力暖阳手绘感（明快暖黄绿与通透天空）。
+    GhibliWarm,
+    /// 高反差水墨宣纸单色调。
+    InkMonochrome,
+}
+
+impl ColorLutPreset {
+    /// 从字符串别名解析内置 3D LUT 预设。
+    #[must_use]
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "teal_orange" | "teal-orange" | "cinema_teal_orange" => Self::TealOrange,
+            "kodak_2383" | "kodak2383" | "film_2383" => Self::Kodak2383,
+            "ghibli_warm" | "ghibli" | "anime_warm" => Self::GhibliWarm,
+            "ink_monochrome" | "ink_bw" | "monochrome" => Self::InkMonochrome,
+            _ => Self::None,
+        }
+    }
+
+    /// 构造对应的 `ColorLut3D`（`None` 时返回 `None`）。
+    #[must_use]
+    pub fn build_lut(self) -> Option<ColorLut3D> {
+        match self {
+            Self::None => None,
+            Self::TealOrange => Some(ColorLut3D::preset_teal_orange()),
+            Self::Kodak2383 => Some(ColorLut3D::preset_kodak_2383()),
+            Self::GhibliWarm => Some(ColorLut3D::preset_ghibli_warm()),
+            Self::InkMonochrome => Some(ColorLut3D::preset_ink_monochrome()),
+        }
+    }
+}
+
+/// 3D 电影色彩查找表（支持标准 Adobe / DaVinci `.cube` 解析与三线性插值）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorLut3D {
+    /// 立方体边长 `N`（常见 9 / 17 / 33）。
+    pub size: usize,
+    /// 按 `R` 最内层、`G` 中层、`B` 最外层排列的 `N^3` RGB 浮点条目（`0.0..=1.0`）。
+    pub table: Vec<[f32; 3]>,
+}
+
+impl ColorLut3D {
+    /// 解析标准 `.cube` 3D LUT 文本（支持 `TITLE`、`LUT_3D_SIZE`、`DOMAIN_MIN`/`DOMAIN_MAX` 与 `#` 注释）。
+    pub fn from_cube_str(cube_text: &str) -> Result<Self, String> {
+        let mut size: usize = 0;
+        let mut table: Vec<[f32; 3]> = Vec::new();
+        for raw in cube_text.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("LUT_3D_SIZE") {
+                size = rest
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| format!("无效 LUT_3D_SIZE: {line}"))?;
+                if !(2..=65).contains(&size) {
+                    return Err(format!("LUT_3D_SIZE 超出合理范围 2..=65: {size}"));
+                }
+                table.reserve(size * size * size);
+                continue;
+            }
+            if line.starts_with("TITLE")
+                || line.starts_with("DOMAIN_MIN")
+                || line.starts_with("DOMAIN_MAX")
+                || line.starts_with("LUT_1D_SIZE")
+            {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            if let (Some(rs), Some(gs), Some(bs)) = (parts.next(), parts.next(), parts.next()) {
+                if let (Ok(r), Ok(g), Ok(b)) = (rs.parse::<f32>(), gs.parse::<f32>(), bs.parse::<f32>()) {
+                    table.push([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]);
+                }
+            }
+        }
+        if size == 0 {
+            return Err("缺少 LUT_3D_SIZE 声明".into());
+        }
+        let expected = size * size * size;
+        if table.len() != expected {
+            return Err(format!("LUT 条目数不匹配: 期望 {expected}，实际 {}", table.len()));
+        }
+        Ok(Self { size, table })
+    }
+
+    /// 按函数生成边长为 `size` 的程序化 3D LUT。
+    #[must_use]
+    pub fn from_fn(size: usize, f: impl Fn(f32, f32, f32) -> [f32; 3]) -> Self {
+        let n = size.clamp(2, 33);
+        let denom = (n - 1) as f32;
+        let mut table = Vec::with_capacity(n * n * n);
+        for bi in 0..n {
+            let b = bi as f32 / denom;
+            for gi in 0..n {
+                let g = gi as f32 / denom;
+                for ri in 0..n {
+                    let r = ri as f32 / denom;
+                    let [or, og, ob] = f(r, g, b);
+                    table.push([or.clamp(0.0, 1.0), og.clamp(0.0, 1.0), ob.clamp(0.0, 1.0)]);
+                }
+            }
+        }
+        Self { size: n, table }
+    }
+
+    /// 内置电影青橙调色 LUT（Teal & Orange）。
+    #[must_use]
+    pub fn preset_teal_orange() -> Self {
+        Self::from_fn(9, |r, g, b| {
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let sh = (1.0 - luma).powi(2);
+            let hi = luma.powi(2);
+            let nr = (r + hi * 0.14 - sh * 0.08).clamp(0.0, 1.0);
+            let ng = (g + hi * 0.04 + sh * 0.03).clamp(0.0, 1.0);
+            let nb = (b - hi * 0.10 + sh * 0.14).clamp(0.0, 1.0);
+            [nr, ng, nb]
+        })
+    }
+
+    /// 内置柯达 2383 胶片印片 LUT（柔和 S 曲线 + 温润肤色 + 略带青绿暗部）。
+    #[must_use]
+    pub fn preset_kodak_2383() -> Self {
+        Self::from_fn(9, |r, g, b| {
+            let s_curve = |x: f32| {
+                let c = x.clamp(0.0, 1.0);
+                (c * c * (3.0 - 2.0 * c)) * 0.45 + c * 0.55
+            };
+            let sr = s_curve(r);
+            let sg = s_curve(g);
+            let sb = s_curve(b);
+            [
+                (sr * 1.04 + 0.01).clamp(0.0, 1.0),
+                (sg * 1.00 + 0.005).clamp(0.0, 1.0),
+                (sb * 0.94 + 0.025).clamp(0.0, 1.0),
+            ]
+        })
+    }
+
+    /// 内置吉卜力暖阳手绘感 LUT（明快黄绿与柔和天青）。
+    #[must_use]
+    pub fn preset_ghibli_warm() -> Self {
+        Self::from_fn(9, |r, g, b| {
+            [
+                (r * 1.05 + 0.02).clamp(0.0, 1.0),
+                (g * 1.04 + 0.015).clamp(0.0, 1.0),
+                (b * 0.96 + 0.01).clamp(0.0, 1.0),
+            ]
+        })
+    }
+
+    /// 内置高反差水墨单色宣纸 LUT。
+    #[must_use]
+    pub fn preset_ink_monochrome() -> Self {
+        Self::from_fn(9, |r, g, b| {
+            let y = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
+            let c = ((y - 0.5) * 1.18 + 0.5).clamp(0.0, 1.0);
+            [(c * 1.02).clamp(0.0, 1.0), (c * 1.00).clamp(0.0, 1.0), (c * 0.94).clamp(0.0, 1.0)]
+        })
+    }
+
+    /// 三线性插值采样 3D LUT（输入输出均为 `0.0..=1.0`）。
+    #[must_use]
+    pub fn sample_trilinear(&self, r: f32, g: f32, b: f32) -> [f32; 3] {
+        let n = self.size;
+        if n < 2 || self.table.len() != n * n * n {
+            return [r, g, b];
+        }
+        let max_f = (n - 1) as f32;
+        let rf = r.clamp(0.0, 1.0) * max_f;
+        let gf = g.clamp(0.0, 1.0) * max_f;
+        let bf = b.clamp(0.0, 1.0) * max_f;
+        let r0 = (rf.floor() as usize).min(n - 2);
+        let g0 = (gf.floor() as usize).min(n - 2);
+        let b0 = (bf.floor() as usize).min(n - 2);
+        let dr = rf - r0 as f32;
+        let dg = gf - g0 as f32;
+        let db = bf - b0 as f32;
+        let at = |ri: usize, gi: usize, bi: usize| -> [f32; 3] { self.table[(bi * n + gi) * n + ri] };
+        let lerp3 = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+        };
+        let c00 = lerp3(at(r0, g0, b0), at(r0 + 1, g0, b0), dr);
+        let c10 = lerp3(at(r0, g0 + 1, b0), at(r0 + 1, g0 + 1, b0), dr);
+        let c01 = lerp3(at(r0, g0, b0 + 1), at(r0 + 1, g0, b0 + 1), dr);
+        let c11 = lerp3(at(r0, g0 + 1, b0 + 1), at(r0 + 1, g0 + 1, b0 + 1), dr);
+        let c0 = lerp3(c00, c10, dg);
+        let c1 = lerp3(c01, c11, dg);
+        lerp3(c0, c1, db)
     }
 }
 
@@ -1433,6 +1690,12 @@ pub struct PostProcess {
     /// 分离色调融合强度（0.0..=1.0，默认 0.0 关闭；推荐 0.15..=0.45）。
     #[serde(default)]
     pub split_tone_strength: f32,
+    /// 内置 3D LUT 调色预设（默认 `ColorLutPreset::None`）。
+    #[serde(default)]
+    pub lut_preset: ColorLutPreset,
+    /// 3D LUT 调色混合强度（`0.0..=1.0`，默认 `0.0` 关闭）。
+    #[serde(default)]
+    pub lut_strength: f32,
 }
 
 fn default_step_print_angle() -> f32 { -7.0 }
@@ -1514,6 +1777,8 @@ impl Default for PostProcess {
             shadows_tint: None,
             highlights_tint: None,
             split_tone_strength: 0.0,
+            lut_preset: ColorLutPreset::None,
+            lut_strength: 0.0,
         }
     }
 }
@@ -1541,6 +1806,7 @@ impl PostProcess {
             || self.riso_misalign_px > 0.1
             || self.step_print_smear > 0.005
             || (self.split_tone_strength > 0.002 && (self.shadows_tint.is_some() || self.highlights_tint.is_some()))
+            || (self.lut_strength > 0.002 && self.lut_preset != ColorLutPreset::None)
     }
 
     /// 在指定帧 `frame` 采样后处理状态（若 `keyframes` 为空则直接返回静态 `self`）。
@@ -1631,6 +1897,8 @@ impl PostProcess {
                         (None, None) => None,
                     },
                     split_tone_strength: lerp(va.split_tone_strength, vb.split_tone_strength),
+                    lut_preset: if t < 0.5 { va.lut_preset } else { vb.lut_preset },
+                    lut_strength: lerp(va.lut_strength, vb.lut_strength),
                 };
             }
         }
@@ -2044,6 +2312,9 @@ pub struct ParticleTrackBuilder {
     region: Option<[f32; 4]>,
     blend_mode: BlendMode,
     depth: f32,
+    gravity_y: f32,
+    turbulence_amp: f32,
+    turbulence_freq: f32,
 }
 
 impl ParticleTrackBuilder {
@@ -2064,6 +2335,9 @@ impl ParticleTrackBuilder {
             region: None,
             blend_mode: BlendMode::Add,
             depth: 0.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 1.5,
         }
     }
 
@@ -2082,6 +2356,14 @@ impl ParticleTrackBuilder {
     pub fn region(mut self, rect: [f32; 4]) -> Self { self.region = Some(rect); self }
     pub fn blend_mode(mut self, mode: BlendMode) -> Self { self.blend_mode = mode; self }
     pub fn depth(mut self, depth: f32) -> Self { self.depth = depth; self }
+    /// 设置粒子重力加速度（像素/秒²，正值向下抛物线加速坠落）。
+    pub fn gravity_y(mut self, g: f32) -> Self { self.gravity_y = g; self }
+    /// 设置粒子涡流/湍流风场扰动（振幅像素与频率 Hz）。
+    pub fn turbulence(mut self, amp_px: f32, freq_hz: f32) -> Self {
+        self.turbulence_amp = amp_px.max(0.0);
+        self.turbulence_freq = freq_hz.max(0.05);
+        self
+    }
 
     pub fn build(self, id: impl Into<String>, name: impl Into<String>, z_index: i32) -> Track {
         Track {
@@ -2107,6 +2389,9 @@ impl ParticleTrackBuilder {
                 sprite_path: None,
                 sprite_b64: None,
                 spin_deg_per_sec: 0.0,
+                gravity_y: self.gravity_y,
+                turbulence_amp: self.turbulence_amp,
+                turbulence_freq: self.turbulence_freq,
             },
             ..Track::default()
         }
@@ -4180,5 +4465,37 @@ mod wiggle_tests {
         let cost_before: f32 = circle.iter().zip(&twisted).map(|(a, b)| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sum();
         let cost_after: f32 = circle.iter().zip(&aligned).map(|(a, b)| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sum();
         assert!(cost_after < 1e-2 && cost_after < cost_before * 0.01, "expected twist eliminated: before={cost_before}, after={cost_after}");
+    }
+
+    #[test]
+    fn color_lut_3d_parses_cube_and_interpolates_trilinearly() {
+        let cube = "TITLE \"Test Identity\"\nLUT_3D_SIZE 2\n0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n0.0 0.0 1.0\n1.0 0.0 1.0\n0.0 1.0 1.0\n1.0 1.0 1.0\n";
+        let lut = ColorLut3D::from_cube_str(cube).expect("parse cube");
+        assert_eq!(lut.size, 2);
+        let mid = lut.sample_trilinear(0.25, 0.5, 0.75);
+        assert!((mid[0] - 0.25).abs() < 1e-4);
+        assert!((mid[1] - 0.50).abs() < 1e-4);
+        assert!((mid[2] - 0.75).abs() < 1e-4);
+
+        let to = ColorLutPreset::from_name("teal_orange").build_lut().expect("teal_orange preset");
+        let sh = to.sample_trilinear(0.1, 0.1, 0.1);
+        let hi = to.sample_trilinear(0.9, 0.9, 0.9);
+        assert!(sh[2] > sh[0], "teal_orange shadows should lean cool blue/teal: {sh:?}");
+        assert!(hi[0] > hi[2], "teal_orange highlights should lean warm orange: {hi:?}");
+    }
+
+    #[test]
+    fn track_time_remap_supports_speed_ramp_and_reverse() {
+        let mut tr = Track::default();
+        tr.time_remap = Some(AnimTrack::from_keyframes(
+            0.0,
+            vec![
+                crate::keyframe::Keyframe::new(0.0, 20.0, Easing::Linear),
+                crate::keyframe::Keyframe::new(10.0, 0.0, Easing::Linear),
+            ],
+        ));
+        assert!((tr.effective_frame(0.0) - 20.0).abs() < 1e-3);
+        assert!((tr.effective_frame(5.0) - 10.0).abs() < 1e-3);
+        assert!((tr.effective_frame(10.0) - 0.0).abs() < 1e-3);
     }
 }

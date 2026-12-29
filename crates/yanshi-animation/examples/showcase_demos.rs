@@ -67,6 +67,8 @@ fn make_track(id: &str, z_index: i32, content: TrackKind) -> Track {
         matte_track_id: None,
         matte_inverted: false,
         matte_feather_px: 0.0,
+        matte_mode: Default::default(),
+        time_remap: None,
                     wind_warp: None,
         content,
     }
@@ -364,6 +366,9 @@ fn build_demo1(asset_dir: &Path) -> AnimationProject {
             sprite_path: None,
             sprite_b64: None,
             spin_deg_per_sec: 0.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 0.0,
         },
     );
     t_speed.in_frame = Some(36);
@@ -391,6 +396,9 @@ fn build_demo1(asset_dir: &Path) -> AnimationProject {
             sprite_path: Some(asset_dir.join("gold_talisman.png").to_string_lossy().into_owned()),
             sprite_b64: None,
             spin_deg_per_sec: 210.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 0.0,
         },
     ));
 
@@ -661,6 +669,9 @@ fn build_demo2(asset_dir: &Path) -> AnimationProject {
                 sprite_path: None,
                 sprite_b64: None,
                 spin_deg_per_sec: 0.0,
+                gravity_y: 0.0,
+                turbulence_amp: 0.0,
+                turbulence_freq: 0.0,
             },
         ));
 
@@ -1118,6 +1129,9 @@ fn build_demo3(asset_dir: &Path, ref_video_path: &Path) -> ShotSequence {
             sprite_path: Some(asset_dir.join("ember.png").to_string_lossy().into_owned()),
             sprite_b64: None,
             spin_deg_per_sec: 120.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 0.0,
         },
     ));
     s2.tracks.push(make_track(

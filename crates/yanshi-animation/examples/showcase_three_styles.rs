@@ -55,6 +55,8 @@ fn make_track(id: &str, z_index: i32, content: TrackKind) -> Track {
         matte_track_id: None,
         matte_inverted: false,
         matte_feather_px: 0.0,
+        matte_mode: Default::default(),
+        time_remap: None,
                     wind_warp: None,
         content,
     }
@@ -465,6 +467,9 @@ fn build_demo_v2() -> AnimationProject {
             sprite_path: None,
             sprite_b64: None,
             spin_deg_per_sec: 0.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 0.0,
         },
     );
     t_rain.out_frame = Some(52);
@@ -509,6 +514,9 @@ fn build_demo_v2() -> AnimationProject {
             sprite_path: None,
             sprite_b64: None,
             spin_deg_per_sec: 0.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 0.0,
         },
     );
     t_impact.in_frame = Some(53);

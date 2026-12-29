@@ -378,6 +378,8 @@ fn main() {
         matte_track_id: None,
         matte_inverted: false,
         matte_feather_px: 0.0,
+        matte_mode: Default::default(),
+        time_remap: None,
         wind_warp: None,
         content: TrackKind::BitmapRgba {
             source_layer_id: None,
@@ -419,6 +421,8 @@ fn main() {
         matte_track_id: None,
         matte_inverted: false,
         matte_feather_px: 0.0,
+        matte_mode: Default::default(),
+        time_remap: None,
         wind_warp: None,
         content: TrackKind::Rigged {
             canvas_w: w,

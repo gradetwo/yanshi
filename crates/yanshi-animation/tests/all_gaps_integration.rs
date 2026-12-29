@@ -53,6 +53,8 @@ fn make_track(id: &str, z_index: i32, kind: TrackKind) -> Track {
         matte_track_id: None,
         matte_inverted: false,
         matte_feather_px: 0.0,
+        matte_mode: Default::default(),
+        time_remap: None,
                     wind_warp: None,
         content: kind,
     }
@@ -327,6 +329,9 @@ fn test_all_new_tracks_and_vfx_render_distinct_frames() {
             sprite_path: Some(sprite_path.to_string_lossy().into_owned()),
             sprite_b64: None,
             spin_deg_per_sec: 180.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 0.0,
         },
     ));
 

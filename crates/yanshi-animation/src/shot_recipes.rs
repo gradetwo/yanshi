@@ -55,6 +55,8 @@ fn base_track(
         matte_track_id: None,
         matte_inverted: false,
         matte_feather_px: 0.0,
+        matte_mode: Default::default(),
+        time_remap: None,
                     wind_warp: None,
         content,
     }
@@ -1471,6 +1473,9 @@ pub fn recipe_indie_selective_rain(w: u32, h: u32, fps: u32, total_frames: u32) 
             sprite_path: None,
             sprite_b64: None,
             spin_deg_per_sec: 0.0,
+            gravity_y: 0.0,
+            turbulence_amp: 0.0,
+            turbulence_freq: 0.0,
         },
     ));
 

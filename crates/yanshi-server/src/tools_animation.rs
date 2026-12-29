@@ -513,6 +513,7 @@ fn normalize_shape_tag(raw: &str) -> String {
         "taperedstroke" | "tapered_stroke" => "tapered_stroke".to_owned(),
         "polygon" => "polygon".to_owned(),
         "polyline" | "line" => "polyline".to_owned(),
+        "dashed_polyline" | "dashedpolyline" | "dashed_line" | "dashed" => "dashed_polyline".to_owned(),
         "ring" | "arc" => "ring".to_owned(),
         other => other.to_owned(),
     }
@@ -591,7 +592,7 @@ fn normalize_shape_value(val: &Value) -> Value {
     }
     if matches!(
         shape_tag.as_str(),
-        "capsule" | "polyline" | "brush_stroke" | "tapered_stroke"
+        "capsule" | "polyline" | "dashed_polyline" | "brush_stroke" | "tapered_stroke"
     ) && !normalized.contains_key("color")
     {
         if let Some(s) = normalized.get("stroke").cloned() {
@@ -622,7 +623,7 @@ fn normalize_shape_value(val: &Value) -> Value {
             }
         }
     }
-    if shape_tag == "polyline" {
+    if shape_tag == "polyline" || shape_tag == "dashed_polyline" {
         let default_w = normalized
             .get("width_start")
             .or_else(|| normalized.get("start_width"))
@@ -1253,6 +1254,12 @@ fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
             [c[0], c[1], c[2]]
         }),
         split_tone_strength: f("split_tone_strength", 0.0).clamp(0.0, 1.0),
+        lut_preset: obj
+            .get("lut_preset")
+            .and_then(Value::as_str)
+            .map(yanshi_animation::ColorLutPreset::from_name)
+            .unwrap_or_default(),
+        lut_strength: f("lut_strength", 0.0).clamp(0.0, 1.0),
     })
 }
 
@@ -2345,6 +2352,8 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                     matte_inverted: false,
                     screen_space: false,
                     matte_feather_px: 0.0,
+                    matte_mode: yanshi_animation::MatteMode::Alpha,
+                    time_remap: None,
                     wind_warp: None,
                     content: TrackKind::BitmapRgba {
                         width: rw,
@@ -3848,6 +3857,18 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                         .get("spin_deg_per_sec")
                         .and_then(Value::as_f64)
                         .unwrap_or(140.0) as f32,
+                    gravity_y: args
+                        .get("gravity_y")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32,
+                    turbulence_amp: args
+                        .get("turbulence_amp")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32,
+                    turbulence_freq: args
+                        .get("turbulence_freq")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32,
                 }
             }
             "gradient" => {
@@ -3936,6 +3957,43 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(0.0, 48.0) as f32;
+    let matte_mode = match args
+        .get("matte_mode")
+        .and_then(Value::as_str)
+        .unwrap_or("alpha")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "luma" | "luminance" => yanshi_animation::MatteMode::Luma,
+        _ => yanshi_animation::MatteMode::Alpha,
+    };
+    let time_remap: Option<AnimTrack<f32>> = args.get("time_remap").and_then(|v| {
+        let arr = v.as_array()?;
+        let mut tr = AnimTrack::constant(0.0f32);
+        tr.keyframes.clear();
+        for item in arr {
+            if let Some(pair) = item.as_array() {
+                if pair.len() >= 2 {
+                    let out_f = pair[0].as_f64()? as f32;
+                    let src_f = pair[1].as_f64()? as f32;
+                    tr.set_keyframe(out_f, src_f, Easing::Linear);
+                }
+            } else if let Some(obj) = item.as_object() {
+                let out_f = obj.get("frame").and_then(Value::as_f64)? as f32;
+                let src_f = obj
+                    .get("source_frame")
+                    .or_else(|| obj.get("value"))
+                    .and_then(Value::as_f64)? as f32;
+                let easing = parse_easing(obj.get("easing")).unwrap_or(Easing::Linear);
+                tr.set_keyframe(out_f, src_f, easing);
+            }
+        }
+        if tr.keyframes.is_empty() {
+            None
+        } else {
+            Some(tr)
+        }
+    });
 
     let preserve_keyframes = args
         .get("preserve_keyframes")
@@ -3999,6 +4057,12 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 if args.contains_key("matte_feather_px") {
                     existing.matte_feather_px = matte_feather_px;
                 }
+                if args.contains_key("matte_mode") {
+                    existing.matte_mode = matte_mode;
+                }
+                if args.contains_key("time_remap") {
+                    existing.time_remap = time_remap;
+                }
                 if args.contains_key("wind_warp") {
                     existing.wind_warp = wind_warp;
                 }
@@ -4052,6 +4116,8 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             matte_track_id,
             matte_inverted,
             matte_feather_px,
+            matte_mode,
+            time_remap,
             screen_space: args
                 .get("screen_space")
                 .and_then(Value::as_bool)

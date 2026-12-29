@@ -68,7 +68,7 @@ pub use atmosphere_and_gauges::{CableParams, GaugeKind, GoboPattern, GoboShadowP
 pub use warp_and_vfx::{apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays, render_custom_sprite_particles, MeshWarp, MeshWarpKeyframe, PerspectiveQuad, VolumetricRaysParams};
 pub use timeline::{
     ComicPanelBuilder, LipSyncTrackBuilder, ParticleTrackBuilder, VectorMorphBuilder, morph_align_phase, morph_circle, morph_resample_polygon, morph_rocket, morph_rounded_rect, morph_star, PostProcessKeyframe, SlotAsset, SlotCue, SpeechBubbleBuilder, SpeechBubbleStyle, SpriteFacing, SubtitleTrackBuilder, TextTrackBuilder, WalkOnGroundPlane,
-    decode_base64, encode_base64, AnimationProject, BlendMode, CelFrame, ExposureMode,
+    decode_base64, encode_base64, AnimationProject, BlendMode, CelFrame, ColorLut3D, ColorLutPreset, ExposureMode, MatteMode,
     GradientKind, GradientStop, InkStrokeClip, Oscillate2D, WindWarp, PostProcess, LoopMode, morph_droplet, morph_flying_bird, morph_full_moon, morph_lotus_petal, morph_seed, MorphKeyframe, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind,
     RevealMask, TimelineMarker, Track, TrackKind, TransitionClip, TransitionKind, VectorShape,
 };
@@ -164,6 +164,8 @@ mod integration_tests {
                     matte_track_id: None,
                     matte_inverted: false,
                     matte_feather_px: 0.0,
+                    matte_mode: Default::default(),
+                    time_remap: None,
                     wind_warp: None,
                     content: TrackKind::Group,
                 },
@@ -188,6 +190,8 @@ mod integration_tests {
                     matte_track_id: None,
                     matte_inverted: false,
                     matte_feather_px: 0.0,
+                    matte_mode: Default::default(),
+                    time_remap: None,
                     wind_warp: None,
                     content: TrackKind::StaticShapes {
                         canvas_w: 128,
@@ -266,6 +270,8 @@ mod integration_tests {
                     matte_track_id: None,
                     matte_inverted: false,
                     matte_feather_px: 0.0,
+                    matte_mode: Default::default(),
+                    time_remap: None,
                     wind_warp: None,
                 content: TrackKind::StaticShapes {
                     canvas_w: 160,
@@ -351,6 +357,8 @@ mod integration_tests {
                     matte_track_id: None,
                     matte_inverted: false,
                     matte_feather_px: 0.0,
+                    matte_mode: Default::default(),
+                    time_remap: None,
                     wind_warp: None,
                     content: TrackKind::Gradient {
                         canvas_w: 160,
@@ -390,6 +398,8 @@ mod integration_tests {
                     matte_track_id: None,
                     matte_inverted: false,
                     matte_feather_px: 0.0,
+                    matte_mode: Default::default(),
+                    time_remap: None,
                     wind_warp: None,
                     oscillate: Some(Oscillate2D {
                         ty_amp: 3.0,
@@ -503,6 +513,8 @@ mod integration_tests {
                     matte_track_id: None,
                     matte_inverted: false,
                     matte_feather_px: 0.0,
+                    matte_mode: Default::default(),
+                    time_remap: None,
                     wind_warp: None,
                     content: TrackKind::StaticShapes {
                         canvas_w: 160,
@@ -540,6 +552,8 @@ mod integration_tests {
                     matte_track_id: None,
                     matte_inverted: false,
                     matte_feather_px: 0.0,
+                    matte_mode: Default::default(),
+                    time_remap: None,
                     wind_warp: None,
                     content: TrackKind::StaticShapes {
                         canvas_w: 160,
@@ -628,6 +642,8 @@ mod integration_tests {
                 matte_track_id: None,
                 matte_inverted: false,
                 matte_feather_px: 0.0,
+                matte_mode: Default::default(),
+                time_remap: None,
                     wind_warp: None,
                 content: TrackKind::BitmapRgba {
                     width: bw,
@@ -681,6 +697,8 @@ mod integration_tests {
                     matte_track_id: None,
                     matte_inverted: false,
                     matte_feather_px: 0.0,
+                    matte_mode: Default::default(),
+                    time_remap: None,
                     wind_warp: None,
                     content: TrackKind::StaticShapes {
                         canvas_w: 160,
@@ -717,6 +735,8 @@ mod integration_tests {
                     matte_track_id: Some("matte_shape".into()),
                     matte_inverted: false,
                     matte_feather_px: 0.0,
+                    matte_mode: Default::default(),
+                    time_remap: None,
                     wind_warp: None,
                     content: TrackKind::Gradient {
                         canvas_w: 160,
@@ -764,6 +784,8 @@ mod integration_tests {
                     matte_track_id: None,
                     matte_inverted: false,
                     matte_feather_px: 0.0,
+                    matte_mode: Default::default(),
+                    time_remap: None,
                     wind_warp: None,
                     content: TrackKind::StaticShapes {
                         canvas_w: 160,
@@ -802,6 +824,8 @@ mod integration_tests {
                     matte_track_id: None,
                     matte_inverted: false,
                     matte_feather_px: 0.0,
+                    matte_mode: Default::default(),
+                    time_remap: None,
                     wind_warp: None,
                     content: TrackKind::Text {
                         canvas_w: 160,
@@ -937,6 +961,8 @@ mod integration_tests {
                 matte_track_id: None,
                 matte_inverted: false,
                 matte_feather_px: 0.0,
+                matte_mode: Default::default(),
+                time_remap: None,
                     wind_warp: None,
                 content,
             }

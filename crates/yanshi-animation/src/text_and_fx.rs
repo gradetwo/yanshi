@@ -1443,6 +1443,9 @@ pub struct ParticleRenderParams {
     pub speed_px_per_sec: f32,
     pub drift_x: f32,
     pub drift_y: f32,
+    pub gravity_y: f32,
+    pub turbulence_amp: f32,
+    pub turbulence_freq: f32,
     pub region: Option<[f32; 4]>,
     pub frame: f32,
     pub fps: u32,
@@ -1479,6 +1482,17 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
         let size = min_s + (max_s - min_s) * r2;
         let life_period = 1.6 + r3 * 2.4;
         let phase = ((t_sec / life_period) + r0).fract();
+        let life_t = phase * life_period;
+        let grav_dy = 0.5 * p.gravity_y * life_t * life_t;
+        let (turb_dx, turb_dy) = if p.turbulence_amp.abs() > 0.01 {
+            let tf = if p.turbulence_freq > 0.01 { p.turbulence_freq } else { 1.5 };
+            let ang = t_sec * tf * std::f32::consts::TAU + r0 * 11.3 + r1 * 7.1;
+            let dx = libm::sinf(ang) * p.turbulence_amp + libm::cosf(ang * 0.53 + r2 * 6.28) * (p.turbulence_amp * 0.45);
+            let dy = libm::cosf(ang * 0.87 + r3 * 6.28) * (p.turbulence_amp * 0.7);
+            (dx, dy)
+        } else {
+            (0.0, 0.0)
+        };
         let fade = libm::sinf(phase * std::f32::consts::PI).clamp(0.0, 1.0);
 
         match p.kind {
@@ -1505,10 +1519,10 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
             }
             ParticleKind::InkMist => {
                 let px = rx
-                    + ((r0 * rw + (p.drift_x + (r3 - 0.5) * p.speed_px_per_sec) * t_sec)
+                    + ((r0 * rw + (p.drift_x + (r3 - 0.5) * p.speed_px_per_sec) * t_sec + turb_dx)
                         .rem_euclid(rw));
                 let py = ry
-                    + ((r1 * rh + (p.drift_y + (r4 - 0.5) * p.speed_px_per_sec * 0.5) * t_sec)
+                    + ((r1 * rh + (p.drift_y + (r4 - 0.5) * p.speed_px_per_sec * 0.5) * t_sec + grav_dy + turb_dy)
                         .rem_euclid(rh));
                 draw_soft_disc(buf, w, h, px, py, size * 1.4, col, fade * 0.45, true);
             }
@@ -1516,10 +1530,11 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
                 let px = rx
                     + ((r0 * rw
                         + (p.drift_x + p.speed_px_per_sec * 0.7) * t_sec
-                        + libm::sinf(t_sec * 2.2 + r1 * std::f32::consts::TAU) * 14.0)
+                        + libm::sinf(t_sec * 2.2 + r1 * std::f32::consts::TAU) * 14.0
+                        + turb_dx)
                         .rem_euclid(rw));
                 let py = ry
-                    + ((r1 * rh + (p.drift_y + p.speed_px_per_sec * 0.55) * t_sec).rem_euclid(rh));
+                    + ((r1 * rh + (p.drift_y + p.speed_px_per_sec * 0.55) * t_sec + grav_dy + turb_dy).rem_euclid(rh));
                 let ang = t_sec * (1.2 + r3 * 1.8) + r0 * std::f32::consts::TAU;
                 draw_petal(buf, w, h, px, py, size, size * 0.48, ang, col, 0.85);
             }
@@ -2844,6 +2859,9 @@ mod tests {
                 speed_px_per_sec: 10.0,
                 drift_x: 0.0,
                 drift_y: 0.0,
+                gravity_y: 0.0,
+                turbulence_amp: 0.0,
+                turbulence_freq: 0.0,
                 region: None,
                 frame: 10.0,
                 fps: 24,
