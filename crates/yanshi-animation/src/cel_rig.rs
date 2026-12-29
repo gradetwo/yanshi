@@ -606,6 +606,12 @@ pub struct PuppetDeformParams {
     pub flush_strength: f32,
     /// 脚底接地阴影不透明度（0..1）
     pub shadow_opacity: f32,
+    /// 场景明度匹配系数（夜景推荐 0.80..0.88，日景 0.96..1.0，防止角色在夜景中像发光贴纸）
+    pub scene_luma_scale: f32,
+    /// 黑线色温软化目标色（把生硬纯黑描边柔和融入场景阴影色温，如夜景深蓝/暖景深褐）
+    pub ink_tint_rgb: [u8; 3],
+    /// 真实背景光溢（Light-Wrap，0.0..0.35，让背景色彩轻微包裹角色外轮廓 2~3px，彻底消除抠图贴纸感）
+    pub light_wrap_strength: f32,
 }
 
 impl Default for PuppetDeformParams {
@@ -627,7 +633,10 @@ impl Default for PuppetDeformParams {
             rim_dir_x: 1.0,
             rim_strength: 0.0,
             flush_strength: 0.0,
-            shadow_opacity: 0.42,
+            shadow_opacity: 0.52,
+            scene_luma_scale: 1.0,
+            ink_tint_rgb: [22, 24, 30],
+            light_wrap_strength: 0.20,
         }
     }
 }
@@ -695,25 +704,52 @@ pub fn render_deformed_cel_puppet(
     let out_w = sw as f32 * sc_x;
     let out_h = sh as f32 * sc_y;
 
-    // 1. 脚底接地椭圆阴影（带微弱步态呼吸）
+    // 精确检测鞋底最下沿非透明行，彻底消除透明留白导致的“角色漂浮在地面上方”！
+    let mut sole_row = sh - 1;
+    'find_sole: for y in (0..sh).rev() {
+        let row_off = (y * sw * 4) as usize;
+        for x in 0..sw as usize {
+            if src[row_off + x * 4 + 3] > 60 {
+                sole_row = y;
+                break 'find_sole;
+            }
+        }
+    }
+    let sole_pad_px = ((sh - 1 - sole_row) as f32) * sc_y;
+    let grounded_foot_y = p.foot_y + sole_pad_px;
+
+    // 1. Adult Swim 广播级双层接地投影（紧贴鞋底深色接触核 + 柔和定向落影，彻底踩实地面！）
     if p.shadow_opacity > 0.01 {
-        let srx = (out_w * 0.34).max(16.0);
-        let sry = (srx * 0.19).max(5.0);
-        let sy0 = ((p.foot_y - sry * 1.4).floor() as i32).max(0);
+        let srx = (out_w * 0.36).max(20.0);
+        let sry = (srx * 0.16).max(6.0);
+        let cast_dx = -p.rim_dir_x * srx * 0.18;
+        let sy0 = ((p.foot_y - sry * 1.3).floor() as i32).max(0);
         let sy1 = ((p.foot_y + sry * 1.4).ceil() as i32).min(dh as i32 - 1);
-        let sx0 = ((p.foot_x - srx * 1.4).floor() as i32).max(0);
-        let sx1 = ((p.foot_x + srx * 1.4).ceil() as i32).min(dw as i32 - 1);
+        let sx0 = ((p.foot_x + cast_dx - srx * 1.45).floor() as i32).max(0);
+        let sx1 = ((p.foot_x + cast_dx + srx * 1.45).ceil() as i32).min(dw as i32 - 1);
         for y in sy0..=sy1 {
-            let dy = (y as f32 + 0.5 - p.foot_y) / sry;
+            let dy = (y as f32 + 0.5 - (p.foot_y + sry * 0.05)) / sry;
             for x in sx0..=sx1 {
-                let dx = (x as f32 + 0.5 - p.foot_x) / srx;
-                let d2 = dx * dx + dy * dy;
-                if d2 < 1.35 {
-                    let a = ((1.35 - d2) / 1.35).powf(1.5) * p.shadow_opacity;
+                let dx_core = (x as f32 + 0.5 - p.foot_x) / (srx * 0.85);
+                let dx_cast = (x as f32 + 0.5 - (p.foot_x + cast_dx)) / (srx * 1.18);
+                let d2_core = dx_core * dx_core + dy * dy * 1.35;
+                let d2_cast = dx_cast * dx_cast + dy * dy;
+                let mut a = 0.0f32;
+                if d2_cast < 1.0 {
+                    a = a.max((1.0 - d2_cast).powf(0.85) * p.shadow_opacity * 0.62);
+                }
+                if d2_core < 1.0 {
+                    a = a.max((1.0 - d2_core).powf(0.55) * p.shadow_opacity * 1.05);
+                }
+                if a > 0.005 {
+                    let a = a.clamp(0.0, 0.78);
                     let idx = ((y as u32 * dw + x as u32) * 4) as usize;
-                    dst[idx] = (dst[idx] as f32 * (1.0 - a) + 12.0 * a) as u8;
-                    dst[idx + 1] = (dst[idx + 1] as f32 * (1.0 - a) + 16.0 * a) as u8;
-                    dst[idx + 2] = (dst[idx + 2] as f32 * (1.0 - a) + 26.0 * a) as u8;
+                    let sr_c = p.ink_tint_rgb[0] as f32 * 0.55;
+                    let sg_c = p.ink_tint_rgb[1] as f32 * 0.55;
+                    let sb_c = p.ink_tint_rgb[2] as f32 * 0.62;
+                    dst[idx] = (dst[idx] as f32 * (1.0 - a) + sr_c * a) as u8;
+                    dst[idx + 1] = (dst[idx + 1] as f32 * (1.0 - a) + sg_c * a) as u8;
+                    dst[idx + 2] = (dst[idx + 2] as f32 * (1.0 - a) + sb_c * a) as u8;
                 }
             }
         }
@@ -723,8 +759,8 @@ pub fn render_deformed_cel_puppet(
     let pad = (out_w * 0.28).max(32.0);
     let x0 = ((p.foot_x - out_w * 0.5 - pad).floor() as i32).max(0);
     let x1 = ((p.foot_x + out_w * 0.5 + pad).ceil() as i32).min(dw as i32 - 1);
-    let y0 = ((p.foot_y - out_h - pad * 0.5).floor() as i32).max(0);
-    let y1 = ((p.foot_y + pad * 0.25).ceil() as i32).min(dh as i32 - 1);
+    let y0 = ((grounded_foot_y - out_h - pad * 0.5).floor() as i32).max(0);
+    let y1 = ((grounded_foot_y + pad * 0.25).ceil() as i32).min(dh as i32 - 1);
 
     let wb = p.walk_blend.clamp(0.0, 1.0);
     let wp = p.walk_phase;
@@ -738,7 +774,7 @@ pub fn render_deformed_cel_puppet(
     let sin_h = p.head_tilt.sin();
 
     for y in y0..=y1 {
-        let ny = (y as f32 + 0.5 - (p.foot_y - walk_bob - out_h)) / out_h;
+        let ny = (y as f32 + 0.5 - (grounded_foot_y - walk_bob - out_h)) / out_h;
         if ny < -0.08 || ny > 1.06 {
             continue;
         }
@@ -779,9 +815,18 @@ pub fn render_deformed_cel_puppet(
                 continue;
             }
 
-            let mut r = samp[0] * (1.0 - astr + astr * p.ambient_rgb[0]);
-            let mut g = samp[1] * (1.0 - astr + astr * p.ambient_rgb[1]);
-            let mut b = samp[2] * (1.0 - astr + astr * p.ambient_rgb[2]);
+            let luma_sc = p.scene_luma_scale.clamp(0.65, 1.15);
+            let mut r = samp[0] * (1.0 - astr + astr * p.ambient_rgb[0]) * luma_sc;
+            let mut g = samp[1] * (1.0 - astr + astr * p.ambient_rgb[1]) * luma_sc;
+            let mut b = samp[2] * (1.0 - astr + astr * p.ambient_rgb[2]) * luma_sc;
+            // 黑线色温软化：把生硬纯黑描边微调至场景阴影色温，彻底融入背景画风！
+            let max_c = samp[0].max(samp[1]).max(samp[2]);
+            if max_c < 58.0 {
+                let ik = ((58.0 - max_c) / 58.0) * 0.55;
+                r = r * (1.0 - ik) + p.ink_tint_rgb[0] as f32 * ik;
+                g = g * (1.0 - ik) + p.ink_tint_rgb[1] as f32 * ik;
+                b = b * (1.0 - ik) + p.ink_tint_rgb[2] as f32 * ik;
+            }
 
             // 吃辣/羞愧面部泛红（限定在头部区域）
             if p.flush_strength > 0.01 && v_norm < 0.32 {
@@ -804,6 +849,19 @@ pub fn render_deformed_cel_puppet(
             }
 
             let idx = ((y as u32 * dw + x as u32) * 4) as usize;
+            // 真实背景光溢（Light-Wrap）：外轮廓半透明/边缘像素轻微吸收背景色光，彻底消除贴纸白边感！
+            let lw = p.light_wrap_strength.clamp(0.0, 0.38);
+            if lw > 0.01 && a > 0.15 {
+                let adj_l = sample_rgba_bilinear(src, sw, sh, u - rim_step, v)[3] / 255.0;
+                let adj_r = sample_rgba_bilinear(src, sw, sh, u + rim_step, v)[3] / 255.0;
+                let sil = (1.0 - adj_l.min(adj_r)).clamp(0.0, 1.0);
+                if sil > 0.1 {
+                    let wk = sil * lw;
+                    r = r * (1.0 - wk) + dst[idx] as f32 * wk;
+                    g = g * (1.0 - wk) + dst[idx + 1] as f32 * wk;
+                    b = b * (1.0 - wk) + dst[idx + 2] as f32 * wk;
+                }
+            }
             let inv_a = 1.0 - a;
             dst[idx] = (r * a + dst[idx] as f32 * inv_a).clamp(0.0, 255.0) as u8;
             dst[idx + 1] = (g * a + dst[idx + 1] as f32 * inv_a).clamp(0.0, 255.0) as u8;
@@ -1061,6 +1119,9 @@ pub struct ModularRigState {
     pub rim_rgb: [u8; 3],
     pub rim_dir_x: f32,
     pub rim_strength: f32,
+    pub scene_luma_scale: f32,
+    pub ink_tint_rgb: [u8; 3],
+    pub light_wrap_strength: f32,
 }
 
 fn blit_part_rotated(
@@ -1081,6 +1142,8 @@ fn blit_part_rotated(
     rim_rgb: [u8; 3],
     rim_dir_x: f32,
     rstr: f32,
+    luma_sc: f32,
+    ink_tint: [u8; 3],
 ) {
     if sw < 2 || sh < 2 || scale_x <= 0.01 || scale_y <= 0.01 {
         return;
@@ -1125,9 +1188,17 @@ fn blit_part_rotated(
             if a <= 0.008 {
                 continue;
             }
-            let mut r = samp[0] * (1.0 - a_s + a_s * amb[0]);
-            let mut g = samp[1] * (1.0 - a_s + a_s * amb[1]);
-            let mut b = samp[2] * (1.0 - a_s + a_s * amb[2]);
+            let ls = luma_sc.clamp(0.65, 1.15);
+            let mut r = samp[0] * (1.0 - a_s + a_s * amb[0]) * ls;
+            let mut g = samp[1] * (1.0 - a_s + a_s * amb[1]) * ls;
+            let mut b = samp[2] * (1.0 - a_s + a_s * amb[2]) * ls;
+            let max_c = samp[0].max(samp[1]).max(samp[2]);
+            if max_c < 58.0 {
+                let ik = ((58.0 - max_c) / 58.0) * 0.55;
+                r = r * (1.0 - ik) + ink_tint[0] as f32 * ik;
+                g = g * (1.0 - ik) + ink_tint[1] as f32 * ik;
+                b = b * (1.0 - ik) + ink_tint[2] as f32 * ik;
+            }
             if r_s > 0.01 && a > 0.35 {
                 let adj = sample_rgba_bilinear(src, sw, sh, u + rdir_u * rim_step, v - rim_step * 0.3);
                 let edge = ((a - adj[3] / 255.0) * 1.6).clamp(0.0, 1.0);
@@ -1191,7 +1262,10 @@ pub fn render_modular_cutout_rig(
         rim_dir_x: st.rim_dir_x,
         rim_strength: st.rim_strength,
         flush_strength: 0.0,
-        shadow_opacity: 0.44,
+        shadow_opacity: 0.56,
+        scene_luma_scale: st.scene_luma_scale,
+        ink_tint_rgb: st.ink_tint_rgb,
+        light_wrap_strength: st.light_wrap_strength,
     };
     render_deformed_cel_puppet(
         dst, dw, dh,
@@ -1232,6 +1306,7 @@ pub fn render_modular_cutout_rig(
         head_sc, head_sc, head_rot, flip,
         st.ambient_rgb, st.ambient_strength,
         st.rim_rgb, st.rim_dir_x, st.rim_strength,
+        st.scene_luma_scale, st.ink_tint_rgb,
     );
 }
 
