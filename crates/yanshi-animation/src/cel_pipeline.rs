@@ -352,6 +352,70 @@ fn process_single_cell(
         }
     }
 
+    // 清除手臂/帽檐/双腿围成的封闭纯白背景空洞（如举手护帽时臂弯里的纯白底），
+    // 同时通过极严纯白均值阈值（>= 251）保护带灰蓝阴影折痕的白围裙与白袜！
+    {
+        let mut vis_w = vec![false; n];
+        for start in 0..n {
+            if vis_w[start] || is_bg[start] {
+                continue;
+            }
+            let sp = start * 4;
+            let smn = cell[sp].min(cell[sp + 1]).min(cell[sp + 2]);
+            let smx = cell[sp].max(cell[sp + 1]).max(cell[sp + 2]);
+            if smn < 248 || smx - smn > 5 {
+                continue;
+            }
+            vis_w[start] = true;
+            q.clear();
+            q.push_back(start);
+            let mut hole = Vec::new();
+            let mut sum_luma = 0u64;
+            let mut pure_cnt = 0usize;
+            while let Some(idx) = q.pop_front() {
+                hole.push(idx);
+                let pp = idx * 4;
+                let r = cell[pp];
+                let g = cell[pp + 1];
+                let b = cell[pp + 2];
+                sum_luma += (r as u64 + g as u64 + b as u64) / 3;
+                if r >= 250 && g >= 250 && b >= 250 {
+                    pure_cnt += 1;
+                }
+                let y = idx / cw;
+                let x = idx % cw;
+                for (nx, ny) in [
+                    (x.wrapping_sub(1), y),
+                    (x + 1, y),
+                    (x, y.wrapping_sub(1)),
+                    (x, y + 1),
+                ] {
+                    if nx < cw && ny < ch {
+                        let ni = ny * cw + nx;
+                        if !vis_w[ni] && !is_bg[ni] {
+                            let np = ni * 4;
+                            let nmn = cell[np].min(cell[np + 1]).min(cell[np + 2]);
+                            let nmx = cell[np].max(cell[np + 1]).max(cell[np + 2]);
+                            if nmn >= 246 && nmx - nmn <= 6 {
+                                vis_w[ni] = true;
+                                q.push_back(ni);
+                            }
+                        }
+                    }
+                }
+            }
+            // 只有面积适中且 90% 以上为无阴影纯白纸底的封闭区才判定为背景孔洞
+            if hole.len() >= 18 && hole.len() <= (n / 8) {
+                let avg = sum_luma / hole.len() as u64;
+                if avg >= 251 && pure_cnt * 100 >= hole.len() * 88 {
+                    for idx in hole {
+                        is_bg[idx] = true;
+                    }
+                }
+            }
+        }
+    }
+
     let mut fg: Vec<u8> = is_bg.iter().map(|&b| if b { 0 } else { 255 }).collect();
 
     // 连通域清除触碰左右边界的孤立细小碎边
@@ -891,9 +955,9 @@ mod tests {
                 let i = ((y * sw + x) * 4) as usize;
                 let inside_apron = (15..25).contains(&x) && (14..26).contains(&y);
                 if inside_apron {
-                    sheet[i] = 255;
-                    sheet[i + 1] = 255;
-                    sheet[i + 2] = 255;
+                    sheet[i] = 244;
+                    sheet[i + 1] = 246;
+                    sheet[i + 2] = 248;
                 } else {
                     sheet[i] = 60;
                     sheet[i + 1] = 120;
