@@ -42,6 +42,7 @@ pub mod warp_and_vfx;
 pub use text_and_fx::{CastShadow, ChromaKey, DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleKind, Reflection, RimLight, TextAlign, TextStaggerMode, TrackColorAdjust};
 pub mod timeline;
 
+pub use cel_pipeline::{build_xsheet_path_entries, composite_cel_with_shadow, composite_cel_with_shadow_opts, render_xsheet_sequence, render_xsheet_sequence_opts, slice_cel_sheet_rgba, AlignedCel, CelCompositeOptions, CelSheetSliceConfig, XSheetEntry};
 pub use camera::{Camera2D, CameraSample, CameraShake};
 pub use compositor::{audit_project_diagnostics, audit_project_visual_collisions, AnimationEngine, ProjectDiagnostics};
 pub use asset_prep::{audit_image_cutout_artifacts, extract_clean_cutout, extract_clean_cutout_opts, CutoutOptions, extract_ink_wash_layer, auto_color_match_to_background, bleed_seam_padding, clean_enclosed_white_holes, flip_rgba_horizontal, prepare_puppet_parts, sample_bg_env_tint, slice_character_sheet_auto, slice_sprite_sheet_aligned, PuppetPrepReport, SpriteSliceOptions, SpriteSliceResult};

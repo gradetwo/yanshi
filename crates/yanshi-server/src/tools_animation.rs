@@ -2797,6 +2797,137 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
     } else {
         let kind = args.get("kind").and_then(Value::as_str).unwrap_or("group");
         match kind {
+            "cel_sheet" | "traditional_cel" => {
+                let mut sheet_paths: Vec<String> = args
+                    .get("sheet_paths")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default();
+                if sheet_paths.is_empty() {
+                    if let Some(sp) = args.get("sheet_path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                        sheet_paths.push(sp.to_owned());
+                    }
+                }
+                if sheet_paths.is_empty() {
+                    return Err(err_detail!(InvalidArgument, "kind=cel_sheet 至少需要 sheet_path 或 sheet_paths"));
+                }
+                let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(4).max(1) as u32;
+                let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(2).max(1) as u32;
+                let slice_cfg = yanshi_animation::CelSheetSliceConfig {
+                    cols,
+                    rows,
+                    white_thresh: args.get("white_thresh").and_then(Value::as_u64).unwrap_or(232).min(255) as u8,
+                    max_sat: args.get("max_sat").and_then(Value::as_u64).unwrap_or(24).min(128) as u8,
+                    sliver_area_max: args.get("sliver_area_max").and_then(Value::as_u64).unwrap_or(320) as usize,
+                    defringe: args.get("defringe").and_then(Value::as_bool).unwrap_or(true),
+                };
+
+                let mut all_cels: Vec<yanshi_animation::AlignedCel> = Vec::new();
+                for sp in &sheet_paths {
+                    let safe = guarded_output_path(ctx, sp)?;
+                    let bytes = std::fs::read(&safe).map_err(|e| {
+                        err_detail!(InvalidArgument, format!("读取 sheet_path 失败 ({}): {e}", safe.display()))
+                    })?;
+                    let (sw, sh, srgba) = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+                        yanshi_render::png::decode_png(&bytes).ok_or_else(|| {
+                            err_detail!(InvalidArgument, format!("PNG 解码失败: {}", safe.display()))
+                        })?
+                    } else {
+                        let loaded = yanshi_animation::load_image_rgba(&safe.to_string_lossy())
+                            .map_err(|e| err_detail!(InvalidArgument, format!("加载原画表失败: {e}")))?;
+                        (loaded.width, loaded.height, loaded.pixels.clone())
+                    };
+                    all_cels.extend(yanshi_animation::slice_cel_sheet_rgba(&srgba, sw, sh, &slice_cfg));
+                }
+                if all_cels.is_empty() {
+                    return Err(err_detail!(InvalidArgument, "从原画表未提取到有效赛璐珞"));
+                }
+
+                let (bg_w, bg_h, bg_rgba) = if let Some(bp) = args
+                    .get("background_path")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    let safe = guarded_output_path(ctx, bp)?;
+                    let bytes = std::fs::read(&safe).map_err(|e| {
+                        err_detail!(InvalidArgument, format!("读取 background_path 失败 ({}): {e}", safe.display()))
+                    })?;
+                    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+                        yanshi_render::png::decode_png(&bytes).ok_or_else(|| {
+                            err_detail!(InvalidArgument, format!("background_path PNG 解码失败: {}", safe.display()))
+                        })?
+                    } else {
+                        let loaded = yanshi_animation::load_image_rgba(&safe.to_string_lossy())
+                            .map_err(|e| err_detail!(InvalidArgument, format!("加载背景板失败: {e}")))?;
+                        (loaded.width, loaded.height, loaded.pixels.clone())
+                    }
+                } else {
+                    (proj_w, proj_h, vec![255u8; (proj_w * proj_h * 4) as usize])
+                };
+
+                let entries: Vec<yanshi_animation::XSheetEntry> = match args.get("xsheet") {
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+                        err_detail!(InvalidArgument, format!("解析 xsheet 失败: {e}"))
+                    })?,
+                    None => {
+                        let cycle: Vec<usize> = (0..all_cels.len()).collect();
+                        let hold = args.get("hold").and_then(Value::as_u64).unwrap_or(2).max(1) as u32;
+                        yanshi_animation::build_xsheet_path_entries(
+                            &cycle,
+                            hold,
+                            (bg_w as f32 * 0.25, bg_h as f32 * 0.85, 0.9),
+                            (bg_w as f32 * 0.75, bg_h as f32 * 0.85, 0.9),
+                        )
+                    }
+                };
+                let mut copts = yanshi_animation::CelCompositeOptions::default();
+                if let Some(v) = args.get("shadow_opacity").and_then(Value::as_f64) {
+                    copts.shadow_opacity = (v as f32).clamp(0.0, 0.85);
+                }
+                if let Some(v) = args.get("shadow_dx_ratio").and_then(Value::as_f64) {
+                    copts.shadow_dx_ratio = (v as f32).clamp(-0.5, 0.5);
+                }
+                if let Some(v) = args.get("env_tint_strength").and_then(Value::as_f64) {
+                    copts.env_tint_strength = (v as f32).clamp(0.0, 0.45);
+                }
+
+                let rendered = yanshi_animation::render_xsheet_sequence_opts(&bg_rgba, bg_w, bg_h, &all_cels, &entries, &copts);
+                let seq_dir = std::env::temp_dir().join(format!(
+                    "yanshi_cel_{}_{}",
+                    doc_key.replace(['/', '\\', ' '], "_"),
+                    track_id.replace(['/', '\\', ' '], "_")
+                ));
+                let _ = std::fs::remove_dir_all(&seq_dir);
+                std::fs::create_dir_all(&seq_dir).map_err(|e| {
+                    err_detail!(Degraded, format!("创建 cel_sheet 缓存目录失败: {e}"))
+                })?;
+                let mut out_paths: Vec<String> = Vec::with_capacity(rendered.len());
+                for (fi, frame_rgba) in rendered.iter().enumerate() {
+                    let fp = seq_dir.join(format!("c_{fi:04}.png"));
+                    let png = yanshi_render::png::encode_png_fast(bg_w, bg_h, frame_rgba).ok_or_else(|| {
+                        err_detail!(Degraded, "cel_sheet PNG 编码失败")
+                    })?;
+                    std::fs::write(&fp, png).map_err(|e| {
+                        err_detail!(Degraded, format!("写入 cel_sheet 帧失败: {e}"))
+                    })?;
+                    out_paths.push(fp.to_string_lossy().into_owned());
+                }
+                let loop_mode = match args.get("loop_mode").and_then(Value::as_str).unwrap_or("hold_last") {
+                    "loop" => LoopMode::Loop,
+                    "ping_pong" | "pingpong" => LoopMode::PingPong,
+                    _ => LoopMode::HoldLast,
+                };
+                TrackKind::BitmapSequence {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    frames_dir: None,
+                    frame_paths: out_paths,
+                    hold: 1,
+                    loop_mode,
+                    start_frame_offset: 0,
+                    time_remap: None,
+                }
+            }
             "motion_bridge" | "sprite_bridge" => {
                 let raw_paths: Vec<String> = args
                     .get("frame_paths")
