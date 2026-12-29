@@ -34,7 +34,7 @@ const ALIEN_BG: &str = "/dev/shm/rm_ep2m/bg_alien_clean.png";
 const WARP_BG: &str = "/dev/shm/rm_ep2m/bg_warp_clean.png";
 const WAV_IN: &str = "/dev/shm/rm_ep2m/ep2m_mix_120s.wav";
 const OUT_MP4: &str =
-    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_ep2m_tv_176cels.mp4";
+    "/working_dir/c_8b75f4e0bbb530f5/artifacts/file_generation/ttl=63d/output/rick_morty_ep2m_on1s_on2s.mp4";
 
 struct Img {
     w: u32,
@@ -226,8 +226,8 @@ fn main() {
     );
 
     let (rick_beats, morty_beats) = load_beats_json("/dev/shm/rm_ep2m/ep2m_176_beats.json");
-    let rh = audit_max_hold_duration(&rick_beats, 2.4);
-    let mh = audit_max_hold_duration(&morty_beats, 2.4);
+    let rh = audit_max_hold_duration(&rick_beats, 1.0);
+    let mh = audit_max_hold_duration(&morty_beats, 1.0);
     println!("[yanshi-hold-lint] rick_beats={} (warnings={}), morty_beats={} (warnings={})", rick_beats.len(), rh.len(), morty_beats.len(), mh.len());
     assert!(rh.is_empty() && mh.is_empty(), "stretched static hold detected: {rh:?} {mh:?}");
 
@@ -239,9 +239,9 @@ fn main() {
     ];
 
     let shroom_beats = vec![
-        beat("alien_shroom", 55.60, 68.50, 0, 1, 24, CelPlaybackMode::Once), // Innocent dormant bud!
-        beat("alien_shroom", 68.50, 76.00, 2, 7, 16, CelPlaybackMode::Once), // Cracks open, turns red, teeth!
-        beat("alien_shroom", 76.00, 96.40, 8, 15, 4, CelPlaybackMode::Loop), // Raging crimson spore monster!
+        beat("alien_shroom", 55.60, 68.50, 0, 1, 2, CelPlaybackMode::Loop), // Innocent dormant bud!
+        beat("alien_shroom", 68.50, 76.00, 2, 7, 2, CelPlaybackMode::Once), // Cracks open, turns red, teeth!
+        beat("alien_shroom", 76.00, 96.40, 8, 15, 2, CelPlaybackMode::Loop), // Raging crimson spore monster!
     ];
 
     let mut loaded_map = BTreeMap::new();
