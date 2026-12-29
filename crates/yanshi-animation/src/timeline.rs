@@ -2185,6 +2185,86 @@ impl AnimationProject {
     /// 克隆指定轨道（完整复制其内容、样式与关键帧，并支持可选时间偏移与变速重映射）。
     /// 将工程内所有轨道与摄影机关键帧一键吸附到指定 BPM 节拍网格，并可选自动生成小节/节拍标记。
     /// 返回被对齐调整的关键帧总数。
+    /// 非破坏性裁切整个工程的时间范围到 `[start_frame, end_frame]`（含端点），
+    /// 自动平移轨道关键帧、入出点、摄影机、转场、后期关键帧与标记。
+    pub fn trim_range(&mut self, start_frame: u32, end_frame: u32) {
+        let s = start_frame.min(self.total_frames.saturating_sub(1));
+        let e = end_frame.max(s).min(self.total_frames.saturating_sub(1));
+        let shift = -(s as f32);
+        let new_total = (e - s + 1).max(1);
+        for t in &mut self.tracks {
+            t.transform.shift_frames(shift);
+            if let Some(tr) = &mut t.time_remap {
+                tr.shift_frames(shift);
+            }
+            if let Some(mp) = &mut t.motion_path {
+                mp.start_frame = (mp.start_frame + shift).max(0.0);
+                mp.end_frame = (mp.end_frame + shift).max(0.0);
+            }
+            if let Some(rm) = &mut t.reveal_mask {
+                rm.progress.shift_frames(shift);
+            }
+            t.in_frame = t.in_frame.map(|v| v.saturating_sub(s));
+            t.out_frame = t.out_frame.map(|v| v.saturating_sub(s).min(new_total - 1));
+        }
+        self.camera.x.shift_frames(shift);
+        self.camera.y.shift_frames(shift);
+        self.camera.zoom.shift_frames(shift);
+        self.camera.rotation_deg.shift_frames(shift);
+        self.camera.focus_depth.shift_frames(shift);
+        for tr in &mut self.transitions {
+            tr.start_frame += shift;
+            tr.end_frame += shift;
+        }
+        self.transitions.retain(|tr| tr.end_frame >= 0.0 && tr.start_frame <= new_total as f32);
+        for ppk in &mut self.post_process_keyframes {
+            ppk.frame += shift;
+        }
+        self.post_process_keyframes.retain(|p| p.frame >= 0.0 && p.frame <= new_total as f32);
+        for m in &mut self.markers {
+            m.frame = m.frame.saturating_sub(s);
+        }
+        self.markers.retain(|m| m.frame < new_total);
+        self.total_frames = new_total;
+    }
+
+    /// 全局工程变速重定时：`speed_factor > 1.0` 整体加速缩短时长，`0 < speed_factor < 1.0` 整体慢放拉长时长。
+    pub fn time_scale(&mut self, speed_factor: f32) {
+        let sf = speed_factor.clamp(0.1, 10.0);
+        let stretch = 1.0 / sf;
+        for t in &mut self.tracks {
+            t.transform.time_stretch(stretch, 0.0);
+            if let Some(tr) = &mut t.time_remap {
+                tr.time_stretch(stretch, 0.0);
+            }
+            if let Some(mp) = &mut t.motion_path {
+                mp.start_frame *= stretch;
+                mp.end_frame *= stretch;
+            }
+            if let Some(rm) = &mut t.reveal_mask {
+                rm.progress.time_stretch(stretch, 0.0);
+            }
+            t.in_frame = t.in_frame.map(|v| (v as f32 * stretch).round() as u32);
+            t.out_frame = t.out_frame.map(|v| (v as f32 * stretch).round() as u32);
+        }
+        self.camera.x.time_stretch(stretch, 0.0);
+        self.camera.y.time_stretch(stretch, 0.0);
+        self.camera.zoom.time_stretch(stretch, 0.0);
+        self.camera.rotation_deg.time_stretch(stretch, 0.0);
+        self.camera.focus_depth.time_stretch(stretch, 0.0);
+        for tr in &mut self.transitions {
+            tr.start_frame *= stretch;
+            tr.end_frame *= stretch;
+        }
+        for ppk in &mut self.post_process_keyframes {
+            ppk.frame *= stretch;
+        }
+        for m in &mut self.markers {
+            m.frame = (m.frame as f32 * stretch).round() as u32;
+        }
+        self.total_frames = ((self.total_frames as f32) * stretch).round().max(1.0) as u32;
+    }
+
     pub fn snap_keyframes_to_beat_grid(
         &mut self,
         bpm: f32,
@@ -4637,5 +4717,24 @@ mod wiggle_tests {
         let (ax1, ay1, _) = arc.sample(10.0).unwrap();
         assert!((ax0 - 100.0).abs() < 1e-2 && ay0.abs() < 1e-2);
         assert!(ax1.abs() < 1e-2 && (ay1 - 100.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn project_trim_range_and_time_scale_retime_cleanly() {
+        let mut proj = AnimationProject::new("nle", 320, 180, 24, 100);
+        proj.camera.zoom.set_keyframe(10.0, 1.0, Easing::Linear);
+        proj.camera.zoom.set_keyframe(50.0, 2.0, Easing::Linear);
+        proj.markers.push(TimelineMarker { frame: 30, label: "mid".to_owned(), kind: "beat".to_owned() });
+
+        proj.trim_range(10, 59);
+        assert_eq!(proj.total_frames, 50);
+        assert!((proj.camera.sample(0.0).zoom - 1.0).abs() < 1e-3);
+        assert!((proj.camera.sample(40.0).zoom - 2.0).abs() < 1e-3);
+        assert_eq!(proj.markers[0].frame, 20);
+
+        proj.time_scale(2.0);
+        assert_eq!(proj.total_frames, 25);
+        assert!((proj.camera.sample(20.0).zoom - 2.0).abs() < 1e-3);
+        assert_eq!(proj.markers[0].frame, 10);
     }
 }

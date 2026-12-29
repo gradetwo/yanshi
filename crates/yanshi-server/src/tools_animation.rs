@@ -1814,6 +1814,10 @@ fn parse_foley_kind(raw: &str) -> Option<FoleyKind> {
         "jade_chime" | "jadechime" | "chime" => Some(FoleyKind::JadeChime),
         "peking_gong" | "pekinggong" | "gong" => Some(FoleyKind::PekingGong),
         "clapper_wood" | "clapperwood" | "clapper" => Some(FoleyKind::ClapperWood),
+        "camera_shutter" | "shutter" | "camera_click" => Some(FoleyKind::CameraShutter),
+        "heartbeat" | "heart_beat" | "pulse" => Some(FoleyKind::Heartbeat),
+        "footstep_single" | "step" | "walk_step" => Some(FoleyKind::Footstep),
+        "bell_chime" | "wind_chime" => Some(FoleyKind::BellChime),
         _ => None,
     }
 }
@@ -3895,6 +3899,8 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     "rain" | "rain_streaks" => ParticleKind::Rain,
                     "snow" | "ash" => ParticleKind::Snow,
                     "comic_impact" | "impact_lines" => ParticleKind::ComicImpact,
+                    "ember" | "embers" | "sparks" | "fire_sparks" => ParticleKind::Ember,
+                    "confetti" | "party" => ParticleKind::Confetti,
                     other => {
                         return Err(err_detail!(
                             InvalidArgument,

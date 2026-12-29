@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::keyframe::{Affine2D, AnimTrack};
+use crate::keyframe::{Affine2D, AnimTrack, Easing};
 
 fn default_shake_freq() -> f32 { 14.0 }
 fn default_shake_decay() -> f32 { 2.0 }
@@ -194,6 +194,60 @@ impl Camera2D {
         self
     }
 
+    /// 经典希区柯克式滑动变焦曲线（Dolly Zoom）：在 `[start_frame, end_frame]` 平滑推拉焦距。
+    pub fn dolly_zoom(
+        &mut self,
+        start_frame: f32,
+        end_frame: f32,
+        start_zoom: f32,
+        end_zoom: f32,
+        easing: Easing,
+    ) {
+        self.zoom.set_keyframe(start_frame, start_zoom.max(0.05), easing);
+        self.zoom.set_keyframe(end_frame, end_zoom.max(0.05), Easing::Linear);
+    }
+
+    /// 电影级甩镜横摇（Whip Pan）：使用 `EaseInOutExpo` 快速从当前位偏移 `(dx, dy)`。
+    pub fn whip_pan(&mut self, start_frame: f32, end_frame: f32, dx: f32, dy: f32) {
+        let sx = self.x.sample(start_frame);
+        let sy = self.y.sample(start_frame);
+        self.x.set_keyframe(start_frame, sx, Easing::EaseInOutExpo);
+        self.y.set_keyframe(start_frame, sy, Easing::EaseInOutExpo);
+        self.x.set_keyframe(end_frame, sx + dx, Easing::Linear);
+        self.y.set_keyframe(end_frame, sy + dy, Easing::Linear);
+    }
+
+    /// 纪录片/静态原画经典 Ken Burns 缓慢推拉摇移。
+    pub fn ken_burns(
+        &mut self,
+        start_frame: f32,
+        end_frame: f32,
+        start_center: [f32; 2],
+        end_center: [f32; 2],
+        start_zoom: f32,
+        end_zoom: f32,
+    ) {
+        self.x.set_keyframe(start_frame, start_center[0], Easing::EaseInOutSine);
+        self.y.set_keyframe(start_frame, start_center[1], Easing::EaseInOutSine);
+        self.zoom.set_keyframe(start_frame, start_zoom.max(0.05), Easing::EaseInOutSine);
+        self.x.set_keyframe(end_frame, end_center[0], Easing::Linear);
+        self.y.set_keyframe(end_frame, end_center[1], Easing::Linear);
+        self.zoom.set_keyframe(end_frame, end_zoom.max(0.05), Easing::Linear);
+    }
+
+    /// 景深拉焦（Rack Focus）：在 `[start_frame, end_frame]` 平滑切换 `focus_depth`。
+    pub fn rack_focus(
+        &mut self,
+        start_frame: f32,
+        end_frame: f32,
+        from_depth: f32,
+        to_depth: f32,
+        easing: Easing,
+    ) {
+        self.focus_depth.set_keyframe(start_frame, from_depth, easing);
+        self.focus_depth.set_keyframe(end_frame, to_depth, Easing::Linear);
+    }
+
     /// 在第 `frame` 帧采样摄影机状态（自动叠加所有激活的冲击震动与手持漂移）。
     #[must_use]
     pub fn sample(&self, frame: f32) -> CameraSample {
@@ -375,5 +429,21 @@ mod tests {
         s_out.apply_follow_target(700.0, 310.0, &cfg);
         assert!((s_out.x - 595.0).abs() < 1e-3, "got x={}", s_out.x);
         assert!((s_out.y - 300.0).abs() < 1e-3, "got y={}", s_out.y);
+    }
+
+    #[test]
+    fn camera_cinematography_helpers_set_expected_curves() {
+        let mut cam = Camera2D::centered(1280, 720);
+        cam.ken_burns(0.0, 24.0, [600.0, 360.0], [680.0, 320.0], 1.0, 1.2);
+        cam.rack_focus(0.0, 24.0, 0.0, 2.0, Easing::EaseInOutCubic);
+        let s0 = cam.sample(0.0);
+        let s24 = cam.sample(24.0);
+        assert!((s0.x - 600.0).abs() < 1e-2 && (s24.x - 680.0).abs() < 1e-2);
+        assert!((s0.zoom - 1.0).abs() < 1e-3 && (s24.zoom - 1.2).abs() < 1e-3);
+        assert!((s0.focus_depth - 0.0).abs() < 1e-3 && (s24.focus_depth - 2.0).abs() < 1e-3);
+
+        cam.whip_pan(24.0, 36.0, 200.0, -50.0);
+        let s36 = cam.sample(36.0);
+        assert!((s36.x - 880.0).abs() < 1e-2 && (s36.y - 270.0).abs() < 1e-2);
     }
 }

@@ -78,6 +78,11 @@ pub enum ParticleKind {
     Snow,
     /// 黑白漫画强冲击放射尖刺线（粗细渐变、边缘直刺画面中心）。
     ComicImpact,
+    /// 炽热上升火星/余烬（高亮白黄核心 + 橙红光晕尾迹，适合篝火、战斗与锻造场景）。
+    #[serde(alias = "embers", alias = "sparks", alias = "fire_sparks")]
+    Ember,
+    /// 旋转翻飞彩带/五彩纸屑（3D 翻滚压缩投影，适合庆典、开奖与欢快转场）。
+    Confetti,
 }
 
 /// 图层投影特效。
@@ -1671,6 +1676,54 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
                     }
                     let rad_px = (base_thick * frac * frac).max(0.7);
                     draw_soft_disc(buf, w, h, lx, ly, rad_px, col, 0.92, false);
+                }
+            }
+            ParticleKind::Ember => {
+                let travel = (p.speed_px_per_sec * (0.65 + 0.7 * r3)).max(24.0);
+                let px = rx + (r0 * rw + p.drift_x * life_t + libm::sinf(t_sec * 3.1 + r2 * 6.28) * 14.0 + turb_dx).rem_euclid(rw.max(1.0));
+                let py = ry + (r1 * rh - travel * life_t + p.drift_y * life_t + grav_dy + turb_dy).rem_euclid(rh.max(1.0));
+                let flicker = 0.65 + 0.35 * libm::sinf(t_sec * 16.0 + r0 * 25.0);
+                let halo_r = (size * 1.35).clamp(2.0, 18.0);
+                let core_r = (size * 0.45).clamp(1.0, 6.0);
+                let halo_col = [col[0], (col[1] as f32 * 0.55) as u8, (col[2] as f32 * 0.15) as u8, col[3]];
+                let core_col = [255, 245, 200, 255];
+                draw_soft_disc(buf, w, h, px, py, halo_r, halo_col, 0.48 * flicker, true);
+                draw_soft_disc(buf, w, h, px, py, core_r, core_col, 0.95 * flicker, false);
+            }
+            ParticleKind::Confetti => {
+                let fall = (p.speed_px_per_sec * (0.55 + 0.75 * r3)).max(32.0);
+                let px = rx + (r0 * rw + p.drift_x * life_t + libm::sinf(t_sec * 2.4 + r1 * 6.28) * 18.0 + turb_dx).rem_euclid(rw.max(1.0));
+                let py = ry + (r1 * rh + fall * life_t + p.drift_y * life_t + grav_dy + turb_dy).rem_euclid(rh.max(1.0));
+                let palette: [[u8; 4]; 5] = [
+                    col,
+                    [255, 92, 118, 255],
+                    [255, 209, 64, 255],
+                    [72, 207, 173, 255],
+                    [92, 164, 255, 255],
+                ];
+                let c_col = palette[(i as usize) % palette.len()];
+                let rot = t_sec * (3.0 + 3.0 * r2) + r0 * 6.28;
+                let tumble = (libm::cosf(t_sec * 5.5 + r3 * 6.28)).abs().max(0.22);
+                let half_l = (size * 0.85).clamp(2.5, 16.0);
+                let half_w = (size * 0.42 * tumble).clamp(1.2, 8.0);
+                let ca = libm::cosf(rot);
+                let sa = libm::sinf(rot);
+                let bound = (half_l + 2.0).ceil() as i32;
+                let cx_i = px.round() as i32;
+                let cy_i = py.round() as i32;
+                for dy in -bound..=bound {
+                    let yy = cy_i + dy;
+                    if yy < 0 || yy >= h as i32 { continue; }
+                    for dx in -bound..=bound {
+                        let xx = cx_i + dx;
+                        if xx < 0 || xx >= w as i32 { continue; }
+                        let lx = dx as f32 * ca + dy as f32 * sa;
+                        let ly = -dx as f32 * sa + dy as f32 * ca;
+                        if lx.abs() <= half_l && ly.abs() <= half_w {
+                            let o = ((yy as usize) * (w as usize) + (xx as usize)) * 4;
+                            blend_pixel_over(buf, o, c_col, 0.92);
+                        }
+                    }
                 }
             }
         }

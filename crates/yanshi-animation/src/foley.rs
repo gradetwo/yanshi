@@ -57,6 +57,14 @@ pub enum FoleyKind {
     PekingGong,
     /// 传统戏曲/皮影檀板脆响（短促高辨识度木板击节）。
     ClapperWood,
+    /// 单反/胶片机械快门两段咔嚓声（适合 FlashCut、定格切镜与画册翻拍）。
+    CameraShutter,
+    /// 低频双搏心跳声（lub-dub，适合悬疑推进、特写与情绪张力）。
+    Heartbeat,
+    /// 干脆脚步踩踏声（适合角色行走循环与入场节奏同步）。
+    Footstep,
+    /// 清越寺钟/风铃泛音余韵（适合片头揭示、吉卜力/水墨意境收尾）。
+    BellChime,
 }
 
 /// 单个时间轴音效事件。
@@ -589,6 +597,69 @@ pub fn render_foley_wav(
                     right[start_idx + i] += s * gr;
                 }
             }
+            FoleyKind::CameraShutter => {
+                let len_sec = if cue.duration_sec > 0.03 { cue.duration_sec } else { 0.16 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let click1 = (-t * 140.0).exp() * (rng.next_f32() * 0.7 + (tau * 2400.0 * pitch * t).sin() * 0.3);
+                    let t2 = (t - 0.055).max(0.0);
+                    let click2 = if t >= 0.055 {
+                        (-t2 * 110.0).exp() * (rng.next_f32() * 0.6 + (tau * 1850.0 * pitch * t2).sin() * 0.4) * 0.85
+                    } else {
+                        0.0
+                    };
+                    let s = (click1 + click2) * 0.75;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::Heartbeat => {
+                let len_sec = if cue.duration_sec > 0.05 { cue.duration_sec } else { 0.65 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let lub = (t / 0.015).min(1.0) * (-t * 18.0).exp() * (tau * (58.0 - 18.0 * t).max(32.0) * pitch * t).sin();
+                    let t2 = (t - 0.22).max(0.0);
+                    let dub = if t >= 0.22 {
+                        (t2 / 0.012).min(1.0) * (-t2 * 22.0).exp() * (tau * (50.0 - 14.0 * t2).max(28.0) * pitch * t2).sin() * 0.72
+                    } else {
+                        0.0
+                    };
+                    let s = (lub + dub) * 0.90;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::Footstep => {
+                let len_sec = if cue.duration_sec > 0.03 { cue.duration_sec } else { 0.14 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let thud = (-t * 42.0).exp() * (tau * 115.0 * pitch * t).sin() * 0.55;
+                    let scuff = (-t * 55.0).exp() * rng.next_f32() * 0.45;
+                    let s = (thud + scuff) * 0.75;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::BellChime => {
+                let len_sec = if cue.duration_sec > 0.1 { cue.duration_sec } else { 1.6 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let f0 = 880.0 * pitch;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let atk = (t / 0.004).min(1.0);
+                    let s = atk
+                        * ((tau * f0 * t).sin() * (-t * 2.2).exp() * 0.55
+                            + (tau * f0 * 2.0 * t).sin() * (-t * 3.8).exp() * 0.25
+                            + (tau * f0 * 2.756 * t).sin() * (-t * 5.2).exp() * 0.15
+                            + (tau * f0 * 4.07 * t).sin() * (-t * 7.5).exp() * 0.08)
+                        * 0.72;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
         }
     }
 
@@ -660,6 +731,10 @@ mod tests {
             FoleyCue::new(FoleyKind::SpeechBlip, 0.7).duration(0.5),
             FoleyCue::new(FoleyKind::ComicPop, 0.9),
             FoleyCue::new(FoleyKind::HarborBell, 0.1).duration(1.2),
+            FoleyCue::new(FoleyKind::CameraShutter, 0.35),
+            FoleyCue::new(FoleyKind::Heartbeat, 0.55),
+            FoleyCue::new(FoleyKind::Footstep, 0.85),
+            FoleyCue::new(FoleyKind::BellChime, 0.4).duration(1.0),
         ];
         let clip = render_foley_wav(&cues, 1.5, &out).expect("render foley wav");
         assert_eq!(clip.path, out.to_string_lossy());
