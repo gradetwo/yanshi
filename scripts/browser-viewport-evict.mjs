@@ -135,7 +135,7 @@ console.log(`  接线前置：state.docId = ${JSON.stringify(wiring.docId)}｜�
 
 const PIXEL_SUM = `(() => {
   const canvases = Array.from(document.querySelectorAll("canvas"));
-  const c = canvases.sort((a, b) => b.width * b.height - a.width * a.height)[0];
+  const c = document.getElementById("board") || canvases.sort((a, b) => b.width * b.height - a.width * a.height)[0];
   if (!c || !c.width || !c.height) return null;
   const g = c.getContext("2d");
   if (!g) return null;
@@ -193,7 +193,7 @@ if (picked !== "pan") voidRun(`选不到手形工具（实测 ${JSON.stringify(p
 const box = await evaluate(
   `(() => {
      const cs = Array.from(document.querySelectorAll("canvas"));
-     const c = cs.sort((a, b) => b.width * b.height - a.width * a.height)[0];
+     const c = document.getElementById("board") || cs.sort((a, b) => b.width * b.height - a.width * a.height)[0];
      if (!c) return null;
      const r = c.getBoundingClientRect();
      return {

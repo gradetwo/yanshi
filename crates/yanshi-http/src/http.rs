@@ -382,7 +382,8 @@ impl Response {
         use std::collections::HashMap;
         use std::hash::{Hash as _, Hasher as _};
         use std::sync::{Mutex, OnceLock};
-        static GZIP_CACHE: OnceLock<Mutex<HashMap<(usize, u64), Vec<u8>>>> = OnceLock::new();
+        type GzipCache = HashMap<(usize, u64), Vec<u8>>;
+        static GZIP_CACHE: OnceLock<Mutex<GzipCache>> = OnceLock::new();
         let cache_key = {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             self.body.hash(&mut h);
@@ -470,7 +471,9 @@ impl Response {
             if let Some(inm) = if_none_match {
                 let matched = inm.split(',').any(|part| {
                     let p = part.trim();
-                    p == "*" || p == etag || p.trim_start_matches("W/") == etag.trim_start_matches("W/")
+                    p == "*"
+                        || p == etag
+                        || p.trim_start_matches("W/") == etag.trim_start_matches("W/")
                 });
                 if matched {
                     self.status = 304;

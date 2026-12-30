@@ -80,7 +80,9 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
     let compression = u16_at(bytes, at).ok_or_else(|| PsdError::new("缺少压缩方式"))?;
     at += 2;
     if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
-        return Err(PsdError::new(format!("PSD 尺寸 {width}×{height} 超出安全上限（1..=16384）")));
+        return Err(PsdError::new(format!(
+            "PSD 尺寸 {width}×{height} 超出安全上限（1..=16384）"
+        )));
     }
     let pixels = (width as usize)
         .checked_mul(height as usize)

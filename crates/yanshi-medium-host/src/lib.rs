@@ -1,5 +1,6 @@
 //! **介质插件宿主** ✓ —— 让**服务端/MCP 侧**也能画出油画、水彩等质感 ✓（真实用户 P1-3 ✓）。
 
+pub mod calibration;
 use yanshi_core::{Bbox, ErrorCode, ErrorContext, Result, YanshiError};
 
 /// 一个介质的元信息 ✓（**id + version 随对象记录** ✓ —— 设计 11.1 的硬要求 ✓）。

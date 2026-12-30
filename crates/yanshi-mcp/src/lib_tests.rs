@@ -446,14 +446,20 @@ fn serve_loop_reads_and_writes_lines() {
 /// 第 1440 轮审计：文件存储失败曾**静默**回退内存 ⇒ 承诺的「警告」必须有信号。
 #[test]
 fn file_store_init_error_fails_startup_instead_of_falling_back_to_memory() {
-    let dir = std::env::temp_dir().join(format!("yanshi-mcp-fallback-{}.not-a-dir", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "yanshi-mcp-fallback-{}.not-a-dir",
+        std::process::id()
+    ));
     std::fs::write(&dir, b"not a directory").expect("write marker file");
     let res = Server::new(McpOptions {
         root: Some(dir.clone()),
         ..McpOptions::default()
     });
     let _ = std::fs::remove_file(&dir);
-    assert!(res.is_err(), "--root 初始化失败时必须报错退出，不得静默回退到内存");
+    assert!(
+        res.is_err(),
+        "--root 初始化失败时必须报错退出，不得静默回退到内存"
+    );
 }
 
 #[test]

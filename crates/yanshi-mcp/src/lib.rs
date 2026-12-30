@@ -342,19 +342,16 @@ impl Server {
             "resources/read" => {
                 let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
                 if uri == "yanshi://document/current" {
-                    let doc_summary = self
-                        .workspace
-                        .document(&self.options.doc_id)
-                        .map(|doc| {
-                            let state = doc.state();
-                            json!({
-                                "width": state.width,
-                                "height": state.height,
-                                "head_seq": doc.head_seq(),
-                                "layers": state.layers.len(),
-                                "objects": state.objects.len(),
-                            })
-                        });
+                    let doc_summary = self.workspace.document(&self.options.doc_id).map(|doc| {
+                        let state = doc.state();
+                        json!({
+                            "width": state.width,
+                            "height": state.height,
+                            "head_seq": doc.head_seq(),
+                            "layers": state.layers.len(),
+                            "objects": state.objects.len(),
+                        })
+                    });
                     let text = json!({
                         "doc_id": self.options.doc_id,
                         "server": SERVER_NAME,

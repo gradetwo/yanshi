@@ -897,9 +897,7 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
             if width > MAX_CANVAS_EDGE || height > MAX_CANVAS_EDGE {
                 return Err(err(
                     ErrorCode::InvalidArgument,
-                    format!(
-                        "几何操作的新画布尺寸 {width}×{height} 超过单边上限 {MAX_CANVAS_EDGE}"
-                    ),
+                    format!("几何操作的新画布尺寸 {width}×{height} 超过单边上限 {MAX_CANVAS_EDGE}"),
                 ));
             }
             let matrix = atom

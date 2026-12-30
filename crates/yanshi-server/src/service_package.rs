@@ -624,10 +624,28 @@ impl Workspace {
                             .and_then(serde_json::Value::as_object)
                             .map(|map| {
                                 let mut out = serde_json::Map::new();
-                                for key in ["source", "bitmap", "replayable", "medium", "text_provenance"] {
+                                for key in [
+                                    "source",
+                                    "bitmap",
+                                    "replayable",
+                                    "medium",
+                                    "text_provenance",
+                                ] {
                                     if let Some(v) = map.get(key) {
                                         out.insert(key.to_owned(), v.clone());
                                     }
+                                }
+                                if let Some(data_source) = map
+                                    .get("data")
+                                    .and_then(serde_json::Value::as_object)
+                                    .and_then(|data| data.get("source"))
+                                {
+                                    let mut data_out = serde_json::Map::new();
+                                    data_out.insert("source".to_owned(), data_source.clone());
+                                    out.insert(
+                                        "data".to_owned(),
+                                        serde_json::Value::Object(data_out),
+                                    );
                                 }
                                 serde_json::Value::Object(out)
                             })

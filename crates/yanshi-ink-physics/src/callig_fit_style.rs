@@ -166,6 +166,26 @@ pub struct StylePackIr {
     /// 字形几何包围盒面积占 em² 的比例（与真实墨迹覆盖率语义区分）
     #[serde(default)]
     pub bbox_area_ratio: RobustStat,
+    /// 4-2 全局光学重心 x（em 坐标 0..1000）
+    #[serde(default)]
+    pub optical_centroid_x: RobustStat,
+    /// 4-2 全局光学重心 y（em 坐标 0..1000）
+    #[serde(default)]
+    pub optical_centroid_y: RobustStat,
+    /// 低样本笔类向书体类别收缩后的保留权重（kind -> master_weight）
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shrinkage_weights: BTreeMap<String, f32>,
+    /// 由 physics prior 观察到的笔画连接风格（flowing / independent）
+    #[serde(default)]
+    pub connection_style: String,
+    #[serde(default)]
+    pub low_sample: bool,
+    #[serde(default)]
+    pub sample_size_tier: String,
+    #[serde(default)]
+    pub effective_sample_size: f32,
+    #[serde(default)]
+    pub quality_mean_confidence: f32,
     pub material: MaterialIr,
     pub stroke_kind_distributions: BTreeMap<String, StrokeKindDistribution>,
     pub slot_distributions: BTreeMap<u8, SlotDistribution>,
@@ -773,6 +793,14 @@ pub fn aggregate_plates_to_style_pack_with_options(
         aspect_ratio: compute_robust_stat(&ar_samples),
         ink_fill_ratio: ink_fill_stat,
         bbox_area_ratio: bbox_area_stat,
+        optical_centroid_x: RobustStat::default(),
+        optical_centroid_y: RobustStat::default(),
+        shrinkage_weights: BTreeMap::new(),
+        connection_style: "independent".to_string(),
+        low_sample: false,
+        sample_size_tier: String::new(),
+        effective_sample_size: n_eff,
+        quality_mean_confidence: 0.0,
         material,
         stroke_kind_distributions,
         slot_distributions,
@@ -935,6 +963,9 @@ struct StyleEnergyWeights {
     morphology: f32,
     interlock: f32,
     whitespace: f32,
+    /// Share of style-fit budget assigned to material priors. Not an energy term; it
+    /// scales how strongly material_bounds may pull the base material toward observed values.
+    material: f32,
 }
 
 impl Default for StyleEnergyWeights {
@@ -948,6 +979,7 @@ impl Default for StyleEnergyWeights {
             morphology: 0.0,
             interlock: 0.0,
             whitespace: 0.0,
+            material: 0.10,
         }
     }
 }
@@ -994,6 +1026,10 @@ fn parse_style_weights(
         }
         if let Some(v) = read(&["whitespace", "whitespace_e"]) {
             w.whitespace = v.max(0.0);
+            any_explicit = true;
+        }
+        if let Some(v) = read(&["material", "material_e"]) {
+            w.material = v.max(0.0);
             any_explicit = true;
         }
     }
@@ -1305,6 +1341,620 @@ fn strokes_from_retrieval_geometry(
     Vec::new()
 }
 
+fn _json_stat_median(v: Option<&serde_json::Value>, key: &str) -> Option<f32> {
+    let s = v?.get(key)?;
+    let n = s
+        .get("n")
+        .or_else(|| s.get("sample_count"))
+        .and_then(|x| x.as_f64())
+        .unwrap_or(1.0);
+    if n <= 0.0 {
+        return None;
+    }
+    s.get("median")
+        .or_else(|| s.get("value"))
+        .and_then(|x| x.as_f64())
+        .filter(|x| x.is_finite())
+        .map(|x| x as f32)
+}
+
+fn _json_stat_q90(v: Option<&serde_json::Value>, key: &str) -> Option<f32> {
+    let s = v?.get(key)?;
+    let n = s
+        .get("n")
+        .or_else(|| s.get("sample_count"))
+        .and_then(|x| x.as_f64())
+        .unwrap_or(1.0);
+    if n <= 0.0 {
+        return None;
+    }
+    s.get("q90")
+        .and_then(|x| x.as_f64())
+        .filter(|x| x.is_finite())
+        .map(|x| x as f32)
+}
+
+/// Compact view of the physics-prior dimensions that directly drive stroke kinematics,
+/// tip micro-shape, reservoir depletion and continuous bristle material parameters.
+#[derive(Clone, Copy, Default, Debug)]
+struct PhysicsPriorLite {
+    pressure: Option<f32>,
+    speed_em_s: Option<f32>,
+    dwell_med: Option<f32>,
+    dwell_end: Option<f32>,
+    roll_deg: Option<f32>,
+    z: Option<f32>,
+    width_asymmetry: Option<f32>,
+    apex_sharpness: Option<f32>,
+    bevel_flatness: Option<f32>,
+    cut_angle_deg: Option<f32>,
+    left_shoulder_bulge: Option<f32>,
+    right_shoulder_bulge: Option<f32>,
+    #[allow(dead_code)]
+    ink_gradient: Option<f32>,
+    stiffness: Option<f32>,
+    rebound_speed: Option<f32>,
+    split_threshold: Option<f32>,
+    water_capacity_mul: Option<f32>,
+    tip_sharpness: Option<f32>,
+    depletion_scale: Option<f32>,
+}
+
+fn parse_physics_prior(req: &StyleFitRequest) -> PhysicsPriorLite {
+    let Some(pp) = req
+        .retrieval
+        .as_ref()
+        .and_then(|r| r.get("physics_prior"))
+        .filter(|v| v.is_object())
+    else {
+        return PhysicsPriorLite::default();
+    };
+    let kin = pp.get("kinematics");
+    let tip = pp.get("tip_micro");
+    let res = pp.get("reservoir");
+    let br = pp.get("bristle_physics");
+    let start = _json_stat_median(res, "tip_ink_start");
+    let end = _json_stat_median(res, "tip_ink_end");
+    let ink_gradient = match (start, end) {
+        (Some(a), Some(b)) => Some(((a - b).clamp(-1.0, 1.0) * 0.60).clamp(-0.6, 0.6)),
+        _ => None,
+    };
+    PhysicsPriorLite {
+        pressure: _json_stat_median(kin, "pressure"),
+        speed_em_s: _json_stat_median(kin, "speed_em_s"),
+        dwell_med: _json_stat_median(kin, "dwell_ms"),
+        dwell_end: _json_stat_q90(kin, "dwell_ms"),
+        roll_deg: _json_stat_median(kin, "roll_deg"),
+        z: _json_stat_median(kin, "z"),
+        width_asymmetry: _json_stat_median(kin, "width_asymmetry"),
+        apex_sharpness: _json_stat_median(tip, "apex_sharpness"),
+        bevel_flatness: _json_stat_median(tip, "bevel_flatness"),
+        cut_angle_deg: _json_stat_median(tip, "cut_angle_deg"),
+        left_shoulder_bulge: _json_stat_median(tip, "left_shoulder_bulge"),
+        right_shoulder_bulge: _json_stat_median(tip, "right_shoulder_bulge"),
+        ink_gradient,
+        stiffness: _json_stat_median(br, "stiffness"),
+        rebound_speed: _json_stat_median(br, "rebound_speed"),
+        split_threshold: _json_stat_median(br, "split_threshold"),
+        water_capacity_mul: _json_stat_median(br, "water_capacity_mul"),
+        tip_sharpness: _json_stat_median(br, "tip_sharpness"),
+        depletion_scale: _json_stat_median(br, "depletion_scale"),
+    }
+}
+
+fn legendre_basis_at(u: f32) -> [f32; 5] {
+    let p0 = 1.0f32;
+    let p1 = u;
+    let p2 = 0.5 * (3.0 * u * u - 1.0);
+    let p3 = 0.5 * (5.0 * u * u * u - 3.0 * u);
+    let p4 = 0.125 * (35.0 * u * u * u * u - 30.0 * u * u + 3.0);
+    [p0, p1, p2, p3, p4]
+}
+
+fn stroke_log_width_legendre(st: &PlannedStroke) -> Option<[f32; 5]> {
+    let n = st.points.len();
+    if n < 3 {
+        return None;
+    }
+    let mut logs: Vec<f32> = Vec::with_capacity(n);
+    for pt in &st.points {
+        let w = match (pt.width_left, pt.width_right) {
+            (Some(l), Some(r)) => l + r,
+            (Some(l), None) => l * 2.0,
+            (None, Some(r)) => r * 2.0,
+            (None, None) => st.brush_size_px,
+        };
+        logs.push((w.max(0.15)).ln());
+    }
+    let mean = logs.iter().sum::<f32>() / n as f32;
+    let mut coeff = [0.0f32; 5];
+    for (i, logw) in logs.iter().enumerate() {
+        let t = i as f32 / (n - 1) as f32;
+        let u = 2.0 * t - 1.0;
+        let basis = legendre_basis_at(u);
+        let f = *logw - mean;
+        for k in 0..5 {
+            coeff[k] += f * basis[k];
+        }
+    }
+    for k in 0..5 {
+        coeff[k] = coeff[k] / n as f32 * (2 * k + 1) as f32;
+    }
+    Some(coeff)
+}
+
+/// Apply advanced 44-d Stage2B width-profile Legendre tokens (by_stroke_kind[*].log_width_legendre)
+/// to per-stroke width profiles. Coeff 1..4 shape end/mid distribution while coeff 0 (scale) is
+/// left to the explicit width_em tokens to avoid double amplification.
+fn apply_advanced_width_profile(
+    strokes: &mut [PlannedStroke],
+    token_priors: Option<&serde_json::Value>,
+    strength: f32,
+) {
+    let Some(by_kind) = token_priors
+        .and_then(|tp| tp.get("advanced"))
+        .and_then(|a| a.get("by_stroke_kind"))
+        .and_then(|v| v.as_object())
+    else {
+        return;
+    };
+    let gain = 0.18 * strength.clamp(0.0, 1.5);
+    if gain <= 1e-4 {
+        return;
+    }
+    for st in strokes.iter_mut() {
+        let kind_str = stroke_kind_str(st.kind);
+        let Some(arr) = by_kind
+            .get(kind_str)
+            .and_then(|v| v.get("log_width_legendre"))
+            .and_then(|v| v.as_array())
+        else {
+            continue;
+        };
+        if arr.len() < 5 {
+            continue;
+        }
+        let Some(cur) = stroke_log_width_legendre(st) else {
+            continue;
+        };
+        let mut delta = [0.0f32; 5];
+        let mut obs = 0usize;
+        for k in 1..5 {
+            let stat = &arr[k];
+            let n = stat
+                .get("n")
+                .or_else(|| stat.get("sample_count"))
+                .and_then(|x| x.as_f64())
+                .unwrap_or(0.0);
+            let Some(tgt) = stat.get("median").and_then(|x| x.as_f64()) else {
+                continue;
+            };
+            if n <= 0.0 || !tgt.is_finite() {
+                continue;
+            }
+            let conf = (n / (n + 50.0)).clamp(0.0, 1.0) as f32;
+            delta[k] = (tgt as f32 - cur[k]) * conf;
+            obs += 1;
+        }
+        if obs == 0 {
+            continue;
+        }
+        let n = st.points.len();
+        // L1..L4 encode the along-stroke *shape*; normalize their multiplicative effect to
+        // mean ~= 1 so shape transfer never inflates/deflates overall stroke weight.
+        let mut raw_factors: Vec<f32> = Vec::with_capacity(n);
+        let mut mean_factor = 0.0f32;
+        for i in 0..n {
+            let t = if n > 1 {
+                i as f32 / (n - 1) as f32
+            } else {
+                0.5
+            };
+            let basis = legendre_basis_at(2.0 * t - 1.0);
+            let mut adj = 0.0f32;
+            for k in 1..5 {
+                adj += delta[k] * basis[k];
+            }
+            let factor = libm::expf((gain * adj).clamp(-0.35, 0.35)).clamp(0.75, 1.32);
+            mean_factor += factor;
+            raw_factors.push(factor);
+        }
+        let norm = (mean_factor / n.max(1) as f32).max(0.2);
+        let mean_before: f32 = st
+            .points
+            .iter()
+            .map(|p| p.width_left.unwrap_or(0.0) + p.width_right.unwrap_or(0.0))
+            .sum::<f32>()
+            / n.max(1) as f32;
+        for (i, pt) in st.points.iter_mut().enumerate() {
+            let factor = (raw_factors[i] / norm).clamp(0.35, 2.50);
+            if let Some(w) = pt.width_left {
+                pt.width_left = Some((w * factor).clamp(0.4, 64.0));
+            }
+            if let Some(w) = pt.width_right {
+                pt.width_right = Some((w * factor).clamp(0.4, 64.0));
+            }
+        }
+        // Restore the original mean half-width after clamping; shape transfer should only
+        // redistribute width along the stroke, never change its overall weight.
+        let mean_after: f32 = st
+            .points
+            .iter()
+            .map(|p| p.width_left.unwrap_or(0.0) + p.width_right.unwrap_or(0.0))
+            .sum::<f32>()
+            / n.max(1) as f32;
+        if mean_after > 1e-4 && mean_before > 1e-4 {
+            let fix = (mean_before / mean_after).clamp(0.5, 2.0);
+            for pt in st.points.iter_mut() {
+                if let Some(w) = pt.width_left {
+                    pt.width_left = Some((w * fix).clamp(0.4, 64.0));
+                }
+                if let Some(w) = pt.width_right {
+                    pt.width_right = Some((w * fix).clamp(0.4, 64.0));
+                }
+            }
+        }
+    }
+}
+
+/// Retrieval-prototype geometry projected into slot-normalized statistics. This lets
+/// retrieval geometry influence candidates and radical energy even when L1 skeleton_prior
+/// exists (previously prototype geometry was only a no-skeleton fallback).
+#[derive(Clone, Copy, Debug)]
+struct RetrievalSlotPrior {
+    cx: f32,
+    cy: f32,
+    sx: f32,
+    sy: f32,
+    width_ratio: f32,
+    weight: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct RetrievalGeometryPrior {
+    slots: BTreeMap<u8, RetrievalSlotPrior>,
+}
+
+fn parse_retrieval_geometry_prior(
+    retrieval: Option<&serde_json::Value>,
+) -> Option<RetrievalGeometryPrior> {
+    let protos = retrieval?.get("prototypes")?.as_array()?;
+    let mut slots: BTreeMap<u8, RetrievalSlotPrior> = BTreeMap::new();
+    for proto in protos {
+        let slot_raw = proto.get("matched_slot").or_else(|| proto.get("slot"));
+        let slot = json_slot_id(slot_raw);
+        if slot == 255 {
+            continue;
+        }
+        let Some(items) = proto
+            .get("geometry")
+            .and_then(|g| g.get("strokes"))
+            .and_then(|v| v.as_array())
+        else {
+            continue;
+        };
+        let mut pts: Vec<(f32, f32, f32)> = Vec::new();
+        let mut stroke_widths: Vec<f32> = Vec::new();
+        for item in items {
+            let arr = item
+                .get("centerline_em")
+                .or_else(|| item.get("centerline_mean_em"))
+                .and_then(|v| v.as_array());
+            let Some(arr) = arr else { continue };
+            let ws: Vec<f32> = item
+                .get("widths_em")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_f64().map(|v| v as f32))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (i, p) in arr.iter().enumerate() {
+                let Some(x) = p.get(0).and_then(|v| v.as_f64()) else {
+                    continue;
+                };
+                let Some(y) = p.get(1).and_then(|v| v.as_f64()) else {
+                    continue;
+                };
+                let w = ws.get(i).or_else(|| ws.first()).copied().unwrap_or(24.0);
+                pts.push((x as f32, y as f32, w));
+                stroke_widths.push(w);
+            }
+        }
+        if pts.len() < 4 {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        );
+        for &(x, y, _) in &pts {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+        let bw = (x1 - x0).max(1.0);
+        let bh = (y1 - y0).max(1.0);
+        let cx = pts.iter().map(|p| (p.0 - x0) / bw).sum::<f32>() / pts.len() as f32;
+        let cy = pts.iter().map(|p| (p.1 - y0) / bh).sum::<f32>() / pts.len() as f32;
+        let sx = (pts
+            .iter()
+            .map(|p| ((p.0 - x0) / bw - cx).powi(2))
+            .sum::<f32>()
+            / pts.len() as f32)
+            .sqrt();
+        let sy = (pts
+            .iter()
+            .map(|p| ((p.1 - y0) / bh - cy).powi(2))
+            .sum::<f32>()
+            / pts.len() as f32)
+            .sqrt();
+        let mean_w = stroke_widths.iter().sum::<f32>() / stroke_widths.len().max(1) as f32;
+        let width_ratio = (mean_w / bw.max(bh)).clamp(0.02, 2.5);
+        let score = proto.get("score").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+        let qual = proto
+            .get("breakdown")
+            .and_then(|b| b.get("quality"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.7) as f32;
+        let weight = (score.max(0.05) * qual.clamp(0.2, 1.0)).clamp(0.05, 1.0);
+        let cand = RetrievalSlotPrior {
+            cx,
+            cy,
+            sx: sx.max(0.05),
+            sy: sy.max(0.05),
+            width_ratio,
+            weight,
+        };
+        let replace = slots
+            .get(&slot)
+            .map(|old| cand.weight > old.weight)
+            .unwrap_or(true);
+        if replace {
+            slots.insert(slot, cand);
+        }
+    }
+    if slots.is_empty() {
+        None
+    } else {
+        Some(RetrievalGeometryPrior { slots })
+    }
+}
+
+fn apply_retrieval_slot_prior(
+    strokes: &mut [PlannedStroke],
+    prior: Option<&RetrievalGeometryPrior>,
+    work_size: f32,
+    strength: f32,
+) {
+    let Some(prior) = prior else { return };
+    let s = strength.clamp(0.0, 1.5);
+    if s <= 1e-4 {
+        return;
+    }
+    let mut groups: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
+    for (i, st) in strokes.iter().enumerate() {
+        if st.component_slot != 255 {
+            groups.entry(st.component_slot).or_default().push(i);
+        }
+    }
+    for (slot, idxs) in groups {
+        let Some(p) = prior.slots.get(&slot) else {
+            continue;
+        };
+        let mut x0 = f32::INFINITY;
+        let mut y0 = f32::INFINITY;
+        let mut x1 = f32::NEG_INFINITY;
+        let mut y1 = f32::NEG_INFINITY;
+        let mut n_pt = 0usize;
+        let mut sum_x = 0.0f32;
+        let mut sum_y = 0.0f32;
+        let mut sum_w = 0.0f32;
+        for &i in &idxs {
+            for pt in &strokes[i].points {
+                x0 = x0.min(pt.x);
+                y0 = y0.min(pt.y);
+                x1 = x1.max(pt.x);
+                y1 = y1.max(pt.y);
+                sum_x += pt.x;
+                sum_y += pt.y;
+                n_pt += 1;
+                let w = match (pt.width_left, pt.width_right) {
+                    (Some(l), Some(r)) => l + r,
+                    (Some(l), None) => l * 2.0,
+                    (None, Some(r)) => r * 2.0,
+                    (None, None) => strokes[i].brush_size_px,
+                };
+                sum_w += w;
+            }
+        }
+        if n_pt < 2 || !x0.is_finite() || x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let bw = (x1 - x0).max(1.0);
+        let bh = (y1 - y0).max(1.0);
+        let cx = (sum_x / n_pt as f32 - x0) / bw;
+        let cy = (sum_y / n_pt as f32 - y0) / bh;
+        let sx = (idxs
+            .iter()
+            .flat_map(|&i| strokes[i].points.iter())
+            .map(|pt| ((pt.x - x0) / bw - cx).powi(2))
+            .sum::<f32>()
+            / n_pt as f32)
+            .sqrt()
+            .max(0.05);
+        let sy = (idxs
+            .iter()
+            .flat_map(|&i| strokes[i].points.iter())
+            .map(|pt| ((pt.y - y0) / bh - cy).powi(2))
+            .sum::<f32>()
+            / n_pt as f32)
+            .sqrt()
+            .max(0.05);
+        let cur_wr = ((sum_w / n_pt as f32) / bw.max(bh)).max(0.01);
+        let g = s * p.weight.clamp(0.05, 1.0);
+        // Normalized centroid shift (bounded to 6% of work_size).
+        let dx = ((p.cx - cx) * bw * 0.22 * g).clamp(-work_size * 0.06, work_size * 0.06);
+        let dy = ((p.cy - cy) * bh * 0.22 * g).clamp(-work_size * 0.06, work_size * 0.06);
+        let fx = (1.0 + (p.sx / sx - 1.0) * 0.16 * g).clamp(0.84, 1.16);
+        let fy = (1.0 + (p.sy / sy - 1.0) * 0.16 * g).clamp(0.84, 1.16);
+        let wf = (1.0 + (p.width_ratio / cur_wr - 1.0) * 0.08 * g).clamp(0.90, 1.10);
+        let mid_x = 0.5 * (x0 + x1);
+        let mid_y = 0.5 * (y0 + y1);
+        for &i in &idxs {
+            for pt in strokes[i].points.iter_mut() {
+                pt.x = (mid_x + (pt.x - mid_x) * fx + dx).clamp(2.0, work_size - 3.0);
+                pt.y = (mid_y + (pt.y - mid_y) * fy + dy).clamp(2.0, work_size - 3.0);
+            }
+            strokes[i].brush_size_px = (strokes[i].brush_size_px * wf).clamp(1.0, work_size * 0.25);
+            for pt in strokes[i].points.iter_mut() {
+                if let Some(w) = pt.width_left {
+                    pt.width_left = Some((w * wf).clamp(0.4, work_size * 0.12));
+                }
+                if let Some(w) = pt.width_right {
+                    pt.width_right = Some((w * wf).clamp(0.4, work_size * 0.12));
+                }
+            }
+        }
+    }
+}
+
+/// Apply physics-prior kinematics (pressure/z/roll/speed/dwell), tip micro-shape,
+/// reservoir ink gradient and connection style to candidate strokes.
+fn apply_physics_runtime_prior(
+    strokes: &mut [PlannedStroke],
+    phys: &PhysicsPriorLite,
+    sp: Option<&StylePackIr>,
+    work_size: f32,
+    strength: f32,
+) {
+    let s = strength.clamp(0.0, 1.5);
+    if s <= 1e-4 {
+        return;
+    }
+    let _ = phys.cut_angle_deg;
+    let strength01 = s.min(1.0);
+    let speed_px = phys
+        .speed_em_s
+        .map(|v| (v * work_size / 1000.0).clamp(20.0, 1200.0));
+    let sharp = phys.apex_sharpness.unwrap_or(0.35);
+    let bevel = phys.bevel_flatness.unwrap_or(0.30);
+    let tip_mul = (1.0 + 0.18 * (bevel - 0.30) - 0.18 * (sharp - 0.35)).clamp(0.80, 1.18);
+    let tip_gain = (tip_mul - 1.0) * 0.8 * strength01;
+    let flowing = sp
+        .map(|v| v.connection_style.as_str() == "flowing")
+        .unwrap_or(false);
+    for st in strokes.iter_mut() {
+        let n = st.points.len();
+        if n == 0 {
+            continue;
+        }
+        // Entry/exit micro-shape: apex sharpness/bevel flatness/shoulder bulge from tip_micro.
+        for (idx, pt) in st.points.iter_mut().enumerate() {
+            let is_first = idx == 0;
+            let is_last = idx + 1 == n;
+            let mut l_mul = 1.0f32;
+            let mut r_mul = 1.0f32;
+            if is_first || is_last {
+                let tip = 1.0 + tip_gain;
+                l_mul *= tip;
+                r_mul *= tip;
+            }
+            if is_first {
+                let lb = phys.left_shoulder_bulge.unwrap_or(0.0);
+                let rb = phys.right_shoulder_bulge.unwrap_or(0.0);
+                l_mul *= (1.0 + lb * 0.20 * strength01).clamp(0.82, 1.18);
+                r_mul *= (1.0 + rb * 0.20 * strength01).clamp(0.82, 1.18);
+            }
+            if let Some(wa) = phys.width_asymmetry {
+                let a = wa.clamp(-0.5, 0.5) * 0.5 * strength01;
+                l_mul *= 1.0 + a;
+                r_mul *= 1.0 - a;
+            }
+            if let Some(w) = pt.width_left {
+                pt.width_left = Some((w * l_mul).clamp(0.35, work_size * 0.14));
+            }
+            if let Some(w) = pt.width_right {
+                pt.width_right = Some((w * r_mul).clamp(0.35, work_size * 0.14));
+            }
+            if let Some(pv) = phys.pressure {
+                pt.pressure = (pt.pressure + (pv.clamp(0.08, 1.0) - pt.pressure) * strength01)
+                    .clamp(0.05, 1.0);
+            }
+            if let Some(zv) = phys.z {
+                pt.z = (pt.z + (zv.clamp(0.0, 0.9) - pt.z) * strength01).clamp(0.0, 1.0);
+            }
+            if let Some(rv) = phys.roll_deg {
+                pt.roll_deg = pt.roll_deg + (rv.clamp(-90.0, 90.0) - pt.roll_deg) * strength01;
+            }
+            if let Some(dm) = phys.dwell_med {
+                let target = if is_first || is_last {
+                    phys.dwell_end.map(|q| dm.max(q * 0.5)).unwrap_or(dm)
+                } else {
+                    dm
+                };
+                pt.dwell_ms =
+                    (pt.dwell_ms + (target.clamp(0.0, 220.0) - pt.dwell_ms) * strength01).max(0.0);
+            }
+        }
+        if let Some(spx) = speed_px {
+            let mut t = 0.0f32;
+            for i in 0..n {
+                st.points[i].speed_px_s = spx;
+                if i > 0 {
+                    let dx = st.points[i].x - st.points[i - 1].x;
+                    let dy = st.points[i].y - st.points[i - 1].y;
+                    let dist = libm::hypotf(dx, dy);
+                    t += (dist / spx.max(1.0)) * 1000.0 + st.points[i].dwell_ms * 0.35;
+                }
+                st.points[i].time_ms = t;
+            }
+            st.duration_ms = t.max(40.0);
+        }
+        if flowing && s >= 0.4 {
+            st.connection_style = ConnectionStyle::Flowing;
+        }
+    }
+    // Global optical centroid recenter (bounded): pulls the candidate's point centroid
+    // toward the master's observed optical centroid instead of always assuming canvas center.
+    if let Some(sp) = sp {
+        if sp.optical_centroid_x.sample_count > 0 && sp.optical_centroid_y.sample_count > 0 {
+            let margin = work_size * 0.08;
+            let span = work_size * 0.84;
+            let tx = margin + (sp.optical_centroid_x.median / 1000.0) * span;
+            let ty = margin + (sp.optical_centroid_y.median / 1000.0) * span;
+            let mut cnt = 0usize;
+            let mut sx0 = 0.0f32;
+            let mut sy0 = 0.0f32;
+            for st in strokes.iter() {
+                for pt in &st.points {
+                    sx0 += pt.x;
+                    sy0 += pt.y;
+                    cnt += 1;
+                }
+            }
+            if cnt > 0 {
+                let cur_x = sx0 / cnt as f32;
+                let cur_y = sy0 / cnt as f32;
+                let dx =
+                    ((tx - cur_x) * 0.20 * strength01).clamp(-work_size * 0.035, work_size * 0.035);
+                let dy =
+                    ((ty - cur_y) * 0.20 * strength01).clamp(-work_size * 0.035, work_size * 0.035);
+                for st in strokes.iter_mut() {
+                    for pt in st.points.iter_mut() {
+                        pt.x = (pt.x + dx).clamp(2.0, work_size - 3.0);
+                        pt.y = (pt.y + dy).clamp(2.0, work_size - 3.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn apply_style_params(
     base: &[PlannedStroke],
     p: StyleCandidateParams,
@@ -1324,6 +1974,11 @@ fn apply_style_params(
     let mut out = base.to_vec();
     for st in &mut out {
         let kind_str = stroke_kind_str(st.kind);
+        let kind_strength = strength
+            * style_pack
+                .and_then(|sp| sp.shrinkage_weights.get(kind_str).copied())
+                .unwrap_or(1.0)
+                .clamp(0.25, 1.0);
         let orig_brush_px = st.brush_size_px;
         let mut kind_w_mul = w_eff;
         let mut target_ang = p.nib_angle_deg;
@@ -1336,7 +1991,7 @@ fn apply_style_params(
                         // 锚定大类骨架自身笔宽：风格包只做有界收细/微调，不再把上游拟合的
                         // 绝对宽度令牌（可能已膨胀）成倍放大到未见字上。
                         let ratio = (dist.width_em.median / cur_em).clamp(0.55, 1.12);
-                        kind_w_mul *= 1.0 + (ratio - 1.0) * strength;
+                        kind_w_mul *= 1.0 + (ratio - 1.0) * kind_strength;
                     }
                 }
                 if dist.nib_angle_deg.sample_count > 0 {
@@ -1345,8 +2000,14 @@ fn apply_style_params(
                 if dist.nib_ar.sample_count > 0 {
                     target_ar = 0.5 * target_ar + 0.5 * dist.nib_ar.median;
                 }
-                st.entry_style = dist.dominant_entry_style.clone();
-                st.exit_style = dist.dominant_exit_style.clone();
+                // Style-fit synthesizes strokes from explicit width profiles. Non-default
+                // entry/exit enums switch bristle3d into the calligraphy crisp-tip branch,
+                // which with sparse-sample low-water material fragments strokes into dry
+                // hollow shells (verified on real kai 国). Keep the measured entry/exit
+                // width ratios (already applied above) and stable corner metadata instead;
+                // do not emit gesture enums that re-enter the incompatible branch.
+                st.entry_style = "default".to_string();
+                st.exit_style = "default".to_string();
                 st.corner_style = dist.dominant_corner_style.clone();
                 st.edge_mode = dist.dominant_edge_mode.clone();
             }
@@ -1369,6 +2030,34 @@ fn apply_style_params(
                         .or_else(|| v.as_f64())
                         .map(|x| x as f32)
                 };
+                // Nib stats may be zero-filled placeholders (sample_count=0 /
+                // identified_rate=0) in style tokens. Never let them pull the nib
+                // angle/AR to zero; only consume real observations.
+                let med_nib = |v: Option<&serde_json::Value>| -> Option<(f32, f32)> {
+                    let v = v?;
+                    let n = v
+                        .get("sample_count")
+                        .or_else(|| v.get("n"))
+                        .and_then(|x| x.as_f64())
+                        .unwrap_or(1.0);
+                    if n <= 0.0 {
+                        return None;
+                    }
+                    if let Some(rate) = v.get("identified_rate").and_then(|x| x.as_f64()) {
+                        if rate <= 0.0 {
+                            return None;
+                        }
+                    }
+                    // Caller may specify an effective nib weight (e.g. physics-prior
+                    // fallback replacing zero-filled style-pack nib fields); otherwise
+                    // scale gently by sample confidence.
+                    let conf = v
+                        .get("nib_weight")
+                        .and_then(|x| x.as_f64())
+                        .map(|x| x.clamp(0.05, 1.0) as f32)
+                        .unwrap_or_else(|| (n / (n + 3.0)).clamp(0.0, 1.0) as f32);
+                    Some((med(Some(v))?, conf))
+                };
                 if let Some(tw) = med(kt.get("width_mean_em")).or_else(|| med(kt.get("width_em"))) {
                     if tw > 1.0 {
                         let cur_em = (st.brush_size_px / work_size) * 1000.0;
@@ -1379,11 +2068,15 @@ fn apply_style_params(
                         }
                     }
                 }
-                if let Some(tang) = med(kt.get("nib_angle_deg")) {
-                    target_ang = 0.7 * target_ang + 0.3 * tang;
+                if let Some((tang, wf)) = med_nib(kt.get("nib_angle_deg")) {
+                    let w_nib = (0.3 * cw).max(wf);
+                    target_ang = (1.0 - w_nib) * target_ang + w_nib * tang;
                 }
-                if let Some(tar) = med(kt.get("nib_ar")) {
-                    target_ar = 0.7 * target_ar + 0.3 * tar;
+                if let Some((tar, wf)) = med_nib(kt.get("nib_ar")) {
+                    if tar > 0.05 {
+                        let w_nib = (0.3 * cw).max(wf);
+                        target_ar = (1.0 - w_nib) * target_ar + w_nib * tar;
+                    }
                 }
             }
         }
@@ -1442,6 +2135,7 @@ fn apply_style_params(
     if let Some(sp) = style_pack {
         apply_geometric_style_transfer(&mut out, sp, work_size, strength);
     }
+    apply_advanced_width_profile(&mut out, token_priors, strength);
     out
 }
 
@@ -1465,6 +2159,12 @@ fn apply_geometric_style_transfer(
         let Some(dist) = sp.stroke_kind_distributions.get(kind_str) else {
             continue;
         };
+        let kind_strength = strength
+            * sp.shrinkage_weights
+                .get(kind_str)
+                .copied()
+                .unwrap_or(1.0)
+                .clamp(0.25, 1.0);
         if dist.chord_angle_deg.sample_count > 0 && st.points.len() >= 2 {
             let p0 = &st.points[0];
             let p1 = st.points.last().unwrap();
@@ -1478,7 +2178,7 @@ fn apply_geometric_style_transfer(
             }
             let complex_damp = if is_complex_glyph { 0.48f32 } else { 1.0 };
             let max_rot = if is_complex_glyph { 5.0f32 } else { 10.0 };
-            let rot = (delta * 0.22 * strength * complex_damp).clamp(-max_rot, max_rot)
+            let rot = (delta * 0.22 * kind_strength * complex_damp).clamp(-max_rot, max_rot)
                 * core::f32::consts::PI
                 / 180.0;
             if rot.abs() > 1e-4 {
@@ -1517,7 +2217,7 @@ fn apply_geometric_style_transfer(
             let raw_mean = (0.25 * raw_entry + 0.50 * raw_mid + 0.25 * raw_exit).max(0.5);
             let entry_mul = 1.0 + (raw_entry / raw_mean - 1.0) * strength.min(1.0);
             let exit_mul = 1.0 + (raw_exit / raw_mean - 1.0) * strength.min(1.0);
-            let mid_mul = 1.0 + (raw_mid / raw_mean - 1.0) * strength.min(1.0);
+            let mid_mul = 1.0 + (raw_mid / raw_mean - 1.0) * kind_strength.min(1.0);
             let n = st.points.len();
             for (i, pt) in st.points.iter_mut().enumerate() {
                 let t = if n > 1 {
@@ -2155,6 +2855,8 @@ fn evaluate_style_energy(
     target_zhonggong: f32,
     target_aspect: f32,
     morphology_prior: Option<&MorphologyPrior>,
+    token_priors: Option<&serde_json::Value>,
+    retrieval_prior: Option<&RetrievalGeometryPrior>,
 ) -> StyleEnergyBreakdown {
     let inv_ws = 1.0 / work_size.max(1.0);
     let mut struct_sum = 0.0f32;
@@ -2205,6 +2907,31 @@ fn evaluate_style_energy(
 
     let mut stroke_err = 0.0f32;
     let mut stroke_n = 0usize;
+    let token_by_kind = token_priors.and_then(|tp| tp.get("by_stroke_kind"));
+    let token_nib = |kind: &str, field: &str| -> Option<(f32, f32, f32)> {
+        let stat = token_by_kind?.get(kind)?.get(field)?;
+        let n = stat
+            .get("sample_count")
+            .or_else(|| stat.get("n"))
+            .and_then(|x| x.as_f64())
+            .unwrap_or(1.0);
+        if n <= 0.0 {
+            return None;
+        }
+        if let Some(rate) = stat.get("identified_rate").and_then(|x| x.as_f64()) {
+            if rate <= 0.0 {
+                return None;
+            }
+        }
+        let median = stat.get("median").and_then(|x| x.as_f64())? as f32;
+        let tol = stat
+            .get("mad")
+            .and_then(|x| x.as_f64())
+            .map(|x| x as f32)
+            .unwrap_or(0.0);
+        let conf = (n / (n + 3.0)).clamp(0.0, 1.0) as f32;
+        Some((median, tol, conf))
+    };
     if let Some(sp) = style_pack {
         for st in cand {
             let k = stroke_kind_str(st.kind);
@@ -2272,6 +2999,96 @@ fn evaluate_style_energy(
                         stroke_err += d_ar * 0.6;
                     }
                 }
+                // When the style pack lacks identified nib stats, fall back to real
+                // token-prior nib observations (e.g. injected from the master physics
+                // prior) so candidate search is actually guided by nib physics.
+                if dist.nib_angle_deg.sample_count == 0 {
+                    if let Some((med, mad, conf)) = token_nib(k, "nib_angle_deg") {
+                        if let Some(ang) = st.points.first().and_then(|p| p.nib_angle_deg) {
+                            let d = ((ang - med + 90.0).rem_euclid(180.0) - 90.0).abs();
+                            let slack = 3.0 + mad.max(0.0) * 0.5;
+                            stroke_err += ((d - slack).max(0.0) / 45.0) * 0.25 * conf;
+                        }
+                    }
+                }
+                if dist.nib_ar.sample_count == 0 {
+                    if let Some((med, mad, conf)) = token_nib(k, "nib_ar") {
+                        if med > 0.05 {
+                            if let Some(nar) = st.points.first().and_then(|p| p.nib_ar) {
+                                let slack = 0.02 + mad.max(0.0) * 0.5;
+                                stroke_err += ((nar - med).abs() - slack).max(0.0) * 0.6 * conf;
+                            }
+                        }
+                    }
+                }
+                // length_em and arc_chord_ratio were harvested but previously never scored.
+                if st.points.len() >= 2 {
+                    let mut arc = 0.0f32;
+                    for w in st.points.windows(2) {
+                        arc += libm::hypotf(w[1].x - w[0].x, w[1].y - w[0].y);
+                    }
+                    let first = &st.points[0];
+                    let last = &st.points[st.points.len() - 1];
+                    let chord = libm::hypotf(last.x - first.x, last.y - first.y).max(1e-3);
+                    let len_em = arc * inv_ws * 1000.0;
+                    if dist.length_em.sample_count > 0 && dist.length_em.median > 1.0 {
+                        let tol = (dist.length_em.mad * 1.4826).max(12.0);
+                        let gap = if dist.length_em.q90 > dist.length_em.q10 {
+                            interval_gap(len_em, dist.length_em.q10, dist.length_em.q90, tol)
+                        } else {
+                            ((len_em - dist.length_em.median).abs() - tol).max(0.0)
+                        };
+                        stroke_err += (gap / tol).min(2.0) * 0.25;
+                    }
+                    if dist.arc_chord_ratio.sample_count > 0 && dist.arc_chord_ratio.median > 0.0 {
+                        let ratio = arc / chord;
+                        let tol = (dist.arc_chord_ratio.mad * 1.4826).max(0.05);
+                        let gap = if dist.arc_chord_ratio.q90 > dist.arc_chord_ratio.q10 {
+                            interval_gap(
+                                ratio,
+                                dist.arc_chord_ratio.q10,
+                                dist.arc_chord_ratio.q90,
+                                tol,
+                            )
+                        } else {
+                            ((ratio - dist.arc_chord_ratio.median).abs() - tol).max(0.0)
+                        };
+                        stroke_err += (gap / tol).min(2.0) * 0.20;
+                    }
+                }
+                // Advanced 44-d per-kind log-width Legendre shape residual (coeff 1..4).
+                if let Some(arr) = token_priors
+                    .and_then(|tp| tp.get("advanced"))
+                    .and_then(|a| a.get("by_stroke_kind"))
+                    .and_then(|m| m.get(k))
+                    .and_then(|v| v.get("log_width_legendre"))
+                    .and_then(|v| v.as_array())
+                {
+                    if arr.len() >= 5 {
+                        if let Some(cur) = stroke_log_width_legendre(st) {
+                            for ci in 1..5 {
+                                let stat = &arr[ci];
+                                let n = stat
+                                    .get("n")
+                                    .or_else(|| stat.get("sample_count"))
+                                    .and_then(|x| x.as_f64())
+                                    .unwrap_or(0.0);
+                                if n <= 0.0 {
+                                    continue;
+                                }
+                                let Some(tgt) = stat.get("median").and_then(|x| x.as_f64()) else {
+                                    continue;
+                                };
+                                let mad =
+                                    stat.get("mad").and_then(|x| x.as_f64()).unwrap_or(0.2) as f32;
+                                let tol = (mad * 1.4826).max(0.15);
+                                let gap = ((cur[ci] - tgt as f32).abs() - tol * 0.5).max(0.0);
+                                let conf = (n / (n + 50.0)) as f32;
+                                stroke_err += (gap / tol).min(2.0) * 0.12 * conf;
+                            }
+                        }
+                    }
+                }
                 stroke_n += 1;
             }
         }
@@ -2307,6 +3124,77 @@ fn evaluate_style_energy(
                     rad_n += 1;
                 }
             }
+        }
+    }
+    // Retrieval prototype geometry enters radical energy even when L1 skeleton exists.
+    if let Some(rp) = retrieval_prior {
+        let mut groups: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
+        for (i, st) in cand.iter().enumerate() {
+            if st.component_slot != 255 {
+                groups.entry(st.component_slot).or_default().push(i);
+            }
+        }
+        for (slot, idxs) in groups {
+            let Some(p) = rp.slots.get(&slot) else {
+                continue;
+            };
+            let mut gx0 = f32::INFINITY;
+            let mut gy0 = f32::INFINITY;
+            let mut gx1 = f32::NEG_INFINITY;
+            let mut gy1 = f32::NEG_INFINITY;
+            let mut cnt = 0usize;
+            let mut sum_x = 0.0f32;
+            let mut sum_y = 0.0f32;
+            let mut sum_w = 0.0f32;
+            for &i in &idxs {
+                for pt in &cand[i].points {
+                    gx0 = gx0.min(pt.x);
+                    gy0 = gy0.min(pt.y);
+                    gx1 = gx1.max(pt.x);
+                    gy1 = gy1.max(pt.y);
+                    sum_x += pt.x;
+                    sum_y += pt.y;
+                    cnt += 1;
+                    let w = match (pt.width_left, pt.width_right) {
+                        (Some(l), Some(r)) => l + r,
+                        (Some(l), None) => l * 2.0,
+                        (None, Some(r)) => r * 2.0,
+                        (None, None) => cand[i].brush_size_px,
+                    };
+                    sum_w += w;
+                }
+            }
+            if cnt < 2 || gx1 <= gx0 || gy1 <= gy0 {
+                continue;
+            }
+            let gbw = (gx1 - gx0).max(1.0);
+            let gbh = (gy1 - gy0).max(1.0);
+            let gcx = (sum_x / cnt as f32 - gx0) / gbw;
+            let gcy = (sum_y / cnt as f32 - gy0) / gbh;
+            let gsx = (idxs
+                .iter()
+                .flat_map(|&i| cand[i].points.iter())
+                .map(|pt| ((pt.x - gx0) / gbw - gcx).powi(2))
+                .sum::<f32>()
+                / cnt as f32)
+                .sqrt()
+                .max(0.05);
+            let gsy = (idxs
+                .iter()
+                .flat_map(|&i| cand[i].points.iter())
+                .map(|pt| ((pt.y - gy0) / gbh - gcy).powi(2))
+                .sum::<f32>()
+                / cnt as f32)
+                .sqrt()
+                .max(0.05);
+            let gwr = ((sum_w / cnt as f32) / gbw.max(gbh)).max(0.01);
+            let err = (gcx - p.cx).abs()
+                + (gcy - p.cy).abs()
+                + 0.5 * (gsx - p.sx).abs()
+                + 0.5 * (gsy - p.sy).abs()
+                + 0.3 * (gwr / p.width_ratio.max(0.01)).ln().abs();
+            rad_err += err * p.weight.clamp(0.05, 1.0);
+            rad_n += 1;
         }
     }
     let radical = if rad_n > 0 {
@@ -2395,7 +3283,29 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         None
     };
     let token_priors = req.token_priors.as_ref();
-    let style_strength = req.style_strength.clamp(0.0, 1.5);
+    let physics_prior = parse_physics_prior(req);
+    let retrieval_prior = parse_retrieval_geometry_prior(req.retrieval.as_ref());
+    // Sample-size / quality gate: low-sample style packs or very low quality digests must
+    // not be transferred at full strength. Large-sample packs keep trust ~= 1.0.
+    let style_trust = req
+        .style_pack
+        .as_ref()
+        .map(|sp| {
+            let mut t = 1.0f32;
+            if sp.low_sample {
+                t *= 0.65;
+            }
+            if sp.effective_sample_size > 0.0 && sp.effective_sample_size < 50.0 {
+                t *= (sp.effective_sample_size / 50.0).clamp(0.35, 1.0);
+            }
+            if sp.quality_mean_confidence > 0.0 && sp.quality_mean_confidence < 0.50 {
+                t *= 0.75;
+            }
+            t.clamp(0.35, 1.0)
+        })
+        .unwrap_or(1.0);
+    let style_strength = req.style_strength.clamp(0.0, 1.5) * style_trust;
+    let material_prior_scale = (energy_weights.material / 0.087).clamp(0.0, 1.0);
 
     let base_mat = FittedMaterialParams {
         paper_kind: "xuan_half".to_string(),
@@ -2406,7 +3316,14 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         belly_ink: 0.72,
         dry_edge_crispness: 0.35,
         ink_floor_luma: 0.0,
-        ..FittedMaterialParams::default()
+        stiffness: physics_prior.stiffness.map(|v| v.clamp(0.15, 0.95)),
+        rebound_speed: physics_prior.rebound_speed.map(|v| v.clamp(0.20, 0.98)),
+        split_threshold: physics_prior.split_threshold.map(|v| v.clamp(0.18, 0.65)),
+        water_capacity_mul: physics_prior
+            .water_capacity_mul
+            .map(|v| v.clamp(0.55, 1.85)),
+        tip_sharpness: physics_prior.tip_sharpness.map(|v| v.clamp(0.30, 0.98)),
+        depletion_scale: physics_prior.depletion_scale.map(|v| v.clamp(0.05, 1.50)),
     };
     let mat_blend = style_strength.clamp(0.0, 1.0);
     let mat = if let Some(ref sp) = req.style_pack {
@@ -2433,7 +3350,12 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 dry_edge_crispness: base_mat.dry_edge_crispness
                     + (target_crisp - base_mat.dry_edge_crispness) * mat_blend,
                 ink_floor_luma: 0.0,
-                ..FittedMaterialParams::default()
+                stiffness: base_mat.stiffness,
+                rebound_speed: base_mat.rebound_speed,
+                split_threshold: base_mat.split_threshold,
+                water_capacity_mul: base_mat.water_capacity_mul,
+                tip_sharpness: base_mat.tip_sharpness,
+                depletion_scale: base_mat.depletion_scale,
             }
         }
     } else {
@@ -2521,20 +3443,23 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 }
                 None
             };
+            let blend =
+                |cur: f32, target: f32| -> f32 { cur + (target - cur) * material_prior_scale };
             if let Some(v) = extract_mid("water_load") {
-                mat.water_load = v.clamp(0.05, 1.0);
+                mat.water_load = blend(mat.water_load, v.clamp(0.05, 1.0)).clamp(0.05, 1.0);
             }
             if let Some(v) = extract_mid("size_scale") {
-                mat.size_scale = v.clamp(0.4, 2.0);
+                mat.size_scale = blend(mat.size_scale, v.clamp(0.4, 2.0)).clamp(0.4, 2.0);
             }
             if let Some(v) = extract_mid("tip_ink") {
-                mat.tip_ink = v.clamp(0.1, 1.0);
+                mat.tip_ink = blend(mat.tip_ink, v.clamp(0.1, 1.0)).clamp(0.1, 1.0);
             }
             if let Some(v) = extract_mid("belly_ink") {
-                mat.belly_ink = v.clamp(0.1, 1.0);
+                mat.belly_ink = blend(mat.belly_ink, v.clamp(0.1, 1.0)).clamp(0.1, 1.0);
             }
             if let Some(v) = extract_mid("dry_edge_crispness") {
-                mat.dry_edge_crispness = v.clamp(0.0, 1.0);
+                mat.dry_edge_crispness =
+                    blend(mat.dry_edge_crispness, v.clamp(0.0, 1.0)).clamp(0.0, 1.0);
             }
         }
     }
@@ -2821,6 +3746,19 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                     st.brush_size_px = st.brush_size_px.clamp(0.4, max_style_brush);
                 }
             }
+            apply_retrieval_slot_prior(
+                &mut best_strokes,
+                retrieval_prior.as_ref(),
+                ws_f,
+                style_strength,
+            );
+            apply_physics_runtime_prior(
+                &mut best_strokes,
+                &physics_prior,
+                req.style_pack.as_ref(),
+                ws_f,
+                style_strength,
+            );
             if style_strength > 1e-4 {
                 if let Some(sp) = req.style_pack.as_ref() {
                     apply_role_posture_and_organs(&mut best_strokes, ws_f, sp, style_strength);
@@ -2839,6 +3777,8 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 cand_target_zg,
                 cand_target_ar,
                 morphology.as_ref(),
+                token_priors,
+                retrieval_prior.as_ref(),
             );
             let init_total = best_e.total;
             let mut eval_steps = 1usize;
@@ -2875,6 +3815,19 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                             st.brush_size_px = st.brush_size_px.clamp(0.4, max_style_brush);
                         }
                     }
+                    apply_retrieval_slot_prior(
+                        &mut cand_st,
+                        retrieval_prior.as_ref(),
+                        ws_f,
+                        style_strength,
+                    );
+                    apply_physics_runtime_prior(
+                        &mut cand_st,
+                        &physics_prior,
+                        req.style_pack.as_ref(),
+                        ws_f,
+                        style_strength,
+                    );
                     let cand_e = evaluate_style_energy(
                         &base_strokes,
                         &cand_st,
@@ -2884,6 +3837,8 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                         cand_target_zg,
                         cand_target_ar,
                         morphology.as_ref(),
+                        token_priors,
+                        retrieval_prior.as_ref(),
                     );
                     eval_steps += 1;
                     if cand_e.total + 1e-4 < best_e.total {
@@ -2904,6 +3859,11 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
             let cand_seed = req
                 .seed
                 .wrapping_add((ci as u64) * 1009 + (rank as u64) * 97);
+            // Keep the legacy render path for synthesized crops: the style-fit
+            // width profiles and sparse-sample material are not yet compatible with
+            // the calligraphy render branch (verified as dry hollow streaks on real kai).
+            // Physics ink gradients / continuous bristle parameters remain consumed
+            // by energy and material priors, but are not forwarded as renderer overrides.
             let render_ink = render_strokes_to_ink_map(&strokes, &mat, work_size, cand_seed);
             let glyph_id = format!("{plate_id}_g{ci:03}_c{rank:02}");
             let actual_strokes_n = strokes.len();
@@ -3259,6 +4219,75 @@ mod tests {
     }
 
     #[test]
+    fn style_fit_ignores_zero_sample_nib_token_placeholders() {
+        let req: StyleFitRequest = serde_json::from_str(
+            r#"{
+                "text": "永",
+                "script": "kaishu",
+                "num_candidates": 1,
+                "work_size_px": 64,
+                "style_strength": 0.9,
+                "skeleton_prior": {"strokes": [
+                    {"index": 1, "kind": "heng", "slot": 0, "width_mean_em": 40.0,
+                     "centerline_mean_em": [[100, 300], [500, 300], [900, 300]]}
+                ]},
+                "token_priors": {"by_stroke_kind": {"heng": {
+                    "nib_angle_deg": {"median": 0.0, "mad": 0.0, "sample_count": 0, "identified_rate": 0.0},
+                    "nib_ar": {"median": 0.0, "mad": 0.0, "sample_count": 0, "identified_rate": 0.0}
+                }}}
+            }"#,
+        )
+        .unwrap();
+        let out = style_fit(&req);
+        let pt = &out.plate_ir.glyphs[0].strokes[0].centerline.knots[0];
+        assert!(
+            pt.nib_ar.unwrap_or(0.0) > 0.35,
+            "zero-sample nib_ar placeholder must not collapse nib AR: {:?}",
+            pt.nib_ar
+        );
+        assert!(
+            pt.nib_angle_deg.unwrap_or(0.0) > 15.0,
+            "zero-sample nib_angle placeholder must not collapse nib angle: {:?}",
+            pt.nib_angle_deg
+        );
+    }
+
+    #[test]
+    fn style_fit_uses_physics_nib_token_without_style_pack_nib() {
+        let req: StyleFitRequest = serde_json::from_str(
+            r#"{
+                "text": "永",
+                "script": "kaishu",
+                "num_candidates": 1,
+                "work_size_px": 64,
+                "style_strength": 0.9,
+                "skeleton_prior": {"strokes": [
+                    {"index": 1, "kind": "heng", "slot": 0, "width_mean_em": 40.0,
+                     "centerline_mean_em": [[100, 300], [500, 300], [900, 300]]}
+                ]},
+                "token_priors": {"by_stroke_kind": {"heng": {
+                    "nib_angle_deg": {"median": 34.0, "mad": 5.0, "sample_count": 200, "identified_rate": 1.0},
+                    "nib_ar": {"median": 0.72, "mad": 0.02, "sample_count": 200, "identified_rate": 1.0}
+                }}}
+            }"#,
+        )
+        .unwrap();
+        let out = style_fit(&req);
+        let pt = &out.plate_ir.glyphs[0].strokes[0].centerline.knots[0];
+        let ang = pt.nib_angle_deg.unwrap_or(0.0);
+        let angle_err = ((ang - 34.0 + 90.0).rem_euclid(180.0) - 90.0).abs();
+        assert!(
+            angle_err < 8.0,
+            "nib angle should track physics token: {ang}"
+        );
+        assert!(
+            (pt.nib_ar.unwrap_or(0.0) - 0.72).abs() < 0.08,
+            "nib AR should track physics token: {:?}",
+            pt.nib_ar
+        );
+    }
+
+    #[test]
     fn style_fit_respects_explicit_weights_breakdown() {
         let req: StyleFitRequest = serde_json::from_str(
             r#"{
@@ -3482,6 +4511,8 @@ mod tests {
             0.38,
             1.0,
             None,
+            None,
+            None,
         );
         assert!(
             inside.stroke <= 1e-4,
@@ -3501,6 +4532,8 @@ mod tests {
             &weights,
             0.38,
             1.0,
+            None,
+            None,
             None,
         );
         assert!(outside.stroke > inside.stroke);
@@ -3922,6 +4955,14 @@ mod tests {
             aspect_ratio: RobustStat::default(),
             ink_fill_ratio: RobustStat::default(),
             bbox_area_ratio: RobustStat::default(),
+            optical_centroid_x: RobustStat::default(),
+            optical_centroid_y: RobustStat::default(),
+            shrinkage_weights: BTreeMap::new(),
+            connection_style: "independent".to_string(),
+            low_sample: false,
+            sample_size_tier: String::new(),
+            effective_sample_size: 0.0,
+            quality_mean_confidence: 0.0,
             material: MaterialIr {
                 fitted_material: FittedMaterialParams::default(),
                 fitted_nib_angle_deg: None,

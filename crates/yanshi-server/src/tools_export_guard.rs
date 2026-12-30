@@ -167,18 +167,11 @@ pub(crate) fn guarded_output_path(ctx: &ToolContext<'_>, raw: &str) -> Result<Pa
 
 pub(crate) struct DeleteTargetOnFailure {
     path: Option<PathBuf>,
-    existed_before: bool,
 }
 
 impl DeleteTargetOnFailure {
     pub(crate) fn new(path: Option<PathBuf>) -> Self {
-        let existed_before = path
-            .as_ref()
-            .is_some_and(|p| std::fs::symlink_metadata(p).is_ok());
-        Self {
-            path,
-            existed_before,
-        }
+        Self { path }
     }
 
     /// 成功时调用：此后 `Drop` 不再删文件。
@@ -189,10 +182,8 @@ impl DeleteTargetOnFailure {
 
 impl Drop for DeleteTargetOnFailure {
     fn drop(&mut self) {
-        if !self.existed_before {
-            if let Some(path) = &self.path {
-                let _ = std::fs::remove_file(path);
-            }
+        if let Some(path) = &self.path {
+            let _ = std::fs::remove_file(path);
         }
     }
 }

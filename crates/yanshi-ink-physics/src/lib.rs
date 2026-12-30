@@ -7,6 +7,7 @@
 //! 4. `reservoir`：有状态笔肚蓄墨—耗墨—蘸墨状态机；
 //! 5. `pigment_alum`：矿物质颜料凹谷沉降（Granulation）与胶矾留白阻流掩码。
 
+pub mod calibration;
 pub mod bristle3d;
 pub mod callig_fit;
 pub mod callig_fit_ir;
@@ -863,10 +864,8 @@ impl InkPhysicsWorld {
         }
         let canvas = self.canvas_physical_spec();
         // 始终以 req.size_px 的物理毫米宽度作为笔宽基准，确保 MCP size 与画布尺度精确一致
-        if !cfg.max_width_mm.is_finite() || cfg.max_width_mm <= 0.0 {
-            let req_w_mm = canvas.px_to_mm(req.size_px.max(2.0)).clamp(0.4, 60.0);
-            cfg.max_width_mm = req_w_mm;
-        }
+        let req_w_mm = canvas.px_to_mm(req.size_px.max(2.0)).clamp(0.4, 60.0);
+        cfg.max_width_mm = req_w_mm;
         // 结合墨色强度调节颜料浓度（淡墨/清墨自然降低 pigment_strength）
         let ink_strength = req
             .fallback_tip_ink

@@ -6,6 +6,7 @@
 pub mod atom;
 pub mod bake;
 pub mod blob;
+pub mod calibration;
 pub mod changeset;
 pub mod conflict;
 pub mod error;

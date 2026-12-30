@@ -82,7 +82,6 @@ brush_stroke.brush_params
 brush_stroke.hand_tremor
 brush_stroke.color_breath
 brush_stroke.paint_push
-brush_stroke.dry_brush
 brush_stroke.edge_soft
 brush_stroke.tilt_shade
 brush_stroke.scatter_texture

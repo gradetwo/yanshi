@@ -1,8 +1,9 @@
 
 export // **★ 声明必须与**实现分支数**一致 ✗ ★**（第 72 轮 ✓；**判据抓到的 ✓）：
-const LOCAL_IMPLEMENTED = 192;
+const LOCAL_IMPLEMENTED = 193;
 
 let lastFold = null;
+let __activeReqToken = "";
 
 const __loaders = {
   wasm: () => import("/wasm/yanshi_wasm.js"),
@@ -1054,7 +1055,6 @@ export async function makeLocalApi(db) {
       return null;
     }
   }
-  let __activeReqToken = "";
   async function __serverAtoms(doc, reqToken) {
     try {
       const stats = (typeof window !== "undefined" && window.yanshiStats) || {};
@@ -3206,7 +3206,9 @@ async function withKernel(doc, fn) {
     if (path === "/get_preferences") {
       return json({ ok: true, preferences: await p1ReadPreferences(handle, body), server: false });
     }
-    if (path === "/list_effects" || path === "/api/effects") {
+    if (path === "/list_effects" || (path === "/api/effects" && req.method === "GET")) {
+      const adjustments = typeof P2_ADJUSTMENT_NAMES !== "undefined" ? P2_ADJUSTMENT_NAMES.slice() : [];
+      const filters = typeof P2_FILTER_NAMES !== "undefined" ? P2_FILTER_NAMES.slice() : [];
       const localEffects = [
         { name: "brightness_contrast", kind: "adjustment", label: "亮度 / 对比度" },
         { name: "exposure", kind: "adjustment", label: "曝光" },
@@ -3223,7 +3225,7 @@ async function withKernel(doc, fn) {
         { name: "unsharp_mask", kind: "filter", label: "USM 锐化" },
         { name: "vignette", kind: "filter", label: "暗角" },
       ];
-      return json({ ok: true, effects: localEffects, adjustments: localEffects.filter((e) => e.kind === "adjustment"), filters: localEffects.filter((e) => e.kind === "filter"), server: false });
+      return json({ ok: true, effects: localEffects, adjustments, filters, server: false });
     }
     if (req.method === "GET" && path.startsWith("/api/blob/")) {
       const rawHash = decodeURIComponent(path.slice("/api/blob/".length));
@@ -8741,7 +8743,7 @@ async function withKernel(doc, fn) {
             + "本地内核没有擦除系数缓冲／`blend:\"erase\"` 合成 ⇒ **没有写入任何原子**（画布保持原样）。"
             + "否则「擦除」会被静默降级成「覆盖」。请在联网（服务端）模式下用它。");
         }
-        for (const extraKey of ["dry_brush", "color_to", "smooth"]) {
+        for (const extraKey of ["dry_brush", "color_to"]) {
           if (body[extraKey] !== undefined && body[extraKey] !== null && body[extraKey] !== false && body[extraKey] !== 0) {
             return p2ToolFailure(501, "not_implemented_locally",
               "本地笔刷内核不支持 " + extraKey + " ⇒ 请去掉该参数或在服务端模式下使用");
@@ -8790,7 +8792,7 @@ async function withKernel(doc, fn) {
             region: { h: region.h, w: region.w, x: region.x, y: region.y },
             source: { brush: brushName, color: body.color ?? null, color_to: null,
                       hardness: body.hardness ?? null, kind: "brush", opacity: body.opacity ?? null, points: pts,
-                      seed: 0, size: body.size ?? null, smooth: null },
+                      seed: 0, size: body.size ?? null, smooth: body.smooth ?? null },
           },
           schema_version: 1, seq: 0, session: "session:web", timestamp: Date.now(),
           ...(typeof body.group_id === "string" ? { group_id: body.group_id } : {}),
@@ -9428,9 +9430,26 @@ async function withKernel(doc, fn) {
                              || (body && body.region != null);
       const hasLayerParam = (q.get("layer_id") != null && q.get("layer_id") !== "")
                             || (body && typeof body.layer_id === "string" && body.layer_id.length > 0);
-      const canUseFullPngSnapshot = !rrWantsImage && !rawWantedTop && !hasRegionParam && !hasLayerParam && !q.get("probe");
       const { readSnapshot } = await import("./store.js");
-      const head = (await wrap(tx(handle, "docs", "readonly").get(doc)))?.seq ?? 0;
+      const docMeta = await wrap(tx(handle, "docs", "readonly").get(doc));
+      const head = docMeta?.seq ?? 0;
+      let docW = Number(docMeta?.width || 0);
+      let docH = Number(docMeta?.height || 0);
+      if (hasRegionParam && (docW <= 0 || docH <= 0)) {
+        const sizeRows = await atomsOf(handle, doc);
+        const sz = p2cDocSize(sizeRows);
+        docW = sz.w;
+        docH = sz.h;
+      }
+      const reqRx = Number(q.get("x") ?? (body && body.region && body.region.x) ?? 0);
+      const reqRy = Number(q.get("y") ?? (body && body.region && body.region.y) ?? 0);
+      const reqRw = Number(q.get("w") ?? (body && body.region && body.region.w) ?? docW);
+      const reqRh = Number(q.get("h") ?? (body && body.region && body.region.h) ?? docH);
+      const regionCoversFull = docW > 0 && docH > 0
+        && Math.floor(reqRx) === 0 && Math.floor(reqRy) === 0
+        && Math.ceil(reqRw) >= docW && Math.ceil(reqRh) >= docH;
+      const canUseFullPngSnapshot = !rrWantsImage && !rawWantedTop && !hasLayerParam && !q.get("probe")
+        && (!hasRegionParam || regionCoversFull);
       const expected = Number(q.get("seq") ?? head);
       try { window.__expectedSeq = expected; window.__headSeq = head; } catch (e) {}
       if (canUseFullPngSnapshot) {
@@ -10645,7 +10664,10 @@ async function withKernel(doc, fn) {
       const proxied = await __proxyReadToServer(req, body);
       if (proxied) return proxied;
     }
-    throw new Error(`endpoint_not_local: ${url.pathname}`);
+    return json({ ok: false, error: "not_implemented_locally",
+                  endpoint: url.pathname,
+                  reason: url.pathname + "：该端点在 PWA 里尚未映射到本地内核／IndexedDB",
+                  detail: url.pathname + "：该端点在 PWA 里尚未映射到本地内核／IndexedDB" }, 501);
   }
 
   return async function local(req) {

@@ -1553,6 +1553,25 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("ink_type", String, false, "水墨试笔：墨品颗粒（songyan/youyan/mineral/plant）"),
 
         ]),
+    tool!("calibrate_brush", Core, false, "落笔前在局部小沙盒自动试笔校准笔刷参数（LHS + 加权精英演化 + 坐标精修）：支持 chinese_ink / watercolor / oil / pencil / marker，支持多笔联合反推消除参数多解及 3 层叠墨/罩染联合反推，返回可直接传入画笔工具的配方与极简条件反射预设。", &[
+            param!("medium", String, true, "目标连续物理媒介：chinese_ink / watercolor / oil / pencil / marker（pixel 为离散网格不支持连续校准）"),
+            param!("target_style", String, false, "预设目标笔墨风格（无 region 时使用）：feibai_dry / wet_wash / misty_distant / crisp_bamboo / heavy_impasto"),
+            param!("region", Object, false, "可选：从当前画布（含导入参考图）裁剪的局部区域 {x, y, w, h} 作为校准真值目标"),
+            param!("multi_stroke", Boolean, false, "true（默认）⇒ 同时联合拟合轻重/快慢多条笔触，消除细淡笔的参数多解并提升新笔画泛化"),
+            param!("layers", Number, false, "叠层数量（1 或 3，默认 1；设 3 时启用交替块坐标演化 + ROI 防抹除反推底染/破墨/醒笔 3 层）"),
+            param!("trials", Number, false, "试笔仿真预算（24..400，默认 120）"),
+            param!("color", Any, false, "可选笔尖色 RGBA（0..1 或 0..255），供油画/水彩/铅笔/马克笔使用"),
+            param!("recipe_name", String, false, "输出条件反射配方名（默认同 target_style）"),
+            param!("target_canvas_px", Number, false, "可选目标画布宽度像素，自动按比例缩放输出配方的笔径"),
+            param!("seed", Number, false, "确定性随机种子（同种子同输入逐位一致）"),
+        ]),
+    tool!("invert_reference_brushes", Core, false, "按画布或参考图上圈出的 1–12 个局部区域批量反推「本作专属笔墨配方表（Brush Palette JSON）」，覆盖 chinese_ink / watercolor / oil / pencil / marker。", &[
+            param!("medium", String, true, "目标连续物理媒介：chinese_ink / watercolor / oil / pencil / marker"),
+            param!("regions", Array, true, "待反推区域数组，每项为 {name, x, y, w, h}（1..12 个）"),
+            param!("layers", Number, false, "每个区域的叠层反推数（1 或 3，默认 1）"),
+            param!("trials_per_region", Number, false, "每个区域的试笔预算（24..240，默认 80）"),
+            param!("seed", Number, false, "确定性随机种子"),
+        ]),
     tool!("brush_preview", Core, false, "**选笔刷之前先看它长什么样** ✓：用同一支 .myb 笔刷真画一小笔，回一张小 PNG（thumb_url）；                 与 brush_stroke 共用同一条落笔实现，所以预览就是真实笔触，不是示意图。                  两支不同的笔刷 ⇒ 两张预览不同 ✓；同一支两次 ⇒ 逐字节相同 ✓。", &[
             param!("brush", String, true, "笔刷名（assets/brushes 或工作区缓存里的 .myb；可省 .myb）"),
             param!("size", Number, false, "笔尖直径像素（缺省 24，上限 512）"),

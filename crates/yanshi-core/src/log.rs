@@ -919,7 +919,10 @@ impl AtomLog {
 
     /// 当前 head seq（空日志为 0）。
     pub fn head_seq(&self) -> Seq {
-        self.atoms.last().map(|a| a.seq).unwrap_or(0)
+        self.atoms
+            .last()
+            .map(|a| a.seq)
+            .unwrap_or_else(|| self.next_seq.saturating_sub(1))
     }
 
     /// 当前 head 原子。

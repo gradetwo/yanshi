@@ -351,7 +351,8 @@ impl ServerState {
                                     polled.skipped
                                 );
                             }
-                            let reloaded = if let Ok(mut workspace) = watch_state.workspace.write() {
+                            let reloaded = if let Ok(mut workspace) = watch_state.workspace.write()
+                            {
                                 if let Err(error) = workspace.reload_document(&watch_doc) {
                                     eprintln!(
                                         "yanshi-serve --watch: 重载 {watch_doc} 失败: {error}"
@@ -757,7 +758,11 @@ fn handle_connection(state: Arc<ServerState>, stream: TcpStream) -> std::io::Res
         } else {
             route(&state, &request)
         };
-        let response = response.maybe_etag_and_gzip(&request.path, request.header("if-none-match"), request.header("accept-encoding"));
+        let response = response.maybe_etag_and_gzip(
+            &request.path,
+            request.header("if-none-match"),
+            request.header("accept-encoding"),
+        );
         if is_head {
             response.write_head(&mut writer, keep_alive)?;
         } else {
@@ -1255,9 +1260,7 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
     }
     if read_only_viewer_open {
         if !workspace.document_exists(&doc_id) {
-            return crate::http::not_found(format!(
-                "只读模式下文档 {doc_id} 不存在，无法新建"
-            ));
+            return crate::http::not_found(format!("只读模式下文档 {doc_id} 不存在，无法新建"));
         }
         if let Err(error) = workspace.open_document(&doc_id) {
             return Response::from_error(&error);
@@ -1555,8 +1558,7 @@ fn diagnostics_route(state: &ServerState, request: &Request) -> Response {
                 if workspace.document(&doc_id).is_none() {
                     let spec =
                         NewDocument::new(doc_id.clone(), state.options.width, state.options.height);
-                    if let Err(error) =
-                        workspace.open_or_create(spec, "local:http", "session:http")
+                    if let Err(error) = workspace.open_or_create(spec, "local:http", "session:http")
                     {
                         return Response::from_error(&error);
                     }
