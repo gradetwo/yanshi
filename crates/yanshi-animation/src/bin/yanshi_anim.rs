@@ -113,7 +113,7 @@ fn main() -> ExitCode {
                 println!("{}", serde_json::to_string_pretty(&opt).unwrap_or_default());
             } else {
                 println!(
-                    "[preflight --optimize] staging {:.1}->{:.1} (bad_frames {}->{}) | beat={:.1}ms / multi_beat={:.1}ms | retarget {:.1}px->{:.4}px",
+                    "[preflight --optimize] staging {:.1}->{:.1} (bad_frames {}->{}) | beat={:.1}ms / multi_beat={:.1}ms | retarget {:.1}px->{:.4}px | mix={:.1}LUFS (+{:.1}dB) | cut={:.1}分",
                     opt.staging_before_score,
                     opt.staging_after_score,
                     opt.staging_bad_frames_before,
@@ -121,7 +121,10 @@ fn main() -> ExitCode {
                     opt.beat_sync_error_ms,
                     opt.multi_beat_avg_error_ms,
                     opt.retarget_naive_max_err_px,
-                    opt.retarget_fixed_max_err_px
+                    opt.retarget_fixed_max_err_px,
+                    opt.audio_mix_lufs_after,
+                    opt.audio_speech_margin_db,
+                    opt.cut_continuity_score_after
                 );
             }
         }

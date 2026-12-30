@@ -15,6 +15,7 @@ pub mod camera;
 pub mod cel_library;
 pub mod heuristic_creative;
 pub mod heuristic_optimizer;
+pub mod heuristic_production;
 pub mod production_pipeline;
 pub mod cel_pipeline;
 pub mod cel_rig;
@@ -53,6 +54,11 @@ pub use heuristic_creative::{
     optimize_calligraphy_layout, optimize_cel_scene_lighting, optimize_timelapse_pacing,
     BlinkScheduleResult, CalligraphyLayoutResult, CelLightingResult, Km8PigmentRecipe,
     TimelapsePacingResult, KM8_PIGMENT_NAMES,
+};
+pub use heuristic_production::{
+    optimize_audio_mix_ducking, optimize_cut_continuity, synthesize_expressive_dialogue_track,
+    AudioMixCalibrationResult, CutContinuityResult, DialogueEmotion, ExpressiveFaceFrame,
+    ExpressiveTrackResult, MixTargetStandard, ShotEndpoint, DialogueViseme,
 };
 pub use heuristic_optimizer::{
     evaluate_temporal_shot, optimize_audio_beat_alignment, optimize_multi_beat_sync,

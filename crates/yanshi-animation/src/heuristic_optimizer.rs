@@ -810,6 +810,9 @@ pub struct PreflightHeuristicSummary {
     pub spring_chains: Vec<SecondarySpringResult>,
     pub retarget_naive_max_err_px: f32,
     pub retarget_fixed_max_err_px: f32,
+    pub audio_mix_lufs_after: f32,
+    pub audio_speech_margin_db: f32,
+    pub cut_continuity_score_after: f32,
 }
 
 /// 运行完整 4 项 Tier-2 动画启发式优化套件并返回结构化对比摘要。
@@ -862,6 +865,43 @@ pub fn run_preflight_heuristic_suite() -> PreflightHeuristicSummary {
         .map(|&p| MotionReflexCache::foot_ground_error_px(p, morty_body))
         .fold(0.0f32, f32::max);
 
+    let mut dlg = vec![0.0f32; 96];
+    let bgm = vec![0.24f32; 96];
+    let sfx = vec![0.02f32; 96];
+    for d in dlg.iter_mut().take(36).skip(12) {
+        *d = 0.22;
+    }
+    for d in dlg.iter_mut().take(82).skip(54) {
+        *d = 0.25;
+    }
+    let mix = crate::heuristic_production::optimize_audio_mix_ducking(
+        &dlg,
+        &bgm,
+        &sfx,
+        24.0,
+        crate::heuristic_production::MixTargetStandard::StreamingNeg16,
+        160,
+        707,
+    );
+    let cut = crate::heuristic_production::optimize_cut_continuity(
+        crate::heuristic_production::ShotEndpoint {
+            camera_angle_deg: 10.0,
+            camera_zoom: 1.10,
+            eye_screen_x: 0.35,
+            eye_screen_y: 0.34,
+            facing_dir: 1.0,
+        },
+        crate::heuristic_production::ShotEndpoint {
+            camera_angle_deg: 18.0,
+            camera_zoom: 1.15,
+            eye_screen_x: 0.72,
+            eye_screen_y: 0.62,
+            facing_dir: -1.0,
+        },
+        140,
+        808,
+    );
+
     PreflightHeuristicSummary {
         staging_before_score: before_rep.score,
         staging_after_score: after_rep.score,
@@ -873,6 +913,9 @@ pub fn run_preflight_heuristic_suite() -> PreflightHeuristicSummary {
         spring_chains: springs,
         retarget_naive_max_err_px: naive_err,
         retarget_fixed_max_err_px: fixed_err,
+        audio_mix_lufs_after: mix.lufs_after,
+        audio_speech_margin_db: mix.speech_margin_after_db,
+        cut_continuity_score_after: cut.score_after,
     }
 }
 
