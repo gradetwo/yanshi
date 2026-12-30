@@ -1545,7 +1545,11 @@ fn apply_advanced_width_profile(
         let mut raw_factors: Vec<f32> = Vec::with_capacity(n);
         let mut mean_factor = 0.0f32;
         for i in 0..n {
-            let t = if n > 1 { i as f32 / (n - 1) as f32 } else { 0.5 };
+            let t = if n > 1 {
+                i as f32 / (n - 1) as f32
+            } else {
+                0.5
+            };
             let basis = legendre_basis_at(2.0 * t - 1.0);
             let mut adj = 0.0f32;
             for k in 1..5 {
@@ -1611,7 +1615,9 @@ struct RetrievalGeometryPrior {
     slots: BTreeMap<u8, RetrievalSlotPrior>,
 }
 
-fn parse_retrieval_geometry_prior(retrieval: Option<&serde_json::Value>) -> Option<RetrievalGeometryPrior> {
+fn parse_retrieval_geometry_prior(
+    retrieval: Option<&serde_json::Value>,
+) -> Option<RetrievalGeometryPrior> {
     let protos = retrieval?.get("prototypes")?.as_array()?;
     let mut slots: BTreeMap<u8, RetrievalSlotPrior> = BTreeMap::new();
     for proto in protos {
@@ -1638,11 +1644,19 @@ fn parse_retrieval_geometry_prior(retrieval: Option<&serde_json::Value>) -> Opti
             let ws: Vec<f32> = item
                 .get("widths_em")
                 .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_f64().map(|v| v as f32)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_f64().map(|v| v as f32))
+                        .collect()
+                })
                 .unwrap_or_default();
             for (i, p) in arr.iter().enumerate() {
-                let Some(x) = p.get(0).and_then(|v| v.as_f64()) else { continue };
-                let Some(y) = p.get(1).and_then(|v| v.as_f64()) else { continue };
+                let Some(x) = p.get(0).and_then(|v| v.as_f64()) else {
+                    continue;
+                };
+                let Some(y) = p.get(1).and_then(|v| v.as_f64()) else {
+                    continue;
+                };
                 let w = ws.get(i).or_else(|| ws.first()).copied().unwrap_or(24.0);
                 pts.push((x as f32, y as f32, w));
                 stroke_widths.push(w);
@@ -1651,7 +1665,12 @@ fn parse_retrieval_geometry_prior(retrieval: Option<&serde_json::Value>) -> Opti
         if pts.len() < 4 {
             continue;
         }
-        let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        let (mut x0, mut y0, mut x1, mut y1) = (
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        );
         for &(x, y, _) in &pts {
             x0 = x0.min(x);
             y0 = y0.min(y);
@@ -1662,8 +1681,18 @@ fn parse_retrieval_geometry_prior(retrieval: Option<&serde_json::Value>) -> Opti
         let bh = (y1 - y0).max(1.0);
         let cx = pts.iter().map(|p| (p.0 - x0) / bw).sum::<f32>() / pts.len() as f32;
         let cy = pts.iter().map(|p| (p.1 - y0) / bh).sum::<f32>() / pts.len() as f32;
-        let sx = (pts.iter().map(|p| ((p.0 - x0) / bw - cx).powi(2)).sum::<f32>() / pts.len() as f32).sqrt();
-        let sy = (pts.iter().map(|p| ((p.1 - y0) / bh - cy).powi(2)).sum::<f32>() / pts.len() as f32).sqrt();
+        let sx = (pts
+            .iter()
+            .map(|p| ((p.0 - x0) / bw - cx).powi(2))
+            .sum::<f32>()
+            / pts.len() as f32)
+            .sqrt();
+        let sy = (pts
+            .iter()
+            .map(|p| ((p.1 - y0) / bh - cy).powi(2))
+            .sum::<f32>()
+            / pts.len() as f32)
+            .sqrt();
         let mean_w = stroke_widths.iter().sum::<f32>() / stroke_widths.len().max(1) as f32;
         let width_ratio = (mean_w / bw.max(bh)).clamp(0.02, 2.5);
         let score = proto.get("score").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
@@ -1714,7 +1743,9 @@ fn apply_retrieval_slot_prior(
         }
     }
     for (slot, idxs) in groups {
-        let Some(p) = prior.slots.get(&slot) else { continue };
+        let Some(p) = prior.slots.get(&slot) else {
+            continue;
+        };
         let mut x0 = f32::INFINITY;
         let mut y0 = f32::INFINITY;
         let mut x1 = f32::NEG_INFINITY;
@@ -1851,7 +1882,8 @@ fn apply_physics_runtime_prior(
                 pt.width_right = Some((w * r_mul).clamp(0.35, work_size * 0.14));
             }
             if let Some(pv) = phys.pressure {
-                pt.pressure = (pt.pressure + (pv.clamp(0.08, 1.0) - pt.pressure) * strength01).clamp(0.05, 1.0);
+                pt.pressure = (pt.pressure + (pv.clamp(0.08, 1.0) - pt.pressure) * strength01)
+                    .clamp(0.05, 1.0);
             }
             if let Some(zv) = phys.z {
                 pt.z = (pt.z + (zv.clamp(0.0, 0.9) - pt.z) * strength01).clamp(0.0, 1.0);
@@ -1865,7 +1897,8 @@ fn apply_physics_runtime_prior(
                 } else {
                     dm
                 };
-                pt.dwell_ms = (pt.dwell_ms + (target.clamp(0.0, 220.0) - pt.dwell_ms) * strength01).max(0.0);
+                pt.dwell_ms =
+                    (pt.dwell_ms + (target.clamp(0.0, 220.0) - pt.dwell_ms) * strength01).max(0.0);
             }
         }
         if let Some(spx) = speed_px {
@@ -1907,8 +1940,10 @@ fn apply_physics_runtime_prior(
             if cnt > 0 {
                 let cur_x = sx0 / cnt as f32;
                 let cur_y = sy0 / cnt as f32;
-                let dx = ((tx - cur_x) * 0.20 * strength01).clamp(-work_size * 0.035, work_size * 0.035);
-                let dy = ((ty - cur_y) * 0.20 * strength01).clamp(-work_size * 0.035, work_size * 0.035);
+                let dx =
+                    ((tx - cur_x) * 0.20 * strength01).clamp(-work_size * 0.035, work_size * 0.035);
+                let dy =
+                    ((ty - cur_y) * 0.20 * strength01).clamp(-work_size * 0.035, work_size * 0.035);
                 for st in strokes.iter_mut() {
                     for pt in st.points.iter_mut() {
                         pt.x = (pt.x + dx).clamp(2.0, work_size - 3.0);
@@ -2967,7 +3002,7 @@ fn evaluate_style_energy(
                 // When the style pack lacks identified nib stats, fall back to real
                 // token-prior nib observations (e.g. injected from the master physics
                 // prior) so candidate search is actually guided by nib physics.
-                if dist.nib_angle_deg.sample_count <= 0 {
+                if dist.nib_angle_deg.sample_count == 0 {
                     if let Some((med, mad, conf)) = token_nib(k, "nib_angle_deg") {
                         if let Some(ang) = st.points.first().and_then(|p| p.nib_angle_deg) {
                             let d = ((ang - med + 90.0).rem_euclid(180.0) - 90.0).abs();
@@ -2976,7 +3011,7 @@ fn evaluate_style_energy(
                         }
                     }
                 }
-                if dist.nib_ar.sample_count <= 0 {
+                if dist.nib_ar.sample_count == 0 {
                     if let Some((med, mad, conf)) = token_nib(k, "nib_ar") {
                         if med > 0.05 {
                             if let Some(nar) = st.points.first().and_then(|p| p.nib_ar) {
@@ -3044,7 +3079,8 @@ fn evaluate_style_energy(
                                 let Some(tgt) = stat.get("median").and_then(|x| x.as_f64()) else {
                                     continue;
                                 };
-                                let mad = stat.get("mad").and_then(|x| x.as_f64()).unwrap_or(0.2) as f32;
+                                let mad =
+                                    stat.get("mad").and_then(|x| x.as_f64()).unwrap_or(0.2) as f32;
                                 let tol = (mad * 1.4826).max(0.15);
                                 let gap = ((cur[ci] - tgt as f32).abs() - tol * 0.5).max(0.0);
                                 let conf = (n / (n + 50.0)) as f32;
@@ -3099,7 +3135,9 @@ fn evaluate_style_energy(
             }
         }
         for (slot, idxs) in groups {
-            let Some(p) = rp.slots.get(&slot) else { continue };
+            let Some(p) = rp.slots.get(&slot) else {
+                continue;
+            };
             let mut gx0 = f32::INFINITY;
             let mut gy0 = f32::INFINITY;
             let mut gx1 = f32::NEG_INFINITY;
@@ -3281,10 +3319,11 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         stiffness: physics_prior.stiffness.map(|v| v.clamp(0.15, 0.95)),
         rebound_speed: physics_prior.rebound_speed.map(|v| v.clamp(0.20, 0.98)),
         split_threshold: physics_prior.split_threshold.map(|v| v.clamp(0.18, 0.65)),
-        water_capacity_mul: physics_prior.water_capacity_mul.map(|v| v.clamp(0.55, 1.85)),
+        water_capacity_mul: physics_prior
+            .water_capacity_mul
+            .map(|v| v.clamp(0.55, 1.85)),
         tip_sharpness: physics_prior.tip_sharpness.map(|v| v.clamp(0.30, 0.98)),
         depletion_scale: physics_prior.depletion_scale.map(|v| v.clamp(0.05, 1.50)),
-        ..FittedMaterialParams::default()
     };
     let mat_blend = style_strength.clamp(0.0, 1.0);
     let mat = if let Some(ref sp) = req.style_pack {
@@ -3404,9 +3443,8 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 }
                 None
             };
-            let blend = |cur: f32, target: f32| -> f32 {
-                cur + (target - cur) * material_prior_scale
-            };
+            let blend =
+                |cur: f32, target: f32| -> f32 { cur + (target - cur) * material_prior_scale };
             if let Some(v) = extract_mid("water_load") {
                 mat.water_load = blend(mat.water_load, v.clamp(0.05, 1.0)).clamp(0.05, 1.0);
             }
@@ -3420,7 +3458,8 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 mat.belly_ink = blend(mat.belly_ink, v.clamp(0.1, 1.0)).clamp(0.1, 1.0);
             }
             if let Some(v) = extract_mid("dry_edge_crispness") {
-                mat.dry_edge_crispness = blend(mat.dry_edge_crispness, v.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                mat.dry_edge_crispness =
+                    blend(mat.dry_edge_crispness, v.clamp(0.0, 1.0)).clamp(0.0, 1.0);
             }
         }
     }
@@ -3707,7 +3746,12 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                     st.brush_size_px = st.brush_size_px.clamp(0.4, max_style_brush);
                 }
             }
-            apply_retrieval_slot_prior(&mut best_strokes, retrieval_prior.as_ref(), ws_f, style_strength);
+            apply_retrieval_slot_prior(
+                &mut best_strokes,
+                retrieval_prior.as_ref(),
+                ws_f,
+                style_strength,
+            );
             apply_physics_runtime_prior(
                 &mut best_strokes,
                 &physics_prior,
@@ -3771,7 +3815,12 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                             st.brush_size_px = st.brush_size_px.clamp(0.4, max_style_brush);
                         }
                     }
-                    apply_retrieval_slot_prior(&mut cand_st, retrieval_prior.as_ref(), ws_f, style_strength);
+                    apply_retrieval_slot_prior(
+                        &mut cand_st,
+                        retrieval_prior.as_ref(),
+                        ws_f,
+                        style_strength,
+                    );
                     apply_physics_runtime_prior(
                         &mut cand_st,
                         &physics_prior,
@@ -4227,7 +4276,10 @@ mod tests {
         let pt = &out.plate_ir.glyphs[0].strokes[0].centerline.knots[0];
         let ang = pt.nib_angle_deg.unwrap_or(0.0);
         let angle_err = ((ang - 34.0 + 90.0).rem_euclid(180.0) - 90.0).abs();
-        assert!(angle_err < 8.0, "nib angle should track physics token: {ang}");
+        assert!(
+            angle_err < 8.0,
+            "nib angle should track physics token: {ang}"
+        );
         assert!(
             (pt.nib_ar.unwrap_or(0.0) - 0.72).abs() < 0.08,
             "nib AR should track physics token: {:?}",
