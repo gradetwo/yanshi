@@ -11,8 +11,9 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use yanshi_animation::{
-    export_animation, export_shot_sequence, presets, AnimationEngine, AnimationProject,
-    ExportFormat, ExportOptions, OnionSkinConfig, ShotSequence,
+    export_animation, export_shot_sequence, presets, run_manifest_preflight, AnimationEngine,
+    AnimationProject, CelLibraryManifest, ExportFormat, ExportOptions, OnionSkinConfig,
+    ShotSequence,
 };
 
 fn usage() {
@@ -20,7 +21,8 @@ fn usage() {
         "用法:\n\
          \x20 yanshi-anim demo <tadpoles|product-ad|cartoon> <输出路径(.mp4|.webm|.mov|.gif|.apng|目录)> [选项]\n\
          \x20 yanshi-anim render <工程.json> <输出路径> [选项]\n\
-         \x20 yanshi-anim render-seq <多镜头序列.json> <输出路径> [选项]\n\n\
+         \x20 yanshi-anim render-seq <多镜头序列.json> <输出路径> [选项]\n\
+         \x20 yanshi-anim preflight <cel_manifest.json> [--json]\n\n\
          选项:\n\
          \x20 --width <px>        画布宽（16..=7680，默认 640）\n\
          \x20 --height <px>       画布高（16..=4320，默认 360）\n\
@@ -76,6 +78,44 @@ fn resolve_strict_format(path: &Path) -> Result<ExportFormat, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("preflight") {
+        if args.len() < 3 {
+            eprintln!("用法: yanshi-anim preflight <cel_manifest.json> [--json]");
+            return ExitCode::from(2);
+        }
+        let json_mode = args.iter().any(|a| a == "--json");
+        let manifest = match CelLibraryManifest::load_json(Path::new(&args[2])) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("[preflight] 读取清单失败: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let rep = run_manifest_preflight(&manifest, 0.18);
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+        } else {
+            println!(
+                "[preflight] manifest='{}' sequences={} frames={} passed={} p0_errors={} warnings={}",
+                rep.manifest_name,
+                rep.total_sequences,
+                rep.total_frames_checked,
+                rep.passed,
+                rep.p0_errors.len(),
+                rep.warnings.len()
+            );
+            for e in &rep.p0_errors {
+                eprintln!("  [P0 ERROR] {e}");
+            }
+            for w in rep.warnings.iter().take(20) {
+                println!("  [WARN] {w}");
+            }
+            if rep.warnings.len() > 20 {
+                println!("  ... ({} more warnings)", rep.warnings.len() - 20);
+            }
+        }
+        return if rep.passed { ExitCode::SUCCESS } else { ExitCode::from(2) };
+    }
     if args.len() < 4 {
         usage();
         return ExitCode::FAILURE;
