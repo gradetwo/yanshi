@@ -740,6 +740,180 @@ pub fn run_manifest_preflight(
     }
 }
 
+
+// ============================================================================
+// 6. 2D 剪纸关键姿态平滑插值（带过冲回弹）+ 声明式角色蓝图 + 自动化白边/角标自愈修复
+// ============================================================================
+
+/// 关键姿态过渡缓动模式（含美漫/TV 动画最常用的弹性过冲回弹 `EaseOutBack`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoseBlendCurve {
+    Linear,
+    #[default]
+    SmoothStep,
+    /// 弹性过冲回弹（Overshoot & Settle），让抬手/转头/耸肩自带迪士尼动画十二法则生命力！
+    EaseOutBack,
+}
+
+/// 在两套分层剪纸姿态表 `from` 与 `to` 之间按 `u ∈ [0, 1]` 平滑插值所有关节角度、位移与缩放，
+/// 彻底用 24fps 连续关节运动取代“两秒硬切一张静态图”。
+pub fn interpolate_layered_poses(
+    from: &std::collections::BTreeMap<String, LayeredPartPose>,
+    to: &std::collections::BTreeMap<String, LayeredPartPose>,
+    u: f32,
+    curve: PoseBlendCurve,
+) -> std::collections::BTreeMap<String, LayeredPartPose> {
+    let t = u.clamp(0.0, 1.0);
+    let e = match curve {
+        PoseBlendCurve::Linear => t,
+        PoseBlendCurve::SmoothStep => t * t * (3.0 - 2.0 * t),
+        PoseBlendCurve::EaseOutBack => {
+            let c1 = 1.70158f32;
+            let c3 = c1 + 1.0;
+            let x = t - 1.0;
+            1.0 + c3 * x * x * x + c1 * x * x
+        }
+    };
+    let mut keys = std::collections::BTreeSet::new();
+    for k in from.keys() {
+        keys.insert(k.as_str());
+    }
+    for k in to.keys() {
+        keys.insert(k.as_str());
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for k in keys {
+        let a = from.get(k).copied().unwrap_or_default();
+        let b = to.get(k).copied().unwrap_or_default();
+        out.insert(
+            k.to_string(),
+            LayeredPartPose {
+                rot_deg: a.rot_deg + (b.rot_deg - a.rot_deg) * e,
+                dx: a.dx + (b.dx - a.dx) * e,
+                dy: a.dy + (b.dy - a.dy) * e,
+                scale_x: (a.scale_x + (b.scale_x - a.scale_x) * e).max(0.05),
+                scale_y: (a.scale_y + (b.scale_y - a.scale_y) * e).max(0.05),
+                visible: if t < 0.5 { a.visible } else { b.visible },
+            },
+        );
+    }
+    out
+}
+
+/// 可持久化 JSON 的角色分层绑定部件声明（不含像素，仅存路径与关节挂点）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayeredPartSpec {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub z_order: i32,
+    pub image_path: String,
+    pub pivot_uv: [f32; 2],
+    pub attach_uv: [f32; 2],
+}
+
+/// 声明式 2D 分层角色绑定蓝图（可直接存为 `.rig.json`，包含可替换音素口型槽与眨眼槽）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayeredRigBlueprint {
+    pub character_name: String,
+    pub root_dir: String,
+    pub parts: Vec<LayeredPartSpec>,
+    /// 命名关键姿态库（如 `"neutral"`, `"pointing"`, `"shrug"`, `"aiming"`）。
+    #[serde(default)]
+    pub named_poses: std::collections::BTreeMap<String, std::collections::BTreeMap<String, LayeredPartPose>>,
+    /// 音素口型替换表（如 `"closed" -> "mouth_closed.png"`, `"wide_open" -> "mouth_ah.png"`）。
+    #[serde(default)]
+    pub mouth_viseme_paths: std::collections::BTreeMap<String, String>,
+    /// 眨眼/情绪眼部替换表（如 `"open" -> "eyes_open.png"`, `"blink" -> "eyes_closed.png"`）。
+    #[serde(default)]
+    pub eye_state_paths: std::collections::BTreeMap<String, String>,
+}
+
+/// 纯 Rust 快速白边去晕器（Neutral White-Halo Defringer）：
+/// 剥离透明边界上亮度过高且低饱和的白底抠图残留像素，返回被清理的边缘像素数。
+pub fn defringe_cel_white_halo_rgba(rgba: &mut [u8], w: u32, h: u32, passes: usize) -> u32 {
+    let mut cleared = 0u32;
+    let total = (w as usize) * (h as usize);
+    if rgba.len() < total * 4 || w < 2 || h < 2 {
+        return 0;
+    }
+    let mut kill = vec![false; total];
+    for _ in 0..passes.max(1) {
+        kill.fill(false);
+        for y in 0..h {
+            for x in 0..w {
+                let p = (y * w + x) as usize;
+                let i = p * 4;
+                if rgba[i + 3] <= 32 {
+                    continue;
+                }
+                let adj_trans = (x == 0 || rgba[(p - 1) * 4 + 3] <= 32)
+                    || (x + 1 >= w || rgba[(p + 1) * 4 + 3] <= 32)
+                    || (y == 0 || rgba[(p - w as usize) * 4 + 3] <= 32)
+                    || (y + 1 >= h || rgba[(p + w as usize) * 4 + 3] <= 32);
+                if adj_trans {
+                    let r = rgba[i];
+                    let g = rgba[i + 1];
+                    let b = rgba[i + 2];
+                    let cmin = r.min(g).min(b);
+                    let cmax = r.max(g).max(b);
+                    if cmin >= 205 && (cmax - cmin) <= 30 {
+                        kill[p] = true;
+                    }
+                }
+            }
+        }
+        for (p, &k) in kill.iter().enumerate() {
+            if k {
+                rgba[p * 4 + 3] = 0;
+                cleared += 1;
+            }
+        }
+    }
+    cleared
+}
+
+/// 自动自愈修复整套素材库中存在角标水印或超限白边的帧（直接原地编码回写干净 RGBA PNG），
+/// 返回 `(修复帧数, 清除总像素数)`。
+pub fn auto_fix_manifest_hygiene(
+    manifest: &crate::cel_library::CelLibraryManifest,
+    max_fringe_ratio: f32,
+) -> Result<(usize, u32), String> {
+    let root = std::path::Path::new(&manifest.root_dir);
+    let mut fixed_frames = 0usize;
+    let mut total_px = 0u32;
+
+    for seq in &manifest.sequences {
+        for i in 0..seq.frame_paths.len() {
+            let Some(path) = seq.resolve_path(root, i) else { continue };
+            let Ok(im) = crate::media::load_image_rgba(&path.to_string_lossy()) else {
+                continue;
+            };
+            let rep = audit_cel_hygiene(&im.pixels, im.width, im.height, max_fringe_ratio);
+            if rep.bottom_right_corner_stray_px == 0 && rep.white_fringe_ratio <= max_fringe_ratio {
+                continue;
+            }
+            let mut px = im.pixels.clone();
+            let mut delta = 0u32;
+            if rep.bottom_right_corner_stray_px > 0 {
+                delta += clean_corner_watermark_rgba(&mut px, im.width, im.height);
+            }
+            if rep.white_fringe_ratio > max_fringe_ratio {
+                delta += defringe_cel_white_halo_rgba(&mut px, im.width, im.height, 2);
+            }
+            if delta > 0 {
+                let png = yanshi_render::png::encode_png(im.width, im.height, &px)
+                    .ok_or_else(|| format!("encode_png failed for {}", path.display()))?;
+                std::fs::write(&path, png)
+                    .map_err(|e| format!("write fixed png {}: {e}", path.display()))?;
+                fixed_frames += 1;
+                total_px += delta;
+            }
+        }
+    }
+    Ok((fixed_frames, total_px))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -885,5 +1059,34 @@ mod tests {
         assert_eq!(cleared, 16);
         assert_eq!(audit_cel_hygiene(&rgba, w, h, 1.0).bottom_right_corner_stray_px, 0);
         assert!((compute_canonical_scale(250, 500.0) - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pose_interpolation_overshoot_and_white_defringe_work() {
+        let mut a = std::collections::BTreeMap::new();
+        a.insert("arm_r".into(), LayeredPartPose { rot_deg: 0.0, ..Default::default() });
+        let mut b = std::collections::BTreeMap::new();
+        b.insert("arm_r".into(), LayeredPartPose { rot_deg: 90.0, ..Default::default() });
+        let mid = interpolate_layered_poses(&a, &b, 0.75, PoseBlendCurve::EaseOutBack);
+        // EaseOutBack overshoots target 90 deg slightly before settling!
+        assert!(mid["arm_r"].rot_deg > 90.0, "expected overshoot > 90, got {}", mid["arm_r"].rot_deg);
+        let end = interpolate_layered_poses(&a, &b, 1.0, PoseBlendCurve::EaseOutBack);
+        assert!((end["arm_r"].rot_deg - 90.0).abs() < 0.01);
+
+        // White halo defringer removes bright neutral border pixels while keeping colored interior!
+        let mut rgba = vec![0u8; 16 * 16 * 4];
+        for y in 4..12 {
+            for x in 4..12 {
+                let i = ((y * 16 + x) * 4) as usize;
+                let edge = x == 4 || x == 11 || y == 4 || y == 11;
+                rgba[i] = if edge { 242 } else { 60 };
+                rgba[i + 1] = if edge { 242 } else { 200 };
+                rgba[i + 2] = if edge { 242 } else { 90 };
+                rgba[i + 3] = 255;
+            }
+        }
+        let cleared = defringe_cel_white_halo_rgba(&mut rgba, 16, 16, 1);
+        assert_eq!(cleared, 28); // perimeter of 8x8 square = 28 pixels!
+        assert_eq!(audit_cel_hygiene(&rgba, 16, 16, 0.10).white_fringe_ratio, 0.0);
     }
 }
