@@ -51,6 +51,28 @@
 
 直接读取当前画布（含导入参考图）上 1–12 个 `{name, x, y, w, h}` 局部区域，批量输出本作专属 **Brush Palette JSON**（内含可直接喂给画笔工具的 `ready_stroke_args`）。
 
+### 3. 书法留白章法与印章位自动排版：`optimize_calligraphy_layout`
+
+```json
+{
+  "tool": "optimize_calligraphy_layout",
+  "arguments": { "num_cols": 2, "chars_per_col": 5, "trials": 160 }
+}
+```
+
+读取当前画布墨迹，基于 2-pass Chamfer 距离场与左右重心平衡搜出严格零压景且底部预留印章位的 `ready_calligraphy_box`，可直接传给 `write_calligraphy`。
+
+### 4. KM8 8 波段光谱矿物颜料配比反推：`invert_km8_pigment`
+
+```json
+{
+  "tool": "invert_km8_pigment",
+  "arguments": { "target_color": "#4E7A78", "trials": 200 }
+}
+```
+
+在 8 波段 Kubelka-Munk 物理混色空间中带 L1 稀疏主配方约束反推花青/石绿/石青/赭石/朱砂配比与稀释度，避免线性 RGB 混色发脏发灰。
+
 ---
 
 ## 二、动画引擎（`yanshi-animation` & `yanshi-anim preflight --optimize`）

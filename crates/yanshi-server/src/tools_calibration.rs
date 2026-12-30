@@ -10,8 +10,9 @@ use serde_json::{json, Value};
 use yanshi_core::calibration::{CalibrationConfig, ParamBound};
 use yanshi_core::{Bbox, Result};
 use yanshi_ink_physics::calibration::{
-    calibrate_ink_brush, invert_ink_3layer, simulate_ink_3layer_field, simulate_ink_stroke_field,
-    InkBrushParams, InkTargetStyle, SandboxStrokeKind,
+    calibrate_ink_brush, invert_ink_3layer, invert_km8_pigment_recipe,
+    optimize_calligraphy_layout, simulate_ink_3layer_field, simulate_ink_stroke_field,
+    InkBrushParams, InkTargetStyle, SandboxStrokeKind, KM8_PIGMENT_NAMES,
 };
 use yanshi_medium_host::calibration::{
     calibrate_medium_brush, default_calibration_strokes, invert_medium_layers, medium_param_bounds,
@@ -470,6 +471,164 @@ pub(super) fn read_invert_reference_brushes(
     }))
 }
 
+
+/// `optimize_calligraphy_layout`：在当前画布（或指定 region）上启发式搜索零压景、带印章安全区与左右重心平衡的竖排题诗落位。
+pub(super) fn read_optimize_calligraphy_layout(
+    ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
+    let t0 = Instant::now();
+    let num_cols = args
+        .get("num_cols")
+        .and_then(Value::as_u64)
+        .unwrap_or(2)
+        .clamp(1, 8) as usize;
+    let chars_per_col = args
+        .get("chars_per_col")
+        .and_then(Value::as_u64)
+        .unwrap_or(5)
+        .clamp(1, 20) as usize;
+    let trials = args
+        .get("trials")
+        .and_then(Value::as_u64)
+        .unwrap_or(160)
+        .clamp(40, 400) as usize;
+    let seed = args
+        .get("seed")
+        .and_then(Value::as_u64)
+        .unwrap_or(2026_1230);
+
+    let bbox: Bbox = if let Some(reg_val) = args.get("region").filter(|v| !v.is_null()) {
+        parse_bbox(reg_val)?
+    } else {
+        let state = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 不存在", ctx.doc_id)))?.state();
+        Bbox::new(0.0, 0.0, f64::from(state.width), f64::from(state.height))
+    };
+    let (rw, rh, pixels) = ctx.workspace.render_region_raw(&ctx.doc_id, bbox)?;
+    if pixels.is_empty() || rw == 0 || rh == 0 {
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            "画布区域没有像素可供题诗排版分析".to_string()
+        ));
+    }
+
+    // Downsample to <= 180px max edge for millisecond Chamfer EDT + LHS/Elite search
+    let max_side = 180usize;
+    let (sw, sh) = (rw as usize, rh as usize);
+    let scale = (max_side as f32 / sw.max(sh) as f32).min(1.0);
+    let dw = ((sw as f32 * scale).round() as usize).clamp(32, max_side);
+    let dh = ((sh as f32 * scale).round() as usize).clamp(32, max_side);
+
+    let (_, ink_field, _, _) = downsample_rgba_and_ink(&pixels, sw, sh, dw, dh);
+    let ink_mask: Vec<bool> = ink_field.iter().map(|&v| v > 0.08).collect();
+    let res = optimize_calligraphy_layout(&ink_mask, dw, dh, num_cols, chars_per_col, trials, seed);
+
+    let sx = bbox.w as f32 / dw as f32;
+    let sy = bbox.h as f32 / dh as f32;
+    let x0 = bbox.x as f32 + res.bbox[0] * sx;
+    let y0 = bbox.y as f32 + res.bbox[1] * sy;
+    let x1 = bbox.x as f32 + res.bbox[2] * sx;
+    let y1 = bbox.y as f32 + res.bbox[3] * sy;
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    Ok(json!({
+        "ok": true,
+        "overlap_ratio": (res.overlap_ratio * 10000.0).round() / 10000.0,
+        "min_clearance_px": (res.min_clearance_px * sx.min(sy) * 10.0).round() / 10.0,
+        "score": (res.score * 10.0).round() / 10.0,
+        "elapsed_ms": (elapsed_ms * 10.0).round() / 10.0,
+        "font_px": (res.font_px * sx.min(sy) * 10.0).round() / 10.0,
+        "col_gap_mult": (res.col_gap_mult * 100.0).round() / 100.0,
+        "ready_calligraphy_box": {
+            "x": x0.round(),
+            "y": y0.round(),
+            "w": (x1 - x0).max(1.0).round(),
+            "h": (y1 - y0).max(1.0).round(),
+        },
+    }))
+}
+
+fn parse_target_rgb3(args: &Value) -> Result<[f32; 3]> {
+    if let Some(hex) = args.get("target_color").and_then(Value::as_str) {
+        let h = hex.trim().trim_start_matches('#');
+        if h.len() == 6 {
+            let r = u8::from_str_radix(&h[0..2], 16).ok();
+            let g = u8::from_str_radix(&h[2..4], 16).ok();
+            let b = u8::from_str_radix(&h[4..6], 16).ok();
+            if let (Some(r), Some(g), Some(b)) = (r, g, b) {
+                return Ok([f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0]);
+            }
+        }
+    }
+    if let Some(arr) = args.get("target_color").and_then(Value::as_array) {
+        if arr.len() >= 3 {
+            let mut r = arr[0].as_f64().unwrap_or(0.3) as f32;
+            let mut g = arr[1].as_f64().unwrap_or(0.45) as f32;
+            let mut b = arr[2].as_f64().unwrap_or(0.45) as f32;
+            if r > 1.0 || g > 1.0 || b > 1.0 {
+                r /= 255.0;
+                g /= 255.0;
+                b /= 255.0;
+            }
+            return Ok([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]);
+        }
+    }
+    Err(crate::tools::err_detail!(
+        InvalidArgument,
+        "target_color 必须是 [r, g, b]（0..1 或 0..255）或 #RRGGBB 十六进制色值".to_string()
+    ))
+}
+
+/// `invert_km8_pigment`：给定目标 sRGB 颜色，在 8 波段 Kubelka-Munk 光谱空间反推国画矿物颜料配比（花青/石绿/石青/赭石/朱砂）。
+pub(super) fn read_invert_km8_pigment(
+    _ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
+    let t0 = Instant::now();
+    let target_rgb = parse_target_rgb3(args)?;
+    let trials = args
+        .get("trials")
+        .and_then(Value::as_u64)
+        .unwrap_or(200)
+        .clamp(60, 500) as usize;
+    let seed = args
+        .get("seed")
+        .and_then(Value::as_u64)
+        .unwrap_or(2026_1230);
+
+    let rec = invert_km8_pigment_recipe(target_rgb, trials, seed);
+    let mut pigments: Vec<Value> = KM8_PIGMENT_NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, &name)| {
+            json!({
+                "name": name,
+                "weight": (rec.weights[i] * 1000.0).round() / 1000.0,
+            })
+        })
+        .collect();
+    pigments.sort_by(|a, b| {
+        b["weight"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .total_cmp(&a["weight"].as_f64().unwrap_or(0.0))
+    });
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    Ok(json!({
+        "ok": true,
+        "delta_e": (rec.delta_e * 100.0).round() / 100.0,
+        "score": (rec.score * 10.0).round() / 10.0,
+        "dilution": (rec.dilution * 1000.0).round() / 1000.0,
+        "reconstructed_rgb": [
+            (rec.reconstructed_rgb[0] * 1000.0).round() / 1000.0,
+            (rec.reconstructed_rgb[1] * 1000.0).round() / 1000.0,
+            (rec.reconstructed_rgb[2] * 1000.0).round() / 1000.0,
+        ],
+        "pigments": pigments,
+        "elapsed_ms": (elapsed_ms * 10.0).round() / 10.0,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -563,5 +722,28 @@ mod tests {
         assert_eq!(res["ok"], json!(true), "invert_reference_brushes failed: {res}");
         assert_eq!(res["regions_count"], json!(2));
         assert_eq!(res["palette"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn calligraphy_layout_and_km8_pigment_tools_end_to_end() {
+        let mut ws = test_workspace("callig-km8");
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, "doc_cal", "test:cal", "s");
+
+        let lay = registry.call(
+            &mut ctx,
+            "optimize_calligraphy_layout",
+            &json!({ "num_cols": 2, "chars_per_col": 5, "trials": 120 }),
+        );
+        assert_eq!(lay["ok"], json!(true), "calligraphy layout failed: {lay}");
+        assert_eq!(lay["overlap_ratio"], json!(0.0));
+
+        let km = registry.call(
+            &mut ctx,
+            "invert_km8_pigment",
+            &json!({ "target_color": "#4E7A78", "trials": 200 }),
+        );
+        assert_eq!(km["ok"], json!(true), "km8 pigment failed: {km}");
+        assert!(km["delta_e"].as_f64().unwrap_or(99.0) < 3.0);
     }
 }

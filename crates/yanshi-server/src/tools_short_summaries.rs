@@ -202,6 +202,8 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("swatch_brush_strokes", "批量试笔触：笔刷乘颜色乘路径一次返回多张对比图，不写文档不生成原子，满意再真画。"),
     ("calibrate_brush", "落笔前在局部小沙盒自动试笔校准笔刷参数（支持水墨/水彩/油画/铅笔/马克笔，含多笔联合与 3 层叠墨反推）。"),
     ("invert_reference_brushes", "按参考图圈出的多个区域批量反推本作专属笔墨配方表（Brush Palette JSON）。"),
+    ("optimize_calligraphy_layout", "在画布留白区启发式搜索零压景、带印章安全区与重心平衡的竖排题诗落位。"),
+    ("invert_km8_pigment", "在 8 波段 Kubelka-Munk 光谱空间反推国画矿物颜料配比与浓度。"),
     ("brush_preview", "选笔刷前先看它长什么样：用同一支笔刷真画一小笔回一张小图，预览即真实笔触而非示意图。"),
     ("list_assets", "列出某类资产：笔刷、纹理或调色板都从这里查，不可直接使用的文件会带不可用标记列出。"),
     ("import_asset", "导入资产到工作区缓存：笔刷、纹理或调色板文件。"),
