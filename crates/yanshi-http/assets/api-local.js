@@ -3199,7 +3199,7 @@ async function withKernel(doc, fn) {
     if (path === "/get_preferences") {
       return json({ ok: true, preferences: await p1ReadPreferences(handle, body), server: false });
     }
-    if (path === "/list_effects" || path === "/api/effects") {
+    if (path === "/list_effects" || (path === "/api/effects" && req.method === "GET")) {
       const adjustments = typeof P2_ADJUSTMENT_NAMES !== "undefined" ? P2_ADJUSTMENT_NAMES.slice() : [];
       const filters = typeof P2_FILTER_NAMES !== "undefined" ? P2_FILTER_NAMES.slice() : [];
       const localEffects = [

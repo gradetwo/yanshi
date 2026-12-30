@@ -31,9 +31,14 @@ try {
   await call("create_layer", { layer_id: "L", name: "L" });
   const targetA = join(ROOT, "stale_a.yanshi");
   writeFileSync(targetA, "old export");
-  const failedA = await call("export_project", { path: targetA, doc_id: "doc_nope" });
-  check(failedA.ok === false, "export_project 叫不存在的文档必须失败", JSON.stringify(failedA).slice(0, 120));
+  const failedA = await call("export_project", { path: targetA, blob_bundle_mode: "bogus" });
+  check(failedA.ok === false, "export_project 参数非法必须失败", JSON.stringify(failedA).slice(0, 120));
   check(!existsSync(targetA), "失败时目标路径不许留下旧文件（export_project）", `目标 ${targetA}`);
+  const targetGuard = join(ROOT, "stale_guard.yanshi");
+  writeFileSync(targetGuard, "other doc export");
+  const rejectedCross = await call("export_project", { path: targetGuard, doc_id: "doc_nope" });
+  check(rejectedCross.ok === false, "export_project 跨文档越权必须失败", JSON.stringify(rejectedCross).slice(0, 120));
+  check(existsSync(targetGuard), "越权被拒时不得删除既有目标文件（export_project）", `目标 ${targetGuard}`);
   const targetB = join(ROOT, "stale_b.png");
   writeFileSync(targetB, "old png");
   const failedB = await call("export_png", { path: targetB, width: 32 });
