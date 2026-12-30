@@ -773,6 +773,150 @@ pub fn audit_max_hold_duration(beats: &[CelExposureBeat], max_hold_sec: f32) -> 
     warnings
 }
 
+/// 一维阻尼弹簧物理引擎（临界/欠阻尼二次运动）：
+/// 用于角色点头/衣摆跟随、后坐力回弹与镜头惯性推拉，彻底替代生硬的正弦波或线性插值。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SpringDamper1D {
+    pub value: f32,
+    pub velocity: f32,
+    /// 弹性刚度（典型 60.0..240.0，越大响应越快）。
+    pub stiffness: f32,
+    /// 阻尼系数（典型 10.0..28.0，略小于 `2*sqrt(stiffness)` 可产生自然过冲回弹）。
+    pub damping: f32,
+}
+
+impl SpringDamper1D {
+    pub fn new(initial: f32, stiffness: f32, damping: f32) -> Self {
+        Self {
+            value: initial,
+            velocity: 0.0,
+            stiffness: stiffness.max(1.0),
+            damping: damping.max(0.1),
+        }
+    }
+
+    /// 推进一个时间步长 `dt`（秒），返回更新后的值。
+    pub fn step(&mut self, target: f32, dt: f32) -> f32 {
+        let dt = dt.clamp(0.0, 0.05);
+        let force = (target - self.value) * self.stiffness - self.velocity * self.damping;
+        self.velocity += force * dt;
+        self.value += self.velocity * dt;
+        self.value
+    }
+
+    /// 施加瞬时冲量（如开火后坐力、落地冲击）。
+    pub fn impulse(&mut self, delta_v: f32) {
+        self.velocity += delta_v;
+    }
+}
+
+/// 带阻尼惯性与冲量震屏的电影级 2D 弹簧机位（`cx`, `cy`, `zoom`, `shake`）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CameraSpringRig {
+    pub cx: SpringDamper1D,
+    pub cy: SpringDamper1D,
+    pub zoom: SpringDamper1D,
+    pub shake_amp: f32,
+    pub shake_decay: f32,
+}
+
+impl CameraSpringRig {
+    pub fn new(cx: f32, cy: f32, zoom: f32) -> Self {
+        Self {
+            cx: SpringDamper1D::new(cx, 55.0, 13.5),
+            cy: SpringDamper1D::new(cy, 55.0, 13.5),
+            zoom: SpringDamper1D::new(zoom, 48.0, 13.0),
+            shake_amp: 0.0,
+            shake_decay: 4.5,
+        }
+    }
+
+    /// 硬切机位（瞬间跳转不拖泥带水，适合广播级正反打切镜）。
+    pub fn snap(&mut self, cx: f32, cy: f32, zoom: f32) {
+        self.cx.value = cx;
+        self.cx.velocity = 0.0;
+        self.cy.value = cy;
+        self.cy.velocity = 0.0;
+        self.zoom.value = zoom;
+        self.zoom.velocity = 0.0;
+    }
+
+    /// 施加爆炸/开枪震屏冲量。
+    pub fn trigger_shake(&mut self, amplitude_px: f32) {
+        self.shake_amp = self.shake_amp.max(amplitude_px.max(0.0));
+    }
+
+    /// 按 `dt` 推进弹簧机位并返回 `(cx, cy, zoom, shake_x, shake_y)`。
+    pub fn step(&mut self, target_cx: f32, target_cy: f32, target_zoom: f32, dt: f32, frame_idx: u32) -> (f32, f32, f32, f32, f32) {
+        let cx = self.cx.step(target_cx, dt);
+        let cy = self.cy.step(target_cy, dt);
+        let zoom = self.zoom.step(target_zoom, dt).max(1.0);
+        let sx = (frame_idx as f32 * 4.7).sin() * self.shake_amp;
+        let sy = (frame_idx as f32 * 5.9).cos() * self.shake_amp;
+        self.shake_amp *= (-self.shake_decay * dt.max(0.0)).exp();
+        if self.shake_amp < 0.05 {
+            self.shake_amp = 0.0;
+        }
+        (cx, cy, zoom, sx, sy)
+    }
+}
+
+/// 影视 180° 轴线与视线对焦法则：根据角色位置 `actor_x`、注视目标 `look_target_x` 与原画默认朝向，
+/// 自动计算是否需要 `flip_x`，彻底杜绝“背对着对方对空气说话”。
+#[inline]
+pub fn compute_eye_line_flip_x(actor_x: f32, look_target_x: f32, sprite_faces_right: bool) -> bool {
+    let target_is_right = look_target_x >= actor_x;
+    target_is_right != sprite_faces_right
+}
+
+/// 广播级多机位分镜语法类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BroadcastShotKind {
+    /// 双人面对面中/全景（自动应用 180° 视线对焦）。
+    TwoShotFacing,
+    /// 过肩正反打（前景虚化听者肩背，中景清晰拍说话者）。
+    OverTheShoulder,
+    /// 浅景深大头口型特写。
+    ReactionCloseUp,
+    /// 低角度压迫感推镜（怪兽/危机揭示）。
+    LowAngleThreat,
+}
+
+/// 全景/中景通用“肤色擦除 + 独立口型叠加”工具：
+/// 在已渲染的画面缓冲上，先用角色肤色柔和覆盖原画嘴部区域，再绘制实时 `Viseme` 音素口型，
+/// 彻底解决“全景说话不张嘴”和“原嘴未擦导致双嘴穿帮”两大顽疾。
+#[allow(clippy::too_many_arguments)]
+pub fn composite_wide_shot_mouth_patch(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    mouth_x: f32,
+    mouth_y: f32,
+    scale: f32,
+    viseme: crate::Viseme,
+    skin_rgb: [u8; 3],
+    ink_rgba: [u8; 4],
+    is_rick: bool,
+) {
+    // Only erase & paint over when mouth is actively open (keeps pristine hand-drawn closed expression at rest!)
+    if matches!(viseme, crate::Viseme::Closed) {
+        return;
+    }
+    let mut cb = crate::CelDrawBuf { w, h, px: buf };
+    let erx = 13.5 * scale;
+    let ery = 7.5 * scale;
+    cb.fill_ellipse(
+        mouth_x,
+        mouth_y,
+        erx,
+        ery,
+        [skin_rgb[0], skin_rgb[1], skin_rgb[2], 255],
+        None,
+    );
+    crate::draw_viseme_mouth(&mut cb, mouth_x, mouth_y, scale * 0.72, viseme, ink_rgba, is_rick);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1162,5 +1306,24 @@ mod tests {
         let w = audit_max_hold_duration(&beats, 2.5);
         assert_eq!(w.len(), 1);
         assert!(w[0].contains("4.50s"));
+    }
+
+    #[test]
+    fn spring_damper_and_eye_line_staging_work() {
+        let mut cam = CameraSpringRig::new(960.0, 540.0, 1.0);
+        cam.trigger_shake(12.0);
+        let mut last_cx = 960.0;
+        for f in 0..30 {
+            let (cx, _cy, zoom, _sx, _sy) = cam.step(1200.0, 540.0, 1.25, 1.0 / 24.0, f);
+            last_cx = cx;
+            assert!(zoom >= 1.0);
+        }
+        assert!((last_cx - 1200.0).abs() < 20.0, "spring should converge near target, got {last_cx}");
+        assert!(cam.shake_amp < 2.0, "shake should decay cleanly");
+
+        // Rick at x=1020 looking left at Morty x=620 with right-facing sprite -> MUST flip_x=true!
+        assert!(compute_eye_line_flip_x(1020.0, 620.0, true));
+        // Rick at x=1020 looking right at Portal x=1545 -> flip_x=false!
+        assert!(!compute_eye_line_flip_x(1020.0, 1545.0, true));
     }
 }

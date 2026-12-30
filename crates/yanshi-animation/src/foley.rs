@@ -65,6 +65,18 @@ pub enum FoleyKind {
     Footstep,
     /// 清越寺钟/风铃泛音余韵（适合片头揭示、吉卜力/水墨意境收尾）。
     BellChime,
+    /// 科幻武器机械上膛/充能咔哒声（适合举枪、机关触发）。
+    SciFiGunClick,
+    /// 异次元传送枪撕裂爆开音效（充能扫频 + FM 等离子撕裂 + 低频重击 + 噪点余韵）。
+    PortalTear,
+    /// 虫洞穿越漩涡呼啸音效（钟形包络频率扫荡 + 低频脉动）。
+    WarpWhoosh,
+    /// 外星怪兽低吼咆哮（共振峰调制喉音 + 湿滑孢子嘶鸣）。
+    MonsterRoar,
+    /// 车库荧光灯镇流器 60Hz/120Hz 微弱环境底噪。
+    FluorescentHum,
+    /// 轻快科幻喜剧模拟合成器铺底配乐（适合 Adult Swim/美漫对话背景，配合侧链闪避使用）。
+    SciFiUnderscore,
 }
 
 /// 单个时间轴音效事件。
@@ -660,6 +672,118 @@ pub fn render_foley_wav(
                     right[start_idx + i] += s * gr;
                 }
             }
+            FoleyKind::SciFiGunClick => {
+                let len_sec = if cue.duration_sec > 0.05 { cue.duration_sec } else { 0.22 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let click = (-t * 95.0).exp() * ((tau * 1850.0 * pitch * t).sin() * 0.5 + rng.next_f32() * 0.4);
+                    let chirp = if t > 0.05 {
+                        let td = t - 0.05;
+                        (-td * 16.0).exp() * (tau * (620.0 + 1800.0 * td) * pitch * td).sin() * 0.45
+                    } else { 0.0 };
+                    let s = (click + chirp) * 0.78;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::PortalTear => {
+                let len_sec = if cue.duration_sec > 0.3 { cue.duration_sec } else { 2.2 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let mut ph_rip = 0.0f32;
+                let mut ph_sub = 0.0f32;
+                let mut lp = 0.0f32;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let chg = (t / 0.09).min(1.0) * (-(t - 0.09).max(0.0) * 35.0).exp()
+                        * (tau * (440.0 + 1900.0 * (t / 0.10).min(1.0)) * pitch * t).sin() * 0.24;
+                    let mut rip = 0.0f32;
+                    let mut sub = 0.0f32;
+                    let mut nz = 0.0f32;
+                    if t >= 0.14 {
+                        let td = t - 0.14;
+                        let env = (1.0 - (-td * 100.0).exp()) * (-td * 1.9).exp();
+                        let sf = (170.0 + 2200.0 * (-td * 4.8).exp() + 88.0 * (tau * 16.0 * td).sin()) * pitch;
+                        ph_rip += tau * sf / sr as f32;
+                        rip = 0.60 * env * (2.1 * ph_rip.sin()).tanh();
+                        let sub_f = (110.0 * (-td * 2.5).exp() + 38.0) * pitch;
+                        ph_sub += tau * sub_f / sr as f32;
+                        sub = 0.68 * (-td * 3.4).exp() * ph_sub.sin();
+                        let raw_n = rng.next_f32();
+                        lp += 0.25 * (raw_n - lp);
+                        nz = 0.30 * env * (raw_n * 0.35 + lp * 0.85);
+                    }
+                    let s = ((chg + rip + sub + nz) * 1.05).tanh();
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::WarpWhoosh => {
+                let len_sec = if cue.duration_sec > 0.3 { cue.duration_sec } else { 1.5 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let mut ph = 0.0f32;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let u = (t / len_sec).clamp(0.0, 1.0);
+                    let env = (u * std::f32::consts::PI).sin().powf(1.35);
+                    let f_cur = (120.0 + 1850.0 * (u * std::f32::consts::PI).sin().powi(2)) * pitch;
+                    ph += tau * f_cur / sr as f32;
+                    let sub = (tau * (55.0 + 38.0 * (u * std::f32::consts::PI).sin()) * t).sin();
+                    let s = (env * (0.48 * ph.sin() + 0.42 * sub + 0.16 * rng.next_f32())).tanh();
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::MonsterRoar => {
+                let len_sec = if cue.duration_sec > 0.3 { cue.duration_sec } else { 2.4 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                let mut ph = 0.0f32;
+                let mut lp = 0.0f32;
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let u = (t / len_sec).clamp(0.0, 1.0);
+                    let env = (u / 0.12).min(1.0) * ((1.0 - u) / 0.25).min(1.0);
+                    let growl_f = (92.0 - 28.0 * u + 16.0 * (tau * 23.0 * t).sin()) * pitch;
+                    ph += tau * growl_f / sr as f32;
+                    let raw = rng.next_f32();
+                    lp += 0.18 * (raw - lp);
+                    let formant = (2.8 * ph.sin() + 1.4 * (ph * 2.13).sin()).tanh();
+                    let s = env * (0.62 * formant + 0.38 * lp) * 0.85;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::FluorescentHum => {
+                let len_sec = if cue.duration_sec > 0.2 { cue.duration_sec } else { 4.0 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let env = (t / 0.2).min(1.0) * ((len_sec - t) / 0.2).clamp(0.0, 1.0);
+                    let s = env * ((tau * 120.0 * t).sin() * 0.65 + (tau * 60.0 * t).sin() * 0.35) * 0.18;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
+            FoleyKind::SciFiUnderscore => {
+                let len_sec = if cue.duration_sec > 0.5 { cue.duration_sec } else { 8.0 };
+                let n = ((len_sec * sr as f32) as usize).min(total_samples.saturating_sub(start_idx));
+                // Quirky Adult Swim-inspired minor sci-fi synth bass + plucky arpeggio @ 126 BPM
+                let notes = [110.0f32, 130.81, 146.83, 155.56, 146.83, 130.81, 98.0, 110.0];
+                let step_dur = 60.0 / 126.0 / 2.0; // 8th-note groove
+                for i in 0..n {
+                    let t = i as f32 / sr as f32;
+                    let env = (t / 0.35).min(1.0) * ((len_sec - t) / 0.5).clamp(0.0, 1.0);
+                    let step_idx = (t / step_dur) as usize;
+                    let step_t = t - step_idx as f32 * step_dur;
+                    let f0 = notes[step_idx % notes.len()] * pitch;
+                    let pluck = (-step_t * 14.0).exp();
+                    let bass = (tau * f0 * t).sin() * 0.55 + (tau * f0 * 2.0 * t).sin() * 0.20;
+                    let arp = (tau * f0 * 4.0 * t).sin() * pluck * 0.22;
+                    let s = env * (bass * (0.4 + 0.6 * pluck) + arp) * 0.32;
+                    left[start_idx + i] += s * gl;
+                    right[start_idx + i] += s * gr;
+                }
+            }
         }
     }
 
@@ -763,6 +887,37 @@ pub fn time_stretch_wav_pitch_safe(
     Ok(())
 }
 
+/// 广播级侧链闪避混音器（Sidechain Ducking Mixer）：
+/// 当干声对白 `dialogue_mono` 发声时，平滑压低背景配乐/环境底噪 `bed_mono`（`duck_gain` 如 `0.28`），
+/// 对白停顿或动作爆发时平滑回升，彻底消除“干瘪无配乐”或“配乐盖过人声”的问题。
+pub fn mix_dialogue_with_ducking(
+    dialogue_mono: &[f32],
+    bed_mono: &[f32],
+    sample_rate: u32,
+    duck_gain: f32,
+    attack_sec: f32,
+    release_sec: f32,
+) -> Vec<f32> {
+    let n = dialogue_mono.len().max(bed_mono.len());
+    let sr = sample_rate.max(8000) as f32;
+    let atk_a = 1.0 - (-2.3026 / (attack_sec.max(0.005) * sr)).exp();
+    let rel_a = 1.0 - (-2.3026 / (release_sec.max(0.02) * sr)).exp();
+    let floor_g = duck_gain.clamp(0.05, 1.0);
+    let mut env = 0.0f32;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let d = dialogue_mono.get(i).copied().unwrap_or(0.0);
+        let b = bed_mono.get(i).copied().unwrap_or(0.0);
+        let mag = d.abs();
+        let coeff = if mag > env { atk_a } else { rel_a };
+        env += coeff * (mag - env);
+        let voice_active = ((env - 0.015) / 0.045).clamp(0.0, 1.0);
+        let g = 1.0 - voice_active * (1.0 - floor_g);
+        out.push((d + b * g).clamp(-1.0, 1.0));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -802,5 +957,30 @@ mod tests {
         assert_eq!(build_atempo_filter_chain(1.25), "atempo=1.2500");
         assert_eq!(build_atempo_filter_chain(3.0), "atempo=2.0,atempo=1.5000");
         assert_eq!(build_atempo_filter_chain(0.3), "atempo=0.5,atempo=0.6000");
+    }
+
+    #[test]
+    fn sci_fi_foley_and_sidechain_ducking_work() {
+        let out = std::env::temp_dir().join("yanshi_test_scifi_foley.wav");
+        let cues = vec![
+            FoleyCue::new(FoleyKind::SciFiGunClick, 0.05),
+            FoleyCue::new(FoleyKind::PortalTear, 0.2).duration(1.0),
+            FoleyCue::new(FoleyKind::WarpWhoosh, 0.5).duration(0.8),
+            FoleyCue::new(FoleyKind::MonsterRoar, 0.3).duration(0.9),
+            FoleyCue::new(FoleyKind::FluorescentHum, 0.0).duration(1.2),
+            FoleyCue::new(FoleyKind::SciFiUnderscore, 0.0).duration(1.2),
+        ];
+        let _ = render_foley_wav(&cues, 1.5, &out).expect("render scifi foley");
+        let _ = std::fs::remove_file(&out);
+
+        // Ducking reduces bed during loud speech and restores it during silence
+        let mut dlg = vec![0.0f32; 4800];
+        for s in &mut dlg[0..2400] { *s = 0.4; }
+        let bed = vec![0.2f32; 4800];
+        let mixed = mix_dialogue_with_ducking(&dlg, &bed, 24000, 0.25, 0.01, 0.05);
+        // During speech (around sample 1200), bed should be ducked near 0.2 * 0.25 = 0.05 -> total ~0.45
+        assert!(mixed[1200] < 0.50, "expected ducked mix, got {}", mixed[1200]);
+        // During silence (end), bed should recover near 0.20
+        assert!(mixed[4700] > 0.14, "expected recovered bed, got {}", mixed[4700]);
     }
 }
