@@ -215,6 +215,14 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         r#"{"object_ids": ["shape_a", "shape_b"], "mode": "union", "result_id": "merged"}"#,
     ),
     (
+        "calibrate_brush",
+        r#"{"medium": "chinese_ink", "target_style": "feibai_dry", "multi_stroke": true, "trials": 120, "target_canvas_px": 2048}"#,
+    ),
+    (
+        "invert_reference_brushes",
+        r#"{"medium": "watercolor", "trials_per_region": 80, "regions": [{"name": "distant_mist", "x": 655, "y": 135, "w": 220, "h": 220}]}"#,
+    ),
+    (
         "brush_preview",
         r#"{"brush": "spray", "size": 24, "hardness": 0.6, "opacity": 0.8, "color": {"r": 0, "g": 64, "b": 255, "a": 255}}"#,
     ),
