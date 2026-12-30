@@ -7,6 +7,7 @@
 //! 4. `reservoir`：有状态笔肚蓄墨—耗墨—蘸墨状态机；
 //! 5. `pigment_alum`：矿物质颜料凹谷沉降（Granulation）与胶矾留白阻流掩码。
 
+pub mod calibration;
 pub mod bristle3d;
 pub mod callig_fit;
 pub mod callig_fit_ir;

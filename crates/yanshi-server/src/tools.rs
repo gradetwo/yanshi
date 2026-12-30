@@ -1945,6 +1945,8 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "transform_selection" => write_transform_selection(ctx, args),
         "select_opaque_pixels" => write_select_opaque_pixels(ctx, args),
         "brush_preview" => write_brush_preview(ctx, args),
+        "calibrate_brush" => read_calibrate_brush(ctx, args),
+        "invert_reference_brushes" => read_invert_reference_brushes(ctx, args),
         "swatch_brush_strokes" => write_swatch_brush_strokes(ctx, args),
         "save_palette" => write_save_palette(ctx, args),
         "list_palette_colors" => write_list_palette_colors(ctx, args),
@@ -2072,6 +2074,9 @@ use tools_chinese_ink_v4::*;
 #[path = "tools_study.rs"]
 mod tools_study;
 use tools_study::*;
+#[path = "tools_calibration.rs"]
+mod tools_calibration;
+use tools_calibration::*;
 #[path = "tools_registry.rs"]
 mod tools_registry;
 pub use tools_registry::{ALL_TOOLS, PHOTO_TOOLS, SVG_TOOLS};
