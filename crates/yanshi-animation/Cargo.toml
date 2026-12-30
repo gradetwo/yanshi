@@ -15,6 +15,7 @@ libm = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+yanshi-core = { version = "0.3.2", path = "../yanshi-core" }
 yanshi-ink-physics = { version = "0.3.2", path = "../yanshi-ink-physics" }
 yanshi-render = { version = "0.3.2", path = "../yanshi-render" }
 

@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use yanshi_animation::{
-    auto_fix_manifest_hygiene, export_animation, export_shot_sequence, presets, run_manifest_preflight, AnimationEngine,
+    auto_fix_manifest_hygiene, export_animation, run_preflight_heuristic_suite, export_shot_sequence, presets, run_manifest_preflight, AnimationEngine,
     AnimationProject, CelLibraryManifest, ExportFormat, ExportOptions, OnionSkinConfig,
     ShotSequence,
 };
@@ -22,7 +22,7 @@ fn usage() {
          \x20 yanshi-anim demo <tadpoles|product-ad|cartoon> <输出路径(.mp4|.webm|.mov|.gif|.apng|目录)> [选项]\n\
          \x20 yanshi-anim render <工程.json> <输出路径> [选项]\n\
          \x20 yanshi-anim render-seq <多镜头序列.json> <输出路径> [选项]\n\
-         \x20 yanshi-anim preflight <cel_manifest.json> [--fix] [--json]\n\n\
+         \x20 yanshi-anim preflight <cel_manifest.json> [--fix] [--optimize] [--json]\n\n\
          选项:\n\
          \x20 --width <px>        画布宽（16..=7680，默认 640）\n\
          \x20 --height <px>       画布高（16..=4320，默认 360）\n\
@@ -80,11 +80,12 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(|s| s.as_str()) == Some("preflight") {
         if args.len() < 3 {
-            eprintln!("用法: yanshi-anim preflight <cel_manifest.json> [--fix] [--json]");
+            eprintln!("用法: yanshi-anim preflight <cel_manifest.json> [--fix] [--optimize] [--json]");
             return ExitCode::from(2);
         }
         let json_mode = args.iter().any(|a| a == "--json");
         let fix_mode = args.iter().any(|a| a == "--fix");
+        let opt_mode = args.iter().any(|a| a == "--optimize");
         let manifest = match CelLibraryManifest::load_json(Path::new(&args[2])) {
             Ok(m) => m,
             Err(e) => {
@@ -106,6 +107,24 @@ fn main() -> ExitCode {
             }
         }
         let rep = run_manifest_preflight(&manifest, 0.18);
+        if opt_mode {
+            let opt = run_preflight_heuristic_suite();
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&opt).unwrap_or_default());
+            } else {
+                println!(
+                    "[preflight --optimize] staging {:.1}->{:.1} (bad_frames {}->{}) | beat={:.1}ms / multi_beat={:.1}ms | retarget {:.1}px->{:.4}px",
+                    opt.staging_before_score,
+                    opt.staging_after_score,
+                    opt.staging_bad_frames_before,
+                    opt.staging_bad_frames_after,
+                    opt.beat_sync_error_ms,
+                    opt.multi_beat_avg_error_ms,
+                    opt.retarget_naive_max_err_px,
+                    opt.retarget_fixed_max_err_px
+                );
+            }
+        }
         if json_mode {
             println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
         } else {
