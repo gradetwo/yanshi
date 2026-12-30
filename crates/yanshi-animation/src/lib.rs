@@ -13,6 +13,7 @@
 pub mod asset_prep;
 pub mod camera;
 pub mod cel_library;
+pub mod heuristic_creative;
 pub mod heuristic_optimizer;
 pub mod production_pipeline;
 pub mod cel_pipeline;
@@ -47,6 +48,12 @@ pub use text_and_fx::{CastShadow, ChromaKey, DropShadow, LayerEffects, LightSwee
 pub mod timeline;
 
 pub use cel_rig::{analyze_wav_visemes, draw_viseme_mouth, apply_box_dof_blur, apply_cinema_grade, eval_blink, render_cel_actor, render_deformed_cel_puppet, render_modular_cutout_rig, solve_2bone_ik, to_aligned_cel, ActorEmotion, CelActorState, CelArchetype, CelDrawBuf, FaceRigOverlay, ModularCutoutRig, ModularRigState, PuppetDeformParams, Viseme};
+pub use heuristic_creative::{
+    invert_km8_pigment_recipe, km8_mix_srgb, optimize_blink_schedule,
+    optimize_calligraphy_layout, optimize_cel_scene_lighting, optimize_timelapse_pacing,
+    BlinkScheduleResult, CalligraphyLayoutResult, CelLightingResult, Km8PigmentRecipe,
+    TimelapsePacingResult, KM8_PIGMENT_NAMES,
+};
 pub use heuristic_optimizer::{
     evaluate_temporal_shot, optimize_audio_beat_alignment, optimize_multi_beat_sync,
     optimize_secondary_spring_chain, optimize_temporal_shot_staging, retarget_motion_reflex,
