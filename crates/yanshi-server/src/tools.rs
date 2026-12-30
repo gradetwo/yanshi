@@ -1947,6 +1947,8 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "brush_preview" => write_brush_preview(ctx, args),
         "calibrate_brush" => read_calibrate_brush(ctx, args),
         "invert_reference_brushes" => read_invert_reference_brushes(ctx, args),
+        "optimize_calligraphy_layout" => read_optimize_calligraphy_layout(ctx, args),
+        "invert_km8_pigment" => read_invert_km8_pigment(ctx, args),
         "swatch_brush_strokes" => write_swatch_brush_strokes(ctx, args),
         "save_palette" => write_save_palette(ctx, args),
         "list_palette_colors" => write_list_palette_colors(ctx, args),

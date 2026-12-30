@@ -1572,6 +1572,18 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("trials_per_region", Number, false, "每个区域的试笔预算（24..240，默认 80）"),
             param!("seed", Number, false, "确定性随机种子"),
         ]),
+    tool!("optimize_calligraphy_layout", Core, false, "在当前画布（或指定 region）上启发式搜索竖排题诗落位（2-pass Chamfer EDT + 严格零压景 + 底部预留印章位 + 左右重心平衡），直接输出可传给 write_calligraphy 的 ready_calligraphy_box。", &[
+            param!("num_cols", Number, false, "题诗列数（1..8，默认 2）"),
+            param!("chars_per_col", Number, false, "每列字数（1..20，默认 5）"),
+            param!("region", Object, false, "可选限定分析区域 {x, y, w, h}；省略则分析全画布"),
+            param!("trials", Number, false, "启发式试排次数（40..400，默认 160）"),
+            param!("seed", Number, false, "确定性随机种子"),
+        ]),
+    tool!("invert_km8_pigment", Core, false, "在 8 波段 Kubelka-Munk 光谱空间中启发式反推国画矿物颜料配比（花青/石绿/石青/赭石/朱砂 + 稀释度，带 L1 稀疏主配方约束），替代失真的线性 RGB 混色。", &[
+            param!("target_color", Any, true, "目标 sRGB 颜色：[r, g, b]（0..1 或 0..255）或 #RRGGBB 十六进制字符串"),
+            param!("trials", Number, false, "光谱搜参次数（60..500，默认 200）"),
+            param!("seed", Number, false, "确定性随机种子"),
+        ]),
     tool!("brush_preview", Core, false, "**选笔刷之前先看它长什么样** ✓：用同一支 .myb 笔刷真画一小笔，回一张小 PNG（thumb_url）；                 与 brush_stroke 共用同一条落笔实现，所以预览就是真实笔触，不是示意图。                  两支不同的笔刷 ⇒ 两张预览不同 ✓；同一支两次 ⇒ 逐字节相同 ✓。", &[
             param!("brush", String, true, "笔刷名（assets/brushes 或工作区缓存里的 .myb；可省 .myb）"),
             param!("size", Number, false, "笔尖直径像素（缺省 24，上限 512）"),

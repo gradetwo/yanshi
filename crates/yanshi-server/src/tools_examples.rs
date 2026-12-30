@@ -223,6 +223,14 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         r#"{"medium": "watercolor", "trials_per_region": 80, "regions": [{"name": "distant_mist", "x": 655, "y": 135, "w": 220, "h": 220}]}"#,
     ),
     (
+        "optimize_calligraphy_layout",
+        r#"{"num_cols": 2, "chars_per_col": 5, "trials": 160}"#,
+    ),
+    (
+        "invert_km8_pigment",
+        r##"{"target_color": "#4E7A78", "trials": 200}"##,
+    ),
+    (
         "brush_preview",
         r#"{"brush": "spray", "size": 24, "hardness": 0.6, "opacity": 0.8, "color": {"r": 0, "g": 64, "b": 255, "a": 255}}"#,
     ),
