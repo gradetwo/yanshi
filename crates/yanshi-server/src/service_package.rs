@@ -635,6 +635,18 @@ impl Workspace {
                                         out.insert(key.to_owned(), v.clone());
                                     }
                                 }
+                                if let Some(data_source) = map
+                                    .get("data")
+                                    .and_then(serde_json::Value::as_object)
+                                    .and_then(|data| data.get("source"))
+                                {
+                                    let mut data_out = serde_json::Map::new();
+                                    data_out.insert("source".to_owned(), data_source.clone());
+                                    out.insert(
+                                        "data".to_owned(),
+                                        serde_json::Value::Object(data_out),
+                                    );
+                                }
                                 serde_json::Value::Object(out)
                             })
                             .unwrap_or(serde_json::Value::Null);
