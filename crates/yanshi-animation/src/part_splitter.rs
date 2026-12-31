@@ -1743,6 +1743,7 @@ pub struct FacialSwapLibrary {
     pub blink_path: String,
     pub talk_ah_path: String,
     pub talk_oh_path: String,
+    pub talk_eh_path: String,
 }
 
 /// 基于已拆出的 `head`、`eyes`、`mouth` 分件，纯 Rust 自动生成像素锁定的眨眼帧与张口说话帧：
@@ -1959,12 +1960,14 @@ pub fn generate_facial_swap_frames(
 
     let talk_ah_path = make_mouth_variant((hw * 0.085).clamp(6.0, 11.0), (hh * 0.068).clamp(4.5, 8.5), "head_talk_ah.png")?;
     let talk_oh_path = make_mouth_variant((hw * 0.055).clamp(4.5, 7.5), (hh * 0.065).clamp(4.5, 8.0), "head_talk_oh.png")?;
+    let talk_eh_path = make_mouth_variant((hw * 0.095).clamp(6.5, 11.5), (hh * 0.036).clamp(3.2, 5.2), "head_talk_eh.png")?;
 
     Ok(Some(FacialSwapLibrary {
         neutral_path: head_path.clone(),
         blink_path: blink_path.to_string_lossy().into_owned(),
         talk_ah_path,
         talk_oh_path,
+        talk_eh_path,
     }))
 }
 

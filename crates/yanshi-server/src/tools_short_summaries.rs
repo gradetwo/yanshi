@@ -263,4 +263,5 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("inspect_replay_package", "读取 .yanshi-replay 离线回放包并从最近关键帧毫秒级随机定位到任意原子序号。"),
     ("extract_painting_animation_assets", "一键将 Yanshi 画作/图层自动分件为头/眼/口/躯干/四肢/尾巴独立动画图层并装配骨骼工程。"),
     ("run_traditional_studio_qc", "只读运行传统动画律表与原画表缺肢/定格自动质检关卡。"),
+    ("direct_animation_scene", "多角色互动导演编排：多原画角色自动分件+软蒙皮+真实WAV对口型+动态摄影机。"),
 ];

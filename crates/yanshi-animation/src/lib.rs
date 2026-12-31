@@ -13,6 +13,7 @@
 pub mod asset_prep;
 pub mod broadcast_cinema;
 pub mod part_splitter;
+pub mod scene_director;
 pub mod traditional_studio;
 pub mod camera;
 pub mod cel_library;
@@ -57,6 +58,10 @@ pub use heuristic_creative::{
     optimize_calligraphy_layout, optimize_cel_scene_lighting, optimize_timelapse_pacing,
     BlinkScheduleResult, CalligraphyLayoutResult, CelLightingResult, Km8PigmentRecipe,
     TimelapsePacingResult, KM8_PIGMENT_NAMES,
+};
+pub use scene_director::{
+    build_multi_actor_studio_project, extract_wav_visemes, read_wav_mono_f32, ActorRigSpec,
+    CameraDirectorMode, StudioSceneSpec,
 };
 pub use part_splitter::{
     auto_split_character_parts, build_articulated_rig_project, build_skinned_rig_project, build_sequenced_skinned_rig_project, build_sequenced_skinned_rig_project_ex, generate_facial_swap_frames, FacialSwapLibrary, build_skinned_rig_project_with_action, parse_action_sequence_spec, ActionSegment, RigActionPreset, render_part_split_contact_sheet,

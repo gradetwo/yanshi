@@ -2209,6 +2209,16 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("xsheet", Object, false, "待校验的传统律表 ExposureSheet JSON 对象"),
             param!("max_allowed_hold", Integer, false, "律表允许最大定格帧数（默认 18）"),
         ]),
+    tool!("direct_animation_scene", Core, false, "多角色互动导演编排器：一键将多个静态原画角色自动分件、装配 DQS 软蒙皮、绑定真实 WAV 音频 5 音素对口型、生成各自接地阴影与电影级动态虚拟摄影机", &[
+            param!("doc_id", String, false, "目标动画工程文档 ID"),
+            param!("title", String, false, "场景标题"),
+            param!("width", Integer, false, "画布宽（默认 1280）"),
+            param!("height", Integer, false, "画布高（默认 720）"),
+            param!("fps", Integer, false, "帧率（默认 24）"),
+            param!("bg_image_path", String, false, "背景画作路径"),
+            param!("camera_mode", String, false, "摄影机导演模式：static_wide / follow_lead（默认）/ two_shot_zoom"),
+            param!("actors", Array, true, "角色数组 [{id, image_path, profile?, flip_x?, start_x, ground_y, scale?, actions?, facial_acting?, audio_wav_path?}]"),
+        ]),
     tool!("try_stroke", Core, false, "试一笔：算出这一笔的效果但**不写入文档**（不产生原子、不改 seq、不改文件）⇒ 看一眼满意再 commit", &[
             param!("layer_id", String, false, "落在哪个图层（只用于取该图的上下文，不写入）；无 `based_on` 时必填"),
             param!("brush", String, false, "笔刷名"),

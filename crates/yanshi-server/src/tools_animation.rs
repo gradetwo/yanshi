@@ -6377,6 +6377,35 @@ pub(super) fn read_run_traditional_studio_qc(
     Ok(Value::Object(out))
 }
 
+/// 10. `direct_animation_scene`：多角色互动导演编排（一键将多个静态原画角色自动分件、装配 DQS 软蒙皮、
+/// 绑定真实 WAV 音频对口型、生成各自接地阴影与动态虚拟摄影机，写入当前文档的动画工程）。
+pub(super) fn write_direct_animation_scene(
+    ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
+    let args_obj = args
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
+    let doc_key = animation_doc_key(ctx, args_obj);
+    let spec: yanshi_animation::StudioSceneSpec = serde_json::from_value(args.clone())
+        .map_err(|e| err_detail!(InvalidArgument, format!("StudioSceneSpec 参数解析失败: {e}")))?;
+    let work_dir = std::env::temp_dir().join(format!("yanshi_scene_dir_{doc_key}"));
+    let proj = yanshi_animation::build_multi_actor_studio_project(&spec, &work_dir)
+        .map_err(|e| err_detail!(InvalidArgument, e))?;
+    let total_frames = proj.total_frames;
+    let track_count = proj.tracks.len();
+    store_put_project(doc_key.clone(), proj);
+    Ok(json!({
+        "doc_id": doc_key,
+        "title": spec.title,
+        "actor_count": spec.actors.len(),
+        "track_count": track_count,
+        "total_frames": total_frames,
+        "camera_mode": spec.camera_mode,
+        "work_dir": work_dir.to_string_lossy(),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::document::{DocumentSettings, NewDocument};
