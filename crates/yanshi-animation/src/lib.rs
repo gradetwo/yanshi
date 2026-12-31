@@ -60,7 +60,8 @@ pub use heuristic_creative::{
 };
 pub use part_splitter::{
     auto_split_character_parts, build_articulated_rig_project, render_part_split_contact_sheet,
-    save_split_parts_to_dir, CharacterProfile, CharacterSplitResult, PartRole, PartSplitConfig,
+    extract_scene_layers, inpaint_concentric_rgba, save_split_parts_to_dir, CharacterProfile,
+    CharacterSplitResult, ExtractedSceneObject, PartRole, PartSplitConfig, SceneExtractionManifest,
     SplitPartAsset, SplitPartMeta,
 };
 pub use traditional_studio::{

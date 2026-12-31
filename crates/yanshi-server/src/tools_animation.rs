@@ -6217,6 +6217,19 @@ pub(super) fn write_extract_painting_animation_assets(
         std::env::temp_dir().join(format!("yanshi_parts_{doc_key}"))
     };
 
+    if args.get("mode").and_then(Value::as_str) == Some("scene") {
+        let bg_tol = args.get("bg_color_tol").and_then(Value::as_f64).unwrap_or(32.0) as f32;
+        let min_px = args.get("min_obj_pixels").and_then(Value::as_u64).unwrap_or(250) as usize;
+        let manifest = yanshi_animation::extract_scene_layers(&rgba, w, h, &out_dir, bg_tol, min_px)
+            .map_err(|e| err_detail!(InvalidArgument, e))?;
+        return Ok(json!({
+            "doc_id": doc_key,
+            "mode": "scene",
+            "out_dir": out_dir.to_string_lossy(),
+            "manifest": manifest,
+        }));
+    }
+
     let split = yanshi_animation::auto_split_character_parts(
         &rgba,
         w,

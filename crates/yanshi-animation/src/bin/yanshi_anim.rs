@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use yanshi_animation::{
     audit_animation_qc, auto_split_character_parts, build_articulated_rig_project,
-    extract_cel_grid_preserve_parts, load_image_rgba, save_split_parts_to_dir,
+    extract_cel_grid_preserve_parts, extract_scene_layers, load_image_rgba, save_split_parts_to_dir,
     CharacterProfile, PartSplitConfig,
     auto_fix_manifest_hygiene, export_animation, run_preflight_heuristic_suite, export_shot_sequence, presets, run_manifest_preflight, AnimationEngine,
     AnimationProject, CelLibraryManifest, ExportFormat, ExportOptions, OnionSkinConfig,
@@ -27,7 +27,8 @@ fn usage() {
          \x20 yanshi-anim render-seq <多镜头序列.json> <输出路径> [选项]\n\
          \x20 yanshi-anim preflight <cel_manifest.json> [--fix] [--optimize] [--json]\n\
          \x20 yanshi-anim split-parts <角色或画作.png> <输出目录> [--profile cartoon|biped|quadruped] [--bleed 6] [--bg <背景.png>] [--render-demo <out.mp4>] [--json]\n\
-         \x20 yanshi-anim studio-qc <原画表.png> --rows <r> --cols <c> [--json]\n\n\
+         \x20 yanshi-anim studio-qc <原画表.png> --rows <r> --cols <c> [--json]\n\
+         \x20 yanshi-anim extract-scene <场景画作.png> <输出目录> [--bg-tol 32] [--min-px 250] [--json]\n\n\
          选项:\n\
          \x20 --width <px>        画布宽（16..=7680，默认 640）\n\
          \x20 --height <px>       画布高（16..=4320，默认 360）\n\
@@ -207,9 +208,63 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if args.get(1).map(|s| s.as_str()) == Some("extract-scene") {
+        if args.len() < 4 {
+            eprintln!("用法: yanshi-anim extract-scene <场景画作.png> <输出目录> [--bg-tol 32] [--min-px 250] [--json]");
+            return ExitCode::from(2);
+        }
+        let img_path = &args[2];
+        let out_dir = PathBuf::from(&args[3]);
+        let json_mode = args.iter().any(|a| a == "--json");
+        let mut bg_tol = 32.0f32;
+        let mut min_px = 250usize;
+        let mut j = 4;
+        while j < args.len() {
+            match args[j].as_str() {
+                "--bg-tol" => {
+                    if let Some(v) = args.get(j + 1).and_then(|s| s.parse::<f32>().ok()) {
+                        bg_tol = v.clamp(8.0, 120.0);
+                    }
+                    j += 2;
+                }
+                "--min-px" => {
+                    if let Some(v) = args.get(j + 1).and_then(|s| s.parse::<usize>().ok()) {
+                        min_px = v.max(32);
+                    }
+                    j += 2;
+                }
+                _ => j += 1,
+            }
+        }
+        let loaded = match load_image_rgba(img_path) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("[extract-scene] 读取场景画作失败: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let manifest = match extract_scene_layers(&loaded.pixels, loaded.width as usize, loaded.height as usize, &out_dir, bg_tol, min_px) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("[extract-scene] 场景拆解失败: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&manifest).unwrap_or_default());
+        } else {
+            println!("[extract-scene] 提取 {} 个独立可动物体，干净背景板: {}", manifest.objects.len(), manifest.bg_clean_path);
+            for o in &manifest.objects {
+                println!("  - {} z={:2} parallax={:.2} pos=({:.0},{:.0}) size={}x{} px={}", o.id, o.z_index, o.parallax_factor, o.world_x, o.world_y, o.width, o.height, o.pixel_count);
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
     if args.get(1).map(|s| s.as_str()) == Some("studio-qc") {
         if args.len() < 3 {
-            eprintln!("用法: yanshi-anim studio-qc <原画表.png> --rows <r> --cols <c> [--json]");
+            eprintln!("用法: yanshi-anim studio-qc <原画表.png> --rows <r> --cols <c> [--json]\n\
+         \x20 yanshi-anim extract-scene <场景画作.png> <输出目录> [--bg-tol 32] [--min-px 250] [--json]");
             return ExitCode::from(2);
         }
         let img_path = &args[2];
@@ -274,7 +329,8 @@ fn main() -> ExitCode {
         if args.len() < 3 {
             eprintln!("用法: yanshi-anim preflight <cel_manifest.json> [--fix] [--optimize] [--json]\n\
          \x20 yanshi-anim split-parts <角色或画作.png> <输出目录> [--profile cartoon|biped|quadruped] [--bleed 6] [--bg <背景.png>] [--render-demo <out.mp4>] [--json]\n\
-         \x20 yanshi-anim studio-qc <原画表.png> --rows <r> --cols <c> [--json]");
+         \x20 yanshi-anim studio-qc <原画表.png> --rows <r> --cols <c> [--json]\n\
+         \x20 yanshi-anim extract-scene <场景画作.png> <输出目录> [--bg-tol 32] [--min-px 250] [--json]");
             return ExitCode::from(2);
         }
         let json_mode = args.iter().any(|a| a == "--json");

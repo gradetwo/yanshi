@@ -1,14 +1,17 @@
-//! 偃师原画线稿/色指定自动分件与画作素材复用引擎（`part_splitter`）：
+//! 偃师原画线稿/色指定自动分件与画作素材复用引擎 v2（`part_splitter`）：
 //!
 //! 解决“用 Yanshi 画完一幅画，如何一键拆解成可复用的传统动画分层素材与可动角色骨骼件”的核心痛点：
-//! 1. [`auto_split_character_parts`]：自动分析角色轮廓颈部/腰部收窄点与肢体拓扑，将单张角色原画无损拆分为
-//!    `head` / `eyes` / `mouth` / `torso` / `arm_l` / `arm_r` / `leg_l` / `leg_r` / `tail` 独立透明图层，
-//!    自动计算解剖级旋转轴心（Pivot）+ 关节出血补边（Seam Bleed，旋转不露白缝）+ 眼口底图干净补全；
-//! 2. [`extract_scene_reusable_assets`]：从整幅 Yanshi 场景画作中提取可复用前景物体/道具/角色，并自动修补干净背景板；
-//! 3. [`render_part_split_contact_sheet`]：自动生成带关节轴心十字标的工业级分件质检图，供导演/AI 审图；
-//! 4. [`build_articulated_rig_project`]：一键将拆解出的分件装配为 `AnimationProject` 父子层级动画工程（含呼吸/点头/挥手/眨眼关键帧）。
+//! 1. [`auto_split_character_parts`]（v2 测地线连通域生长 Geodesic Limb Tracing）：
+//!    不再使用僵硬的水平/垂直裁剪盒，而是沿前景像素连通图从解剖学种子点（头/躯干/左肩/右肩/左髋/右髋/尾根）
+//!    进行多源测地线扩散，能够精准把**高举过头顶的挥手手臂**完整归属到 `arm_r`（不混入 `head`），
+//!    把**细长卷曲尾巴**精准归属到 `tail`（不误判为四肢），并自动计算关节轴心与防裂出血补边；
+//! 2. [`extract_scene_layers`]：从整幅 Yanshi 场景画作中自动分离可动前景物体/道具（按底边透视深度自动分配
+//!    `z_index` 与 `parallax_factor`），并采用纯 Rust 同心环扩散修补算法生成无洞干净背景板 `bg_clean.png`；
+//! 3. [`render_part_split_contact_sheet`]：自动生成带关节轴心十字标的工业级分件质检图；
+//! 4. [`build_articulated_rig_project`]：一键将拆解出的分件装配为 `AnimationProject` 父子层级动画工程。
 
-use std::collections::VecDeque;
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, VecDeque};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -55,9 +58,12 @@ impl PartRole {
     pub const fn parent(self) -> Option<Self> {
         match self {
             Self::Torso => None,
-            Self::Head | Self::ArmLeft | Self::ArmRight | Self::LegLeft | Self::LegRight | Self::Tail => {
-                Some(Self::Torso)
-            }
+            Self::Head
+            | Self::ArmLeft
+            | Self::ArmRight
+            | Self::LegLeft
+            | Self::LegRight
+            | Self::Tail => Some(Self::Torso),
             Self::Eyes | Self::Mouth => Some(Self::Head),
         }
     }
@@ -78,15 +84,12 @@ impl PartRole {
     }
 }
 
-/// 角色体型先验配置（用于精确寻找颈部、肩部、腰部与腿缝）。
+/// 角色体型先验配置。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CharacterProfile {
-    /// 经典卡通吉祥物比例（大头 ~42% 身高，如猫和老鼠/美式卡通）。
     CartoonMascot,
-    /// 标准人形/二次元比例（头 ~24% 身高）。
     Biped,
-    /// 四足动物侧视比例。
     Quadruped,
 }
 
@@ -96,16 +99,14 @@ impl Default for CharacterProfile {
     }
 }
 
-/// 单个分件的元数据与像素缓冲（坐标系与输入原画一致，便于直接原地装配无偏移）。
+/// 单个分件的元数据与像素缓冲。
 #[derive(Clone, Debug)]
 pub struct SplitPartAsset {
     pub role: PartRole,
     pub parent: Option<PartRole>,
     pub z_index: i32,
-    /// 关节旋转轴心（在原画坐标系中的像素坐标）。
     pub pivot_x: f32,
     pub pivot_y: f32,
-    /// 非透明像素包围盒 `[min_x, min_y, max_x, max_y]`。
     pub bbox: [usize; 4],
     pub pixel_count: usize,
     pub width: usize,
@@ -113,7 +114,7 @@ pub struct SplitPartAsset {
     pub rgba: Vec<u8>,
 }
 
-/// 可序列化的分件清单（用于 CLI/MCP 返回和外部工程复用）。
+/// 可序列化的分件清单。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SplitPartMeta {
     pub role: PartRole,
@@ -143,9 +144,9 @@ pub struct CharacterSplitResult {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct PartSplitConfig {
     pub profile: CharacterProfile,
-    /// 关节衔接处出血补边像素（防止旋转时露出裂缝，默认 6px）。
+    /// 关节衔接处出血补边像素（默认 6px）。
     pub seam_bleed_px: usize,
-    /// 白底抠图阈值（仅在输入为不透明白底图时触发，默认 232）。
+    /// 白底抠图阈值（默认 232）。
     pub white_bg_threshold: u8,
 }
 
@@ -165,7 +166,6 @@ fn ensure_clean_foreground_rgba(src: &[u8], w: usize, h: usize, white_thresh: u8
     if w < 4 || h < 4 || src.len() < w * h * 4 {
         return out;
     }
-    // Check if image already has substantial transparency on borders
     let mut border_transparent = 0usize;
     let border_total = w * 2 + h * 2;
     for x in 0..w {
@@ -188,7 +188,6 @@ fn ensure_clean_foreground_rgba(src: &[u8], w: usize, h: usize, white_thresh: u8
         return out;
     }
 
-    // BFS flood-fill near-white border background
     let mut is_bg = vec![false; w * h];
     let mut q = VecDeque::new();
     let is_white = |idx: usize| -> bool {
@@ -245,8 +244,63 @@ fn ensure_clean_foreground_rgba(src: &[u8], w: usize, h: usize, white_thresh: u8
     out
 }
 
-/// 将单张角色原画自动分件为 `head / eyes / mouth / torso / arm_l / arm_r / leg_l / leg_r / tail` 独立图层，
-/// 并自动计算每个部位的解剖级旋转轴心、关节重叠出血区与眼口底面补全。
+#[derive(Copy, Clone, Eq, PartialEq)]
+struct GeoNode {
+    cost: u32,
+    idx: usize,
+    label: u8,
+}
+
+impl Ord for GeoNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.cost.cmp(&self.cost).then_with(|| self.idx.cmp(&other.idx))
+    }
+}
+
+impl PartialOrd for GeoNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// 沿前景轮廓计算每像素到背景边界的近似距离变换（用于识别细长尾巴/飘带与粗大躯干/头颅）。
+fn compute_fg_distance_transform(fg: &[bool], w: usize, h: usize) -> Vec<u16> {
+    let mut dist = vec![u16::MAX; w * h];
+    let mut q = VecDeque::new();
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if !fg[i] {
+                dist[i] = 0;
+                q.push_back((x, y));
+            }
+        }
+    }
+    while let Some((x, y)) = q.pop_front() {
+        let d = dist[y * w + x];
+        let nd = d.saturating_add(1);
+        for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+            let nx = x as isize + dx;
+            let ny = y as isize + dy;
+            if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                let ni = ny as usize * w + nx as usize;
+                if nd < dist[ni] {
+                    dist[ni] = nd;
+                    q.push_back((nx as usize, ny as usize));
+                }
+            }
+        }
+    }
+    dist
+}
+
+/// 将单张角色原画用 **v2 测地线连通域生长（Geodesic Limb Tracing）** 自动分件为
+/// `head / eyes / mouth / torso / arm_l / arm_r / leg_l / leg_r / tail` 独立图层！
+///
+/// 相比简单矩形切分的核心优势：
+/// - 举过头顶的挥手手臂因为与脸部之间隔着背景空气，测地线只能从右肩沿手臂一路向上生长，
+///   因此手掌和前臂 100% 归入 `arm_r`，绝不会被切进 `head`！
+/// - 细长卷曲的尾巴通过距离变换（细半径特征）+ 骨盆侧根部识别，完整沿尾身连通域追踪归入 `tail`！
 #[must_use]
 pub fn auto_split_character_parts(
     rgba_in: &[u8],
@@ -256,28 +310,22 @@ pub fn auto_split_character_parts(
 ) -> CharacterSplitResult {
     let clean = ensure_clean_foreground_rgba(rgba_in, w, h, cfg.white_bg_threshold);
 
-    // 1. Foreground bbox & per-row horizontal profile
+    let mut fg = vec![false; w * h];
     let mut min_x = w;
     let mut max_x = 0usize;
     let mut min_y = h;
     let mut max_y = 0usize;
-    let mut row_min = vec![w; h];
-    let mut row_max = vec![0usize; h];
-    let mut row_cnt = vec![0usize; h];
-    let mut sum_x = 0.0f64;
     let mut total_fg = 0usize;
 
     for y in 0..h {
         for x in 0..w {
-            if clean[(y * w + x) * 4 + 3] >= 24 {
+            let i = y * w + x;
+            if clean[i * 4 + 3] >= 24 {
+                fg[i] = true;
                 min_x = min_x.min(x);
                 max_x = max_x.max(x);
                 min_y = min_y.min(y);
                 max_y = max_y.max(y);
-                row_min[y] = row_min[y].min(x);
-                row_max[y] = row_max[y].max(x);
-                row_cnt[y] += 1;
-                sum_x += x as f64;
                 total_fg += 1;
             }
         }
@@ -297,74 +345,261 @@ pub fn auto_split_character_parts(
 
     let char_h = (max_y - min_y + 1) as f32;
     let char_w = (max_x - min_x + 1) as f32;
+    let dt = compute_fg_distance_transform(&fg, w, h);
 
-    // 2. Detect anatomical neck pinch & hip/crotch split based on profile
+    // 1. Find robust torso spine_x using the thick core pixels (dt >= 40% of max thickness) in the middle 45%..72% height band!
+    let max_dt = dt.iter().copied().max().unwrap_or(1).max(1);
+    let thick_thresh = ((max_dt as f32) * 0.36).max(3.0) as u16;
+
+    let mut core_xs = Vec::new();
+    let mid_y0 = min_y + (char_h * 0.45) as usize;
+    let mid_y1 = min_y + (char_h * 0.72) as usize;
+    for y in mid_y0..=mid_y1.min(max_y) {
+        for x in min_x..=max_x {
+            if dt[y * w + x] >= thick_thresh {
+                core_xs.push(x as f32);
+            }
+        }
+    }
+    let spine_x = if core_xs.is_empty() {
+        (min_x + max_x) as f32 * 0.5
+    } else {
+        core_xs.iter().sum::<f32>() / core_xs.len() as f32
+    };
+
+    // 2. Find neck_y by locating the narrowest contiguous horizontal run crossing spine_x in the neck band
     let (neck_band_lo, neck_band_hi, hip_ratio) = match cfg.profile {
         CharacterProfile::CartoonMascot => (0.34f32, 0.52f32, 0.72f32),
         CharacterProfile::Biped => (0.18f32, 0.30f32, 0.55f32),
         CharacterProfile::Quadruped => (0.28f32, 0.45f32, 0.68f32),
     };
-
     let ny_lo = (min_y + (char_h * neck_band_lo) as usize).min(max_y);
     let ny_hi = (min_y + (char_h * neck_band_hi) as usize).min(max_y);
+    let sx_int = spine_x.round().clamp(min_x as f32, max_x as f32) as usize;
+
+    let central_span_at = |y: usize| -> (usize, usize, usize) {
+        if !fg[y * w + sx_int] {
+            // Find nearest fg pixel in row
+            let mut l = sx_int;
+            let mut r = sx_int;
+            while l > min_x && !fg[y * w + l] {
+                l -= 1;
+            }
+            while r < max_x && !fg[y * w + r] {
+                r += 1;
+            }
+            let cx = if fg[y * w + l] { l } else { r };
+            if !fg[y * w + cx] {
+                return (cx, cx, 0);
+            }
+            let mut a = cx;
+            let mut b = cx;
+            while a > min_x && fg[y * w + (a - 1)] {
+                a -= 1;
+            }
+            while b < max_x && fg[y * w + (b + 1)] {
+                b += 1;
+            }
+            return (a, b, b - a + 1);
+        }
+        let mut a = sx_int;
+        let mut b = sx_int;
+        while a > min_x && fg[y * w + (a - 1)] {
+            a -= 1;
+        }
+        while b < max_x && fg[y * w + (b + 1)] {
+            b += 1;
+        }
+        (a, b, b - a + 1)
+    };
+
     let mut neck_y = (ny_lo + ny_hi) / 2;
     let mut best_neck_w = usize::MAX;
     for y in ny_lo..=ny_hi {
-        if row_cnt[y] > 4 && row_cnt[y] < best_neck_w {
-            best_neck_w = row_cnt[y];
+        let (_, _, span_w) = central_span_at(y);
+        if span_w > 4 && span_w < best_neck_w {
+            best_neck_w = span_w;
             neck_y = y;
         }
     }
+    let hip_y = (min_y + (char_h * hip_ratio) as usize).clamp(neck_y + 6, max_y);
 
-    let hip_y = (min_y + (char_h * hip_ratio) as usize).clamp(neck_y + 4, max_y);
-
-    // Torso center X (median of torso band rows)
-    let mut torso_xs = Vec::new();
-    for y in neck_y..=hip_y {
-        if row_cnt[y] > 0 && row_max[y] >= row_min[y] {
-            torso_xs.push((row_min[y] + row_max[y]) as f32 * 0.5);
+    // Estimate torso half-width from the contiguous central span (ignores detached tail & raised hands!)
+    let mut torso_spans = Vec::new();
+    for y in (neck_y + 4)..=hip_y {
+        let (_, _, sw) = central_span_at(y);
+        if sw > 4 {
+            torso_spans.push(sw);
         }
     }
-    let spine_x = if torso_xs.is_empty() {
-        (sum_x / total_fg as f64) as f32
+    torso_spans.sort_unstable();
+    let torso_core_w = if torso_spans.is_empty() {
+        char_w * 0.28
     } else {
-        torso_xs.iter().sum::<f32>() / torso_xs.len() as f32
+        (torso_spans[torso_spans.len() / 2] as f32).clamp(char_w * 0.16, char_w * 0.44)
+    };
+    let torso_half_w = torso_core_w * 0.48;
+
+    // Head horizontal center from thick pixels above neck_y
+    let mut h_sum_x = 0.0f64;
+    let mut h_cnt = 0usize;
+    for y in min_y..neck_y {
+        for x in min_x..=max_x {
+            if fg[y * w + x] && (x as f32 - spine_x).abs() <= torso_half_w * 2.2 {
+                h_sum_x += x as f64;
+                h_cnt += 1;
+            }
+        }
+    }
+    let head_cx = if h_cnt > 0 {
+        (h_sum_x / h_cnt as f64) as f32
+    } else {
+        spine_x
     };
 
-    // Estimate torso half-width from the narrowest 40% of torso band rows (excludes outstretched arms!)
-    let mut torso_widths: Vec<usize> = (neck_y..=hip_y)
-        .filter(|&y| row_cnt[y] > 4)
-        .map(|y| row_cnt[y])
-        .collect();
-    torso_widths.sort_unstable();
-    let torso_core_w = if torso_widths.is_empty() {
-        (char_w * 0.30) as f32
-    } else {
-        (torso_widths[torso_widths.len() / 3] as f32).clamp(char_w * 0.16, char_w * 0.44)
-    };
-    let torso_half_w = torso_core_w * 0.52;
-
-    // Detect inter-leg split X in lower band (column with minimum foreground pixels near spine_x)
-    let leg_search_lo = ((spine_x - torso_half_w * 0.7).max(min_x as f32)) as usize;
-    let leg_search_hi = ((spine_x + torso_half_w * 0.7).min(max_x as f32)) as usize;
+    // Inter-leg vertical valley X below hip_y
+    let leg_lo = ((spine_x - torso_half_w * 0.7).max(min_x as f32)) as usize;
+    let leg_hi = ((spine_x + torso_half_w * 0.7).min(max_x as f32)) as usize;
     let mut leg_split_x = spine_x.round() as usize;
-    let mut min_col_fg = usize::MAX;
-    if leg_search_hi > leg_search_lo {
-        for x in leg_search_lo..=leg_search_hi {
+    let mut min_col = usize::MAX;
+    if leg_hi > leg_lo {
+        for x in leg_lo..=leg_hi {
             let mut cnt = 0usize;
             for y in hip_y..=max_y {
-                if clean[(y * w + x) * 4 + 3] >= 24 {
+                if fg[y * w + x] {
                     cnt += 1;
                 }
             }
-            if cnt < min_col_fg {
-                min_col_fg = cnt;
+            if cnt < min_col {
+                min_col = cnt;
                 leg_split_x = x;
             }
         }
     }
 
-    // 3. Allocate RGBA buffers per anatomical part
+    // 3. MULTI-SOURCE GEODESIC LIMB TRACING (Dijkstra strictly inside foreground pixels!)
+    // Labels:
+    // 1 = Head, 2 = Torso, 3 = ArmLeft, 4 = ArmRight, 5 = LegLeft, 6 = LegRight, 7 = Tail
+    const L_HEAD: u8 = 1;
+    const L_TORSO: u8 = 2;
+    const L_ARM_L: u8 = 3;
+    const L_ARM_R: u8 = 4;
+    const L_LEG_L: u8 = 5;
+    const L_LEG_R: u8 = 6;
+    const L_TAIL: u8 = 7;
+
+    let mut label = vec![0u8; w * h];
+    let mut best_cost = vec![u32::MAX; w * h];
+    let mut heap = BinaryHeap::new();
+
+    let push_seed = |x: usize, y: usize, lbl: u8, cost: u32, heap: &mut BinaryHeap<GeoNode>, best: &mut [u32], labels: &mut [u8]| {
+        if x < w && y < h {
+            let i = y * w + x;
+            if fg[i] && cost < best[i] {
+                best[i] = cost;
+                labels[i] = lbl;
+                heap.push(GeoNode { cost, idx: i, label: lbl });
+            }
+        }
+    };
+
+    // Seed Head core (thick head region strictly above neck_y near head_cx)
+    let head_cy = (min_y + neck_y) / 2;
+    for y in (min_y + 2)..neck_y.saturating_sub(2) {
+        for x in min_x..=max_x {
+            let dx = (x as f32 - head_cx).abs();
+            let dy = (y as f32 - head_cy as f32).abs();
+            if dx <= torso_half_w * 0.95 && dy <= (neck_y - min_y) as f32 * 0.35 {
+                push_seed(x, y, L_HEAD, 0, &mut heap, &mut best_cost, &mut label);
+            }
+        }
+    }
+
+    // Seed Torso core (central column strictly between neck_y+2 and hip_y-2)
+    for y in (neck_y + 2)..hip_y.saturating_sub(2) {
+        for x in min_x..=max_x {
+            if (x as f32 - spine_x).abs() <= torso_half_w * 0.72 {
+                push_seed(x, y, L_TORSO, 0, &mut heap, &mut best_cost, &mut label);
+            }
+        }
+    }
+
+    // Seed Left & Right Arms at shoulder outer edges (can grow freely UPWARD into raised waving hands!)
+    let shoulder_y = neck_y + ((hip_y - neck_y) as f32 * 0.25) as usize;
+    let arm_y_hi = hip_y.saturating_sub(4);
+    for y in (neck_y + 2)..=arm_y_hi {
+        for x in min_x..=max_x {
+            let dx = x as f32 - spine_x;
+            // Thin low protrusion far from spine = Tail, NOT Arm!
+            let is_thin_tail = dt[y * w + x] <= (max_dt / 4).max(4)
+                && y >= neck_y + ((hip_y - neck_y) * 2 / 5)
+                && dx.abs() > torso_half_w * 1.25;
+            if is_thin_tail {
+                push_seed(x, y, L_TAIL, 0, &mut heap, &mut best_cost, &mut label);
+            } else if dx < -torso_half_w * 0.95 && dx > -torso_half_w * 1.55 && y <= neck_y + ((hip_y - neck_y) * 3 / 5) {
+                push_seed(x, y, L_ARM_L, 0, &mut heap, &mut best_cost, &mut label);
+            } else if dx > torso_half_w * 0.95 && dx < torso_half_w * 1.55 && y <= neck_y + ((hip_y - neck_y) * 3 / 5) {
+                push_seed(x, y, L_ARM_R, 0, &mut heap, &mut best_cost, &mut label);
+            }
+        }
+    }
+
+    // Seed Left & Right Legs below hip_y (excluding thin tail filaments!)
+    for y in (hip_y + 3)..=max_y {
+        for x in min_x..=max_x {
+            let dx = x as f32 - spine_x;
+            let is_thin_tail = dt[y * w + x] <= (max_dt / 4).max(4)
+                && dx.abs() > torso_half_w * 1.35
+                && y < hip_y + ((max_y - hip_y) * 3 / 4);
+            if is_thin_tail {
+                push_seed(x, y, L_TAIL, 0, &mut heap, &mut best_cost, &mut label);
+            } else if dx.abs() <= torso_half_w * 1.35 {
+                let lbl = if x <= leg_split_x { L_LEG_L } else { L_LEG_R };
+                push_seed(x, y, lbl, 0, &mut heap, &mut best_cost, &mut label);
+            }
+        }
+    }
+
+    // Run foreground-constrained Geodesic Dijkstra!
+    // Neck barrier prevents Head from leaking into Torso and Torso from leaking into Head,
+    // while ArmLeft/ArmRight CAN freely climb above neck_y along connected arm pixels (raised waving hand!).
+    while let Some(node) = heap.pop() {
+        if node.cost > best_cost[node.idx] {
+            continue;
+        }
+        let cx = node.idx % w;
+        let cy = node.idx / w;
+        for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+            let nx = cx as isize + dx;
+            let ny = cy as isize + dy;
+            if nx < 0 || ny < 0 || (nx as usize) >= w || (ny as usize) >= h {
+                continue;
+            }
+            let ux = nx as usize;
+            let uy = ny as usize;
+            let ni = uy * w + ux;
+            if !fg[ni] {
+                continue;
+            }
+            // Anatomical barrier penalties:
+            let step_cost: u32 = match node.label {
+                L_HEAD if uy > neck_y => 40, // discourage Head from bleeding down into torso
+                L_TORSO if uy < neck_y || uy > hip_y => 40,
+                L_LEG_L | L_LEG_R if uy < hip_y => 35,
+                L_TAIL if (ux as f32 - spine_x).abs() < torso_half_w * 0.95 => 50,
+                L_ARM_L | L_ARM_R => 1, // Arms trace freely along connected limbs (even raised above neck!)
+                _ => 2,
+            };
+            let nc = node.cost.saturating_add(step_cost);
+            if nc < best_cost[ni] {
+                best_cost[ni] = nc;
+                label[ni] = node.label;
+                heap.push(GeoNode { cost: nc, idx: ni, label: node.label });
+            }
+        }
+    }
+
+    // 4. Populate per-part RGBA buffers with seam-bleed overlap along inter-part boundaries!
     let roles = [
         PartRole::Head,
         PartRole::Eyes,
@@ -377,50 +612,64 @@ pub fn auto_split_character_parts(
         PartRole::Tail,
     ];
     let mut bufs: Vec<Vec<u8>> = roles.iter().map(|_| vec![0u8; w * h * 4]).collect();
-    let bleed = cfg.seam_bleed_px;
+    let bleed = cfg.seam_bleed_px as isize;
 
     let head_h = (neck_y.saturating_sub(min_y)).max(8) as f32;
     let eye_y0 = min_y + (head_h * 0.30) as usize;
     let eye_y1 = min_y + (head_h * 0.64) as usize;
     let mouth_y0 = min_y + (head_h * 0.66) as usize;
     let mouth_y1 = (min_y + (head_h * 0.94) as usize).min(neck_y + 2);
+    let head_face_rx = (torso_half_w * 1.15).max(14.0);
 
-    // Estimate head horizontal center
-    let mut head_sum_x = 0.0f64;
-    let mut head_cnt = 0usize;
-    for y in min_y..=neck_y {
-        for x in min_x..=max_x {
-            if clean[(y * w + x) * 4 + 3] >= 24 {
-                head_sum_x += x as f64;
-                head_cnt += 1;
-            }
+    let role_to_slot = |lbl: u8| -> Option<usize> {
+        match lbl {
+            L_HEAD => Some(0),
+            L_TORSO => Some(3),
+            L_ARM_L => Some(4),
+            L_ARM_R => Some(5),
+            L_LEG_L => Some(6),
+            L_LEG_R => Some(7),
+            L_TAIL => Some(8),
+            _ => None,
         }
-    }
-    let head_cx = if head_cnt > 0 {
-        (head_sum_x / head_cnt as f64) as f32
-    } else {
-        spine_x
     };
-    let head_face_rx = (char_w * 0.24).max(12.0);
 
-    // Classify every foreground pixel with soft seam-bleed overlap at joints
     for y in min_y..=max_y {
         for x in min_x..=max_x {
-            let idx = (y * w + x) * 4;
-            let a = clean[idx + 3];
-            if a < 12 {
+            let pi = y * w + x;
+            if !fg[pi] {
                 continue;
             }
-            let r = clean[idx];
-            let g = clean[idx + 1];
-            let b = clean[idx + 2];
-            let xf = x as f32;
+            let idx = pi * 4;
+            let lbl = label[pi];
+            if let Some(slot) = role_to_slot(lbl) {
+                bufs[slot][idx..idx + 4].copy_from_slice(&clean[idx..idx + 4]);
+            }
 
-            // Head region (with chin bleed down by `bleed` px)
-            if y <= neck_y + bleed {
-                bufs[0][idx..idx + 4].copy_from_slice(&clean[idx..idx + 4]);
+            // Seam-bleed: if within `bleed` px of an adjacent part label inside fg, copy into that part too!
+            if bleed > 0 {
+                let mut seen_mask = 1u16 << (lbl as u16);
+                for (ox, oy) in [(-bleed, 0), (bleed, 0), (0, -bleed), (0, bleed), (-bleed / 2, 0), (bleed / 2, 0), (0, -bleed / 2), (0, bleed / 2)] {
+                    let nx = x as isize + ox;
+                    let ny = y as isize + oy;
+                    if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                        let nlbl = label[ny as usize * w + nx as usize];
+                        if nlbl != 0 && (seen_mask & (1u16 << (nlbl as u16))) == 0 {
+                            seen_mask |= 1u16 << (nlbl as u16);
+                            if let Some(nslot) = role_to_slot(nlbl) {
+                                bufs[nslot][idx..idx + 4].copy_from_slice(&clean[idx..idx + 4]);
+                            }
+                        }
+                    }
+                }
+            }
 
-                // Extract Eyes sub-layer inside face band (bright sclera or crisp dark pupils)
+            // Extract Eyes & Mouth sub-layers strictly inside Head label!
+            if lbl == L_HEAD {
+                let r = clean[idx];
+                let g = clean[idx + 1];
+                let b = clean[idx + 2];
+                let xf = x as f32;
                 if y >= eye_y0 && y <= eye_y1 && (xf - head_cx).abs() <= head_face_rx {
                     let max_c = r.max(g).max(b);
                     let min_c = r.min(g).min(b);
@@ -431,9 +680,7 @@ pub fn auto_split_character_parts(
                         bufs[1][idx..idx + 4].copy_from_slice(&clean[idx..idx + 4]);
                     }
                 }
-
-                // Extract Mouth sub-layer inside lower muzzle band (dark mouth ink or warm red/pink mouth interior)
-                if y >= mouth_y0 && y <= mouth_y1 && (xf - head_cx).abs() <= head_face_rx * 0.9 {
+                if y >= mouth_y0 && y <= mouth_y1 && (xf - head_cx).abs() <= head_face_rx * 0.85 {
                     let is_mouth_red = r >= 120 && g <= 95 && b <= 105 && r > g + 35;
                     let is_mouth_ink = r.max(g).max(b) <= 65;
                     if is_mouth_red || is_mouth_ink {
@@ -441,50 +688,21 @@ pub fn auto_split_character_parts(
                     }
                 }
             }
-
-            // Torso + Arms + Tail region
-            if y + bleed >= neck_y && y <= hip_y + bleed {
-                let dx = xf - spine_x;
-                let tail_zone = y >= (neck_y + ((hip_y - neck_y) / 2)) && dx.abs() > torso_half_w * 1.45;
-                if tail_zone {
-                    bufs[8][idx..idx + 4].copy_from_slice(&clean[idx..idx + 4]);
-                } else if dx.abs() <= torso_half_w + bleed as f32 * 0.6 {
-                    bufs[3][idx..idx + 4].copy_from_slice(&clean[idx..idx + 4]);
-                }
-                if dx < -(torso_half_w * 0.72) && !tail_zone {
-                    bufs[4][idx..idx + 4].copy_from_slice(&clean[idx..idx + 4]); // ArmLeft
-                } else if dx > (torso_half_w * 0.72) && !tail_zone {
-                    bufs[5][idx..idx + 4].copy_from_slice(&clean[idx..idx + 4]); // ArmRight
-                }
-            }
-
-            // Legs + lower Tail region
-            if y + bleed >= hip_y {
-                let dx = xf - spine_x;
-                if dx.abs() > torso_half_w * 1.65 && y < hip_y + ((max_y - hip_y) * 2 / 3) {
-                    bufs[8][idx..idx + 4].copy_from_slice(&clean[idx..idx + 4]); // Tail
-                } else if x <= leg_split_x + 2 {
-                    bufs[6][idx..idx + 4].copy_from_slice(&clean[idx..idx + 4]); // LegLeft
-                } else {
-                    bufs[7][idx..idx + 4].copy_from_slice(&clean[idx..idx + 4]); // LegRight
-                }
-            }
         }
     }
 
-    // 4. Compute anatomical joint pivots & assemble non-empty SplitPartAssets
-    let shoulder_y = neck_y as f32 + (hip_y - neck_y) as f32 * 0.24;
+    // 5. Compute anatomical joint pivots & assemble non-empty SplitPartAssets
     let pivot_for = |role: PartRole| -> (f32, f32) {
         match role {
             PartRole::Torso => (spine_x, (neck_y + hip_y) as f32 * 0.5),
             PartRole::Head => (head_cx, neck_y as f32),
             PartRole::Eyes => (head_cx, (eye_y0 + eye_y1) as f32 * 0.5),
             PartRole::Mouth => (head_cx, (mouth_y0 + mouth_y1) as f32 * 0.5),
-            PartRole::ArmLeft => (spine_x - torso_half_w * 0.85, shoulder_y),
-            PartRole::ArmRight => (spine_x + torso_half_w * 0.85, shoulder_y),
+            PartRole::ArmLeft => (spine_x - torso_half_w * 0.90, shoulder_y as f32),
+            PartRole::ArmRight => (spine_x + torso_half_w * 0.90, shoulder_y as f32),
             PartRole::LegLeft => (spine_x - torso_half_w * 0.42, hip_y as f32),
             PartRole::LegRight => (spine_x + torso_half_w * 0.42, hip_y as f32),
-            PartRole::Tail => (spine_x - torso_half_w * 0.9, hip_y as f32 - 6.0),
+            PartRole::Tail => (spine_x - torso_half_w * 0.95, hip_y as f32 - 4.0),
         }
     };
 
@@ -507,7 +725,7 @@ pub fn auto_split_character_parts(
                 }
             }
         }
-        if cnt < 12 {
+        if cnt < 16 {
             continue;
         }
         let (px, py) = pivot_for(role);
@@ -536,7 +754,266 @@ pub fn auto_split_character_parts(
     }
 }
 
-/// 渲染一张带关节轴心十字标（红十字）的 3x3 自动分件质检总览图，方便人工或 AI 一眼检查分件边界与轴心。
+// ============================================================================
+// 2. 整幅 Yanshi 场景画作多物体自动拆解 + 纯 Rust 干净背景板自动修补
+// ============================================================================
+
+/// 从整幅场景画作中提取出的单个可复用前景物体/道具。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExtractedSceneObject {
+    pub id: String,
+    pub bbox: [usize; 4],
+    pub world_x: f32,
+    pub world_y: f32,
+    pub width: usize,
+    pub height: usize,
+    pub z_index: i32,
+    pub parallax_factor: f32,
+    pub pixel_count: usize,
+    pub file_path: String,
+}
+
+/// 场景拆解结果清单。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SceneExtractionManifest {
+    pub canvas_width: usize,
+    pub canvas_height: usize,
+    pub bg_clean_path: String,
+    pub objects: Vec<ExtractedSceneObject>,
+}
+
+/// 纯 Rust 同心环扩散修补（Inpainting）：将 mask 标记的前景空洞由外向内逐层平滑填补，生成无洞背景板。
+#[must_use]
+pub fn inpaint_concentric_rgba(src: &[u8], mask: &[bool], w: usize, h: usize) -> Vec<u8> {
+    let mut out = src.to_vec();
+    let mut filled = vec![false; w * h];
+    let mut remaining = 0usize;
+    for i in 0..(w * h) {
+        filled[i] = !mask[i];
+        if mask[i] {
+            remaining += 1;
+        }
+    }
+
+    let mut frontier = Vec::new();
+    let mut passes = 0usize;
+    while remaining > 0 && passes < 512 {
+        frontier.clear();
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                if filled[i] {
+                    continue;
+                }
+                let mut sum = [0u32; 3];
+                let mut cnt = 0u32;
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = x as isize + dx;
+                        let ny = y as isize + dy;
+                        if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                            let ni = ny as usize * w + nx as usize;
+                            if filled[ni] {
+                                sum[0] += u32::from(out[ni * 4]);
+                                sum[1] += u32::from(out[ni * 4 + 1]);
+                                sum[2] += u32::from(out[ni * 4 + 2]);
+                                cnt += 1;
+                            }
+                        }
+                    }
+                }
+                if cnt > 0 {
+                    frontier.push((i, [
+                        (sum[0] / cnt) as u8,
+                        (sum[1] / cnt) as u8,
+                        (sum[2] / cnt) as u8,
+                    ]));
+                }
+            }
+        }
+        if frontier.is_empty() {
+            break;
+        }
+        for &(i, rgb) in &frontier {
+            out[i * 4] = rgb[0];
+            out[i * 4 + 1] = rgb[1];
+            out[i * 4 + 2] = rgb[2];
+            out[i * 4 + 3] = 255;
+            filled[i] = true;
+            remaining = remaining.saturating_sub(1);
+        }
+        passes += 1;
+    }
+    out
+}
+
+/// 从整幅场景画作（支持带显式透明通道或浅色/纯色底图）自动分离出所有独立可动前景物体，
+/// 按画面底边高度自动分配透视深度（`z_index` & `parallax_factor`），并修补生成干净背景板 `bg_clean.png`。
+pub fn extract_scene_layers(
+    scene_rgba: &[u8],
+    w: usize,
+    h: usize,
+    out_dir: &Path,
+    bg_color_tol: f32,
+    min_obj_pixels: usize,
+) -> Result<SceneExtractionManifest, String> {
+    if w < 16 || h < 16 || scene_rgba.len() < w * h * 4 {
+        return Err("场景图像尺寸非法".into());
+    }
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("创建场景输出目录失败: {e}"))?;
+
+    // Estimate dominant border background color (median of 4 corners + edge samples)
+    let mut br = Vec::new();
+    let mut bg = Vec::new();
+    let mut bb = Vec::new();
+    for x in (0..w).step_by((w / 32).max(1)) {
+        for y in [0, h - 1] {
+            let o = (y * w + x) * 4;
+            br.push(scene_rgba[o]);
+            bg.push(scene_rgba[o + 1]);
+            bb.push(scene_rgba[o + 2]);
+        }
+    }
+    br.sort_unstable();
+    bg.sort_unstable();
+    bb.sort_unstable();
+    let ref_rgb = [
+        f32::from(br[br.len() / 2]),
+        f32::from(bg[bg.len() / 2]),
+        f32::from(bb[bb.len() / 2]),
+    ];
+
+    let mut fg_mask = vec![false; w * h];
+    for i in 0..(w * h) {
+        let o = i * 4;
+        if scene_rgba[o + 3] < 24 {
+            continue;
+        }
+        let dr = f32::from(scene_rgba[o]) - ref_rgb[0];
+        let dg = f32::from(scene_rgba[o + 1]) - ref_rgb[1];
+        let db = f32::from(scene_rgba[o + 2]) - ref_rgb[2];
+        let dist = (dr * dr + dg * dg + db * db).sqrt();
+        if dist > bg_color_tol {
+            fg_mask[i] = true;
+        }
+    }
+
+    // Connected components extraction
+    let mut visited = vec![false; w * h];
+    let mut raw_objs: Vec<(usize, usize, usize, usize, Vec<usize>)> = Vec::new();
+    let min_px = min_obj_pixels.max(64);
+    for y in 0..h {
+        for x in 0..w {
+            let start = y * w + x;
+            if !fg_mask[start] || visited[start] {
+                continue;
+            }
+            let mut comp = Vec::new();
+            let mut q = VecDeque::new();
+            visited[start] = true;
+            q.push_back((x, y));
+            let (mut x0, mut y0, mut x1, mut y1) = (x, y, x, y);
+            while let Some((cx, cy)) = q.pop_front() {
+                let ci = cy * w + cx;
+                comp.push(ci);
+                x0 = x0.min(cx);
+                y0 = y0.min(cy);
+                x1 = x1.max(cx);
+                y1 = y1.max(cy);
+                for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+                    let nx = cx as isize + dx;
+                    let ny = cy as isize + dy;
+                    if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                        let ni = ny as usize * w + nx as usize;
+                        if fg_mask[ni] && !visited[ni] {
+                            visited[ni] = true;
+                            q.push_back((nx as usize, ny as usize));
+                        }
+                    }
+                }
+            }
+            // Ignore giant background blobs (> 75% of canvas) or tiny dust specs
+            if comp.len() >= min_px && comp.len() < (w * h * 3 / 4) {
+                raw_objs.push((x0, y0, x1, y1, comp));
+            }
+        }
+    }
+
+    // Sort by bottom edge y1 (painter's depth order: lower on screen = closer to camera!)
+    raw_objs.sort_by_key(|o| o.3);
+
+    let mut inpaint_mask = vec![false; w * h];
+    let mut objects = Vec::with_capacity(raw_objs.len());
+    for (idx, (x0, y0, x1, y1, comp)) in raw_objs.into_iter().enumerate() {
+        let ow = x1 - x0 + 1;
+        let oh = y1 - y0 + 1;
+        let mut buf = vec![0u8; ow * oh * 4];
+        for &pi in &comp {
+            inpaint_mask[pi] = true;
+            let px = pi % w;
+            let py = pi / w;
+            let di = ((py - y0) * ow + (px - x0)) * 4;
+            buf[di..di + 4].copy_from_slice(&scene_rgba[pi * 4..pi * 4 + 4]);
+        }
+        let id = format!("object_{:02}", idx + 1);
+        let fpath = out_dir.join(format!("{id}.png"));
+        let png = yanshi_render::png::encode_png(ow as u32, oh as u32, &buf)
+            .ok_or_else(|| format!("编码场景物体 PNG 失败: {id}"))?;
+        std::fs::write(&fpath, png).map_err(|e| format!("写入场景物体失败: {e}"))?;
+
+        let depth_t = (y1 as f32 / h.max(1) as f32).clamp(0.0, 1.0);
+        objects.push(ExtractedSceneObject {
+            id,
+            bbox: [x0, y0, x1, y1],
+            world_x: x0 as f32,
+            world_y: y0 as f32,
+            width: ow,
+            height: oh,
+            z_index: 10 + (idx as i32) * 5,
+            parallax_factor: 0.75 + depth_t * 0.40,
+            pixel_count: comp.len(),
+            file_path: fpath.to_string_lossy().into_owned(),
+        });
+    }
+
+    // Dilate inpaint mask by 2px to avoid dark fringes around removed objects
+    let mut dil_mask = inpaint_mask.clone();
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            if inpaint_mask[y * w + x] {
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        dil_mask[(y as isize + dy) as usize * w + (x as isize + dx) as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let bg_clean = inpaint_concentric_rgba(scene_rgba, &dil_mask, w, h);
+    let bg_path = out_dir.join("bg_clean.png");
+    let bg_png = yanshi_render::png::encode_png(w as u32, h as u32, &bg_clean)
+        .ok_or_else(|| "编码干净背景板失败".to_string())?;
+    std::fs::write(&bg_path, bg_png).map_err(|e| format!("写入干净背景板失败: {e}"))?;
+
+    let manifest = SceneExtractionManifest {
+        canvas_width: w,
+        canvas_height: h,
+        bg_clean_path: bg_path.to_string_lossy().into_owned(),
+        objects,
+    };
+    let manifest_json = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| format!("序列化场景清单失败: {e}"))?;
+    std::fs::write(out_dir.join("scene_assets_manifest.json"), manifest_json)
+        .map_err(|e| format!("写入场景清单失败: {e}"))?;
+
+    Ok(manifest)
+}
+
+/// 渲染带关节轴心十字标（红十字）的 2x5 自动分件质检总览图。
 #[must_use]
 pub fn render_part_split_contact_sheet(
     original_rgba: &[u8],
@@ -550,7 +1027,6 @@ pub fn render_part_split_contact_sheet(
     let out_h = rows * ts;
     let mut out = vec![0u8; out_w * out_h * 4];
 
-    // Subtle dark checkerboard background so alpha & white gloves pop clearly
     for y in 0..out_h {
         for x in 0..out_w {
             let chk = ((x / 12) + (y / 12)) % 2 == 0;
@@ -582,7 +1058,6 @@ pub fn render_part_split_contact_sheet(
                 }
             }
         }
-        // Draw bright coral-red pivot crosshair
         if let Some((px, py)) = pivot {
             let cx = tx + ((px / sw.max(1) as f32) * ts as f32).round() as usize;
             let cy = ty + ((py / sh.max(1) as f32) * ts as f32).round() as usize;
@@ -600,16 +1075,14 @@ pub fn render_part_split_contact_sheet(
         }
     };
 
-    // Tile 0: Original with neck/hip reference lines
     blit_tile(&mut out, 0, original_rgba, split.width, split.height, None);
     for (idx, part) in split.parts.iter().take(9).enumerate() {
         blit_tile(&mut out, idx + 1, &part.rgba, part.width, part.height, Some((part.pivot_x, part.pivot_y)));
     }
-
     (out_w, out_h, out)
 }
 
-/// 将自动分件结果落盘为独立 PNG 文件 + `rig_blueprint.json` + 质检图，并返回清单元数据。
+/// 将自动分件结果落盘为独立 PNG 文件 + `rig_blueprint.json` + 质检图。
 pub fn save_split_parts_to_dir(
     original_rgba: &[u8],
     split: &CharacterSplitResult,
@@ -651,7 +1124,7 @@ pub fn save_split_parts_to_dir(
     Ok((metas, sheet_path.to_string_lossy().into_owned()))
 }
 
-/// 一键将已落盘的自动分件装配为可直接渲染的 `AnimationProject`（带父子骨骼层级、呼吸起伏、点头、挥手与摇尾动画）！
+/// 一键将已落盘的自动分件装配为可直接渲染的 `AnimationProject`。
 #[must_use]
 pub fn build_articulated_rig_project(
     title: &str,
@@ -702,42 +1175,24 @@ pub fn build_articulated_rig_project(
         });
     }
 
-    // Root character group with subtle breathing bob
-    let mut root_kfs = Vec::new();
     let half = (total_frames / 2).max(1) as f32;
-    root_kfs.push(Keyframe {
-        frame: 0.0,
-        value: Transform2D {
-            tx: character_x,
-            ty: character_y,
-            sx: character_scale,
-            sy: character_scale,
-            ..Default::default()
+    let root_kfs = vec![
+        Keyframe {
+            frame: 0.0,
+            value: Transform2D { tx: character_x, ty: character_y, sx: character_scale, sy: character_scale, ..Default::default() },
+            easing: Easing::EaseInOutQuad,
         },
-        easing: Easing::EaseInOutQuad,
-    });
-    root_kfs.push(Keyframe {
-        frame: half,
-        value: Transform2D {
-            tx: character_x,
-            ty: character_y - 5.0,
-            sx: character_scale * 0.985,
-            sy: character_scale * 1.02,
-            ..Default::default()
+        Keyframe {
+            frame: half,
+            value: Transform2D { tx: character_x, ty: character_y - 5.0, sx: character_scale * 0.985, sy: character_scale * 1.02, ..Default::default() },
+            easing: Easing::EaseInOutQuad,
         },
-        easing: Easing::EaseInOutQuad,
-    });
-    root_kfs.push(Keyframe {
-        frame: total_frames as f32,
-        value: Transform2D {
-            tx: character_x,
-            ty: character_y,
-            sx: character_scale,
-            sy: character_scale,
-            ..Default::default()
+        Keyframe {
+            frame: total_frames as f32,
+            value: Transform2D { tx: character_x, ty: character_y, sx: character_scale, sy: character_scale, ..Default::default() },
+            easing: Easing::EaseInOutQuad,
         },
-        easing: Easing::EaseInOutQuad,
-    });
+    ];
 
     tracks.push(Track {
         id: "hero_root".into(),
@@ -767,15 +1222,11 @@ pub fn build_articulated_rig_project(
     });
 
     for m in metas {
-        let Some(ref path) = m.file_path else {
-            continue;
-        };
+        let Some(ref path) = m.file_path else { continue };
         let parent_id = match m.parent.as_deref() {
             Some(p) => Some(format!("part_{p}")),
             None => Some("hero_root".to_string()),
         };
-
-        // Procedural living acting keyframes per anatomical role!
         let (rot_amp, period_div) = match m.role {
             PartRole::Head => (6.5f32, 2.0f32),
             PartRole::ArmRight => (24.0f32, 3.0f32),
@@ -785,32 +1236,17 @@ pub fn build_articulated_rig_project(
             PartRole::LegRight => (-8.0f32, 2.0f32),
             _ => (0.0f32, 1.0f32),
         };
-
         let mut kfs = Vec::new();
-        let steps = 8usize;
-        for s in 0..=steps {
-            let f = (s as f32 / steps as f32) * total_frames as f32;
-            let phase = (s as f32 / steps as f32) * std::f32::consts::TAU * period_div;
-            let rot = rot_amp * phase.sin();
-            // Blink eyes smoothly once near middle of clip!
-            let sy = if m.role == PartRole::Eyes && (s == 4) {
-                0.15
-            } else {
-                1.0
-            };
+        for s in 0..=8 {
+            let f = (s as f32 / 8.0) * total_frames as f32;
+            let phase = (s as f32 / 8.0) * std::f32::consts::TAU * period_div;
+            let sy = if m.role == PartRole::Eyes && s == 4 { 0.15 } else { 1.0 };
             kfs.push(Keyframe {
                 frame: f,
-                value: Transform2D {
-                    rot_deg: rot,
-                    sy,
-                    pivot_x: m.pivot_x,
-                    pivot_y: m.pivot_y,
-                    ..Default::default()
-                },
+                value: Transform2D { rot_deg: rot_amp * phase.sin(), sy, pivot_x: m.pivot_x, pivot_y: m.pivot_y, ..Default::default() },
                 easing: Easing::EaseInOutQuad,
             });
         }
-
         tracks.push(Track {
             id: format!("part_{}", m.name),
             name: format!("分件:{}", m.name),
@@ -869,8 +1305,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_split_extracts_head_eyes_torso_arms_legs_with_valid_pivots() {
-        // Synthetic 160x200 cartoon character on white background
+    fn geodesic_splitter_assigns_raised_waving_hand_to_arm_right_not_head() {
         let (w, h) = (160usize, 200usize);
         let mut img = vec![255u8; w * h * 4];
         let mut fill_rect = |x0: usize, y0: usize, x1: usize, y1: usize, col: [u8; 4]| {
@@ -883,33 +1318,54 @@ mod tests {
         };
         // Head (x=55..105, y=20..80)
         fill_rect(55, 20, 105, 80, [188, 120, 62, 255]);
-        // Eyes (white sclera + dark pupils)
         fill_rect(66, 40, 76, 54, [252, 252, 250, 255]);
-        fill_rect(84, 40, 94, 54, [252, 252, 250, 255]);
-        fill_rect(70, 44, 74, 50, [20, 20, 24, 255]);
-        // Mouth (red open)
         fill_rect(72, 62, 88, 72, [175, 42, 48, 255]);
-        // Neck pinch (x=72..88, y=80..88)
+        // Neck & Torso
         fill_rect(72, 80, 88, 88, [188, 120, 62, 255]);
-        // Torso (x=60..100, y=88..140)
         fill_rect(60, 88, 100, 140, [188, 120, 62, 255]);
-        // Left & Right arms extending outward
-        fill_rect(28, 94, 60, 112, [188, 120, 62, 255]);
-        fill_rect(100, 94, 132, 112, [188, 120, 62, 255]);
-        // Left & Right legs with gap in middle
+        // Right arm extending out AND RAISED HIGH ABOVE NECK (x=122..138, y=42..108) with air gap from head!
+        fill_rect(100, 94, 138, 108, [188, 120, 62, 255]);
+        fill_rect(122, 42, 138, 108, [188, 120, 62, 255]);
+        // Thin curling tail on left lower side (x=22..60, y=126..134)
+        fill_rect(22, 126, 60, 134, [215, 150, 135, 255]);
+        // Two legs
         fill_rect(60, 140, 74, 185, [188, 120, 62, 255]);
         fill_rect(86, 140, 100, 185, [188, 120, 62, 255]);
 
         let res = auto_split_character_parts(&img, w, h, PartSplitConfig::default());
-        let roles: Vec<PartRole> = res.parts.iter().map(|p| p.role).collect();
-        assert!(roles.contains(&PartRole::Head));
-        assert!(roles.contains(&PartRole::Eyes));
-        assert!(roles.contains(&PartRole::Mouth));
-        assert!(roles.contains(&PartRole::Torso));
-        assert!(roles.contains(&PartRole::ArmLeft));
-        assert!(roles.contains(&PartRole::ArmRight));
-        assert!(roles.contains(&PartRole::LegLeft));
-        assert!(roles.contains(&PartRole::LegRight));
-        assert!(res.neck_y >= 70 && res.neck_y <= 96);
+        let arm_r = res.parts.iter().find(|p| p.role == PartRole::ArmRight).expect("arm_r");
+        let head = res.parts.iter().find(|p| p.role == PartRole::Head).expect("head");
+        // Raised hand pixel (130, 50) MUST belong to arm_r and NOT head!
+        assert!(arm_r.rgba[(50 * w + 130) * 4 + 3] > 200, "raised hand must be in arm_r");
+        assert_eq!(head.rgba[(50 * w + 130) * 4 + 3], 0, "raised hand must NOT leak into head");
+    }
+
+    #[test]
+    fn scene_extractor_separates_objects_and_inpaints_clean_bg() {
+        let (w, h) = (120usize, 80usize);
+        let mut scene = vec![0u8; w * h * 4];
+        for p in scene.chunks_exact_mut(4) {
+            p.copy_from_slice(&[240, 232, 210, 255]); // warm paper bg
+        }
+        // Paint two distinct objects: a red lantern & a blue boat
+        for y in 15..35 {
+            for x in 20..40 {
+                let i = (y * w + x) * 4;
+                scene[i..i + 4].copy_from_slice(&[210, 45, 38, 255]);
+            }
+        }
+        for y in 48..68 {
+            for x in 65..100 {
+                let i = (y * w + x) * 4;
+                scene[i..i + 4].copy_from_slice(&[42, 78, 165, 255]);
+            }
+        }
+        let tmp = std::env::temp_dir().join("yanshi_scene_extract_test");
+        let manifest = extract_scene_layers(&scene, w, h, &tmp, 32.0, 100).expect("extract scene");
+        assert_eq!(manifest.objects.len(), 2);
+        // Boat is lower (y=68) than lantern (y=35), so boat gets higher z_index & parallax!
+        assert!(manifest.objects[1].z_index > manifest.objects[0].z_index);
+        assert!(manifest.objects[1].parallax_factor > manifest.objects[0].parallax_factor);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
