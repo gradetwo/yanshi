@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use yanshi_animation::{
-    audit_animation_qc, auto_split_character_parts, build_articulated_rig_project, build_skinned_rig_project,
+    audit_animation_qc, auto_split_character_parts, build_articulated_rig_project, build_skinned_rig_project_with_action, RigActionPreset,
     extract_cel_grid_preserve_parts, extract_scene_layers, load_image_rgba, save_split_parts_to_dir,
     CharacterProfile, PartSplitConfig,
     auto_fix_manifest_hygiene, export_animation, run_preflight_heuristic_suite, export_shot_sequence, presets, run_manifest_preflight, AnimationEngine,
@@ -97,6 +97,7 @@ fn main() -> ExitCode {
         let mut bleed = 6usize;
         let mut bg_path: Option<String> = None;
         let mut demo_mp4: Option<PathBuf> = None;
+        let mut action_preset = RigActionPreset::IdleWave;
         let mut j = 4;
         while j < args.len() {
             match args[j].as_str() {
@@ -118,6 +119,12 @@ fn main() -> ExitCode {
                 }
                 "--bg" => {
                     bg_path = args.get(j + 1).cloned();
+                    j += 2;
+                }
+                "--action" => {
+                    if let Some(v) = args.get(j + 1) {
+                        action_preset = RigActionPreset::from_name(v);
+                    }
                     j += 2;
                 }
                 "--render-demo" => {
@@ -151,7 +158,7 @@ fn main() -> ExitCode {
         let mut rendered_demo_path: Option<String> = None;
         if let Some(mp4_out) = demo_mp4 {
             let proj = if skinned_mode {
-                build_skinned_rig_project(
+                build_skinned_rig_project_with_action(
                     "Yanshi DQS Soft-Skinned Rig Demo",
                     1280,
                     720,
@@ -162,6 +169,7 @@ fn main() -> ExitCode {
                     640.0 - (loaded.width as f32 * 0.5),
                     660.0 - (loaded.height as f32),
                     1.0,
+                    action_preset,
                 )
             } else {
                 build_articulated_rig_project(

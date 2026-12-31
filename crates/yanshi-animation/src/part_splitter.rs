@@ -1302,10 +1302,45 @@ pub fn build_articulated_rig_project(
 }
 
 
-/// 一键将自动分件升级为 **DQS 体积保持软蒙皮骨骼工程（`Rig2D` + `TexturedMesh` + `SpringBoneConfig`）**：
-/// - `arm_r` / `arm_l` 自动建立上臂+前臂双节骨骼软蒙皮（挥手时肘部自然弯曲，不再像木板刚体旋转）；
-/// - `tail` 自动挂载双节次级物理弹簧链（`SpringBoneConfig`），尾巴真实甩动弯曲；
-/// - `torso` 驱动呼吸挤压拉伸，`head / eyes / mouth` 层级联动。
+/// 骨骼动作库预设（单张静态原画自动分件后可一键驱动 6 套经典传统动画表演）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RigActionPreset {
+    /// 呼吸待机 + 点头 + 肘部弯曲挥手 + 弹簧甩尾。
+    IdleWave,
+    /// 双节大腿/小腿交替迈步行走 + 反向摆臂 + 骨盆上下起伏 + 步幅锁地前进。
+    WalkCycle,
+    /// 经典卡通高抬腿鬼祟潜行（大幅屈膝 + 前倾 + 慢节奏）。
+    SneakTiptoe,
+    /// 高速前倾冲刺跑（大步幅屈膝 + 强力摆臂 + 挤压拉伸弹跳）。
+    RunSprint,
+    /// 经典三段式起跳（预备下蹲蓄力 → 拉伸腾空滞空 → 屈膝落地缓冲回弹）。
+    JumpAnticipate,
+    /// 表演说话（节奏点头 + 双臂手势强调 + 自然呼吸）。
+    TalkExpressive,
+}
+
+impl Default for RigActionPreset {
+    fn default() -> Self {
+        Self::IdleWave
+    }
+}
+
+impl RigActionPreset {
+    #[must_use]
+    pub fn from_name(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "walk" | "walk_cycle" => Self::WalkCycle,
+            "sneak" | "sneak_tiptoe" | "tiptoe" => Self::SneakTiptoe,
+            "run" | "run_sprint" | "sprint" => Self::RunSprint,
+            "jump" | "jump_anticipate" => Self::JumpAnticipate,
+            "talk" | "talk_expressive" | "speak" => Self::TalkExpressive,
+            _ => Self::IdleWave,
+        }
+    }
+}
+
+/// 兼容默认待机挥手的快捷入口。
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn build_skinned_rig_project(
@@ -1320,8 +1355,29 @@ pub fn build_skinned_rig_project(
     character_y: f32,
     character_scale: f32,
 ) -> AnimationProject {
-    let find_meta = |role: PartRole| metas.iter().find(|m| m.role == role);
+    build_skinned_rig_project_with_action(
+        title, canvas_w, canvas_h, fps, total_frames, bg_image_path, metas,
+        character_x, character_y, character_scale, RigActionPreset::IdleWave,
+    )
+}
 
+/// 一键将自动分件升级为 **DQS 体积保持软蒙皮骨骼工程（`Rig2D` + `TexturedMesh` + 双节四肢 + `SpringBoneConfig` + 6 套骨骼动作库）**。
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn build_skinned_rig_project_with_action(
+    title: &str,
+    canvas_w: u32,
+    canvas_h: u32,
+    fps: u32,
+    total_frames: u32,
+    bg_image_path: Option<&str>,
+    metas: &[SplitPartMeta],
+    character_x: f32,
+    character_y: f32,
+    character_scale: f32,
+    action: RigActionPreset,
+) -> AnimationProject {
+    let find_meta = |role: PartRole| metas.iter().find(|m| m.role == role);
     let (tx0, ty0) = find_meta(PartRole::Torso)
         .map(|m| (m.pivot_x, m.pivot_y))
         .unwrap_or((128.0, 145.0));
@@ -1336,16 +1392,46 @@ pub fn build_skinned_rig_project(
         AnimTrack::from_keyframes(base, kfs)
     };
 
-    // Root torso breathing offset & squash/stretch
+    let (
+        torso_lean, torso_sway, gait_cycles, bob_amp, head_amp,
+        arm_r_amp1, arm_r_amp2, arm_l_amp1, arm_l_amp2,
+        thigh_amp, knee_bend_amp, travel_px,
+    ) = match action {
+        RigActionPreset::IdleWave => (0.0f32, 2.5f32, 2.0f32, 4.0f32, 6.5f32, 14.0f32, 22.0f32, -8.0f32, -10.0f32, 4.0f32, 4.0f32, 0.0f32),
+        RigActionPreset::WalkCycle => (6.0, 3.5, 3.0, 9.0, 5.0, 22.0, 16.0, 22.0, 16.0, 28.0, 34.0, 260.0),
+        RigActionPreset::SneakTiptoe => (14.0, 5.0, 2.0, 13.0, 7.5, 18.0, 20.0, 18.0, 20.0, 36.0, 46.0, 175.0),
+        RigActionPreset::RunSprint => (18.0, 5.5, 4.5, 16.0, 6.0, 38.0, 28.0, 38.0, 28.0, 42.0, 52.0, 440.0),
+        RigActionPreset::JumpAnticipate => (0.0, 3.0, 1.0, 0.0, 9.0, 26.0, 20.0, -26.0, -20.0, 22.0, 38.0, 70.0),
+        RigActionPreset::TalkExpressive => (1.5, 3.0, 3.0, 4.5, 9.5, 20.0, 26.0, -14.0, -18.0, 3.0, 3.0, 0.0),
+    };
+
     let mut oy_kfs = Vec::new();
     let mut sx_kfs = Vec::new();
     let mut sy_kfs = Vec::new();
-    for f in (0..=total_frames).step_by(3) {
+    for f in (0..=total_frames).step_by(2) {
         let u = f as f32 / total_frames.max(1) as f32;
-        let s = (u * std::f32::consts::TAU * 2.0).sin();
-        oy_kfs.push(Keyframe { frame: f as f32, value: -4.0 * s, easing: Easing::Linear });
-        sx_kfs.push(Keyframe { frame: f as f32, value: 1.0 - 0.018 * s, easing: Easing::Linear });
-        sy_kfs.push(Keyframe { frame: f as f32, value: 1.0 + 0.022 * s, easing: Easing::Linear });
+        let (oy, sx, sy) = if action == RigActionPreset::JumpAnticipate {
+            if u < 0.24 {
+                let s = ((u / 0.24).clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin();
+                (16.0 * s, 1.0 + 0.14 * s, 1.0 - 0.18 * s)
+            } else if u < 0.72 {
+                let arc = (((u - 0.24) / 0.48).clamp(0.0, 1.0) * std::f32::consts::PI).sin();
+                (-10.0 * arc, 1.0 - 0.09 * arc, 1.0 + 0.13 * arc)
+            } else {
+                let t = ((u - 0.72) / 0.28).clamp(0.0, 1.0);
+                let damp = (1.0 - t) * (t * std::f32::consts::PI).sin();
+                (14.0 * damp, 1.0 + 0.12 * damp, 1.0 - 0.14 * damp)
+            }
+        } else if matches!(action, RigActionPreset::WalkCycle | RigActionPreset::SneakTiptoe | RigActionPreset::RunSprint) {
+            let p2 = (u * std::f32::consts::TAU * gait_cycles * 2.0).sin();
+            (-bob_amp * p2.abs(), 1.0 - 0.025 * p2, 1.0 + 0.030 * p2)
+        } else {
+            let s = (u * std::f32::consts::TAU * gait_cycles).sin();
+            (-bob_amp * s, 1.0 - 0.018 * s, 1.0 + 0.022 * s)
+        };
+        oy_kfs.push(Keyframe { frame: f as f32, value: oy, easing: Easing::Linear });
+        sx_kfs.push(Keyframe { frame: f as f32, value: sx, easing: Easing::Linear });
+        sy_kfs.push(Keyframe { frame: f as f32, value: sy, easing: Easing::Linear });
     }
 
     let mut bones = vec![BoneDef {
@@ -1354,21 +1440,14 @@ pub fn build_skinned_rig_project(
         local_x: tx0,
         local_y: ty0,
         length: 36.0,
-        angle_deg: make_wave(-90.0, 2.5, 1.0, 0.0),
-        rest_angle_deg: Some(-90.0),
+        angle_deg: make_wave(torso_lean, torso_sway, gait_cycles, 0.0),
+        rest_angle_deg: Some(0.0),
         offset_y: Some(AnimTrack::from_keyframes(0.0, oy_kfs)),
         scale_x: Some(AnimTrack::from_keyframes(1.0, sx_kfs)),
         scale_y: Some(AnimTrack::from_keyframes(1.0, sy_kfs)),
         ..Default::default()
     }];
 
-    // Helper: convert world offset from torso into torso's rest local frame (torso points up = -90 deg)
-    // In BoneDef, parent angle = -90 deg => parent local +X is world -Y, parent local +Y is world +X!
-    // To keep local coords intuitive and 100% exact, set torso rest angle = 0 deg (pointing right)!
-    bones[0].angle_deg = make_wave(0.0, 2.5, 1.0, 0.0);
-    bones[0].rest_angle_deg = Some(0.0);
-
-    // Head bone
     if let Some(hm) = find_meta(PartRole::Head) {
         bones.push(BoneDef {
             id: "head".into(),
@@ -1376,14 +1455,13 @@ pub fn build_skinned_rig_project(
             local_x: hm.pivot_x - tx0,
             local_y: hm.pivot_y - ty0,
             length: ((hm.bbox[3].saturating_sub(hm.bbox[1])) as f32 * 0.65).max(24.0),
-            angle_deg: make_wave(-90.0, 6.5, 2.0, 0.3),
+            angle_deg: make_wave(-90.0 - torso_lean * 0.55, head_amp, gait_cycles, 0.35),
             rest_angle_deg: Some(-90.0),
             ..Default::default()
         });
     }
 
-    // Helper to build a 2-bone soft-skinned limb from shoulder/hip pivot to bbox far tip!
-    let mut add_two_bone_limb = |prefix: &str, m: &SplitPartMeta, amp1: f32, amp2: f32, cycles: f32, use_spring: bool| {
+    let mut add_two_bone_limb = |prefix: &str, m: &SplitPartMeta, amp1: f32, amp2: f32, phase: f32, use_spring: bool| {
         let cx = (m.bbox[0] + m.bbox[2]) as f32 * 0.5;
         let cy = (m.bbox[1] + m.bbox[3]) as f32 * 0.5;
         let dx = cx - m.pivot_x;
@@ -1399,21 +1477,15 @@ pub fn build_skinned_rig_project(
             local_x: m.pivot_x - tx0,
             local_y: m.pivot_y - ty0,
             length: seg1,
-            angle_deg: make_wave(ang, amp1, cycles, 0.0),
+            angle_deg: make_wave(ang, amp1, gait_cycles, phase),
             rest_angle_deg: Some(ang),
             spring: if use_spring {
                 Some(SpringBoneConfig {
-                    stiffness: 32.0,
-                    damping: 4.0,
-                    gravity_y: 3.0,
-                    wind_x: 18.0,
-                    wind_hz: 2.0,
-                    max_angle_deg: 35.0,
-                    seed: 17,
+                    stiffness: 32.0, damping: 4.0, gravity_y: 3.0,
+                    wind_x: if action == RigActionPreset::RunSprint { 34.0 } else { 18.0 },
+                    wind_hz: 2.2, max_angle_deg: 38.0, seed: 17,
                 })
-            } else {
-                None
-            },
+            } else { None },
             ..Default::default()
         });
         bones.push(BoneDef {
@@ -1422,53 +1494,87 @@ pub fn build_skinned_rig_project(
             local_x: seg1,
             local_y: 0.0,
             length: seg2,
-            angle_deg: make_wave(0.0, amp2, cycles, -0.85),
+            angle_deg: make_wave(0.0, amp2, gait_cycles, phase - 0.85),
             rest_angle_deg: Some(0.0),
             spring: if use_spring {
                 Some(SpringBoneConfig {
-                    stiffness: 24.0,
-                    damping: 3.2,
-                    gravity_y: 4.0,
-                    wind_x: 26.0,
-                    wind_hz: 2.3,
-                    max_angle_deg: 48.0,
-                    seed: 31,
+                    stiffness: 24.0, damping: 3.2, gravity_y: 4.0,
+                    wind_x: if action == RigActionPreset::RunSprint { 44.0 } else { 26.0 },
+                    wind_hz: 2.5, max_angle_deg: 50.0, seed: 31,
                 })
-            } else {
-                None
-            },
+            } else { None },
             ..Default::default()
         });
     };
 
     if let Some(m) = find_meta(PartRole::ArmRight) {
-        add_two_bone_limb("arm_r", m, 14.0, 22.0, 2.5, false);
+        add_two_bone_limb("arm_r", m, arm_r_amp1, arm_r_amp2, std::f32::consts::PI, false);
     }
     if let Some(m) = find_meta(PartRole::ArmLeft) {
-        add_two_bone_limb("arm_l", m, -8.0, -10.0, 2.0, false);
+        add_two_bone_limb("arm_l", m, arm_l_amp1, arm_l_amp2, 0.0, false);
     }
     if let Some(m) = find_meta(PartRole::Tail) {
-        add_two_bone_limb("tail", m, 12.0, 20.0, 2.0, true);
-    }
-    for (role, id, amp) in [
-        (PartRole::LegLeft, "leg_l", 5.0f32),
-        (PartRole::LegRight, "leg_r", -5.0f32),
-    ] {
-        if let Some(m) = find_meta(role) {
-            bones.push(BoneDef {
-                id: id.into(),
-                parent: Some("torso".into()),
-                local_x: m.pivot_x - tx0,
-                local_y: m.pivot_y - ty0,
-                length: ((m.bbox[3].saturating_sub(m.bbox[1])) as f32 * 0.85).max(20.0),
-                angle_deg: make_wave(90.0, amp, 2.0, 0.0),
-                rest_angle_deg: Some(90.0),
-                ..Default::default()
-            });
-        }
+        add_two_bone_limb("tail", m, 14.0, 22.0, 0.4, true);
     }
 
-    // Build sorted TexturedMesh attachments in z_index order!
+    let mut add_two_bone_leg = |prefix: &str, m: &SplitPartMeta, phase: f32| {
+        let leg_h = ((m.bbox[3].saturating_sub(m.bbox[1])) as f32).max(24.0);
+        let thigh_len = (leg_h * 0.52).max(12.0);
+        let shin_len = (leg_h * 0.48).max(12.0);
+        let mut thigh_kfs = Vec::new();
+        let mut knee_kfs = Vec::new();
+        for f in (0..=total_frames).step_by(2) {
+            let u = f as f32 / total_frames.max(1) as f32;
+            let (th_ang, kn_ang) = if action == RigActionPreset::JumpAnticipate {
+                if u < 0.24 {
+                    let s = ((u / 0.24) * std::f32::consts::FRAC_PI_2).sin();
+                    (90.0 - 24.0 * s, 42.0 * s)
+                } else if u < 0.72 {
+                    let arc = (((u - 0.24) / 0.48) * std::f32::consts::PI).sin();
+                    (90.0 + 18.0 * arc, 12.0 * arc)
+                } else {
+                    let t = (u - 0.72) / 0.28;
+                    let d = (1.0 - t) * (t * std::f32::consts::PI).sin();
+                    (90.0 - 20.0 * d, 36.0 * d)
+                }
+            } else {
+                let ph = u * std::f32::consts::TAU * gait_cycles + phase;
+                let th = 90.0 - torso_lean * 0.4 - thigh_amp * ph.sin();
+                let lift = (ph + 0.65).cos().max(0.0);
+                (th, knee_bend_amp * lift)
+            };
+            thigh_kfs.push(Keyframe { frame: f as f32, value: th_ang, easing: Easing::Linear });
+            knee_kfs.push(Keyframe { frame: f as f32, value: kn_ang, easing: Easing::Linear });
+        }
+        bones.push(BoneDef {
+            id: format!("{prefix}_thigh"),
+            parent: Some("torso".into()),
+            local_x: m.pivot_x - tx0,
+            local_y: m.pivot_y - ty0,
+            length: thigh_len,
+            angle_deg: AnimTrack::from_keyframes(90.0, thigh_kfs),
+            rest_angle_deg: Some(90.0),
+            ..Default::default()
+        });
+        bones.push(BoneDef {
+            id: format!("{prefix}_shin"),
+            parent: Some(format!("{prefix}_thigh")),
+            local_x: thigh_len,
+            local_y: 0.0,
+            length: shin_len,
+            angle_deg: AnimTrack::from_keyframes(0.0, knee_kfs),
+            rest_angle_deg: Some(0.0),
+            ..Default::default()
+        });
+    };
+
+    if let Some(m) = find_meta(PartRole::LegLeft) {
+        add_two_bone_leg("leg_l", m, 0.0);
+    }
+    if let Some(m) = find_meta(PartRole::LegRight) {
+        add_two_bone_leg("leg_r", m, std::f32::consts::PI);
+    }
+
     let mut sorted_metas: Vec<&SplitPartMeta> = metas.iter().collect();
     sorted_metas.sort_by_key(|m| m.z_index);
 
@@ -1481,131 +1587,110 @@ pub fn build_skinned_rig_project(
             PartRole::ArmRight => ("arm_r_0", vec!["torso".into(), "arm_r_0".into(), "arm_r_1".into()]),
             PartRole::ArmLeft => ("arm_l_0", vec!["torso".into(), "arm_l_0".into(), "arm_l_1".into()]),
             PartRole::Tail => ("tail_0", vec!["torso".into(), "tail_0".into(), "tail_1".into()]),
-            PartRole::LegLeft => ("leg_l", vec!["torso".into(), "leg_l".into()]),
-            PartRole::LegRight => ("leg_r", vec!["torso".into(), "leg_r".into()]),
+            PartRole::LegLeft => ("leg_l_thigh", vec!["torso".into(), "leg_l_thigh".into(), "leg_l_shin".into()]),
+            PartRole::LegRight => ("leg_r_thigh", vec!["torso".into(), "leg_r_thigh".into(), "leg_r_shin".into()]),
         };
-        if !bones.iter().any(|b| b.id == owner_bone) {
-            continue;
-        }
+        if !bones.iter().any(|b| b.id == owner_bone) { continue; }
         attachments.push(BoneAttachment {
             bone_id: owner_bone.into(),
             z_order: m.z_index,
             z_order_track: None,
             visual: BoneAttachmentShape::TexturedMesh {
-                file_path: Some(path.clone()),
-                rgba_b64: None,
-                width: 0,
-                height: 0,
-                bone_ids,
-                x: 0.0,
-                y: 0.0,
-                scale_x: 1.0,
-                scale_y: 1.0,
-                grid_cols: 14,
-                grid_rows: 14,
-                weight_falloff: 2.2,
-                max_influences: 3,
-                custom_mesh: None,
-                preserve_volume: true,
-                frame_texture_paths: Vec::new(),
+                file_path: Some(path.clone()), rgba_b64: None, width: 0, height: 0,
+                bone_ids, x: 0.0, y: 0.0, scale_x: 1.0, scale_y: 1.0,
+                grid_cols: 14, grid_rows: 14, weight_falloff: 2.2, max_influences: 3,
+                custom_mesh: None, preserve_volume: true, frame_texture_paths: Vec::new(),
             },
         });
     }
 
     let rig = Rig2D {
-        bones,
-        attachments,
-        ik_constraints: Vec::new(),
-        fabrik_constraints: Vec::new(),
-        foot_locks: Vec::new(),
-        pose_layers: Vec::new(),
-        pose_library: Default::default(),
+        bones, attachments,
+        ik_constraints: Vec::new(), fabrik_constraints: Vec::new(),
+        foot_locks: Vec::new(), pose_layers: Vec::new(), pose_library: Default::default(),
     };
 
     let mut tracks = Vec::new();
     if let Some(bg_p) = bg_image_path {
         tracks.push(Track {
-            id: "bg_scene".into(),
-            name: "背景画作".into(),
-            parent_id: None,
-            z_index: 0,
-            depth: 0.0,
-            parallax_factor: 0.85,
-            screen_space: false,
-            blend_mode: BlendMode::SrcOver,
-            exposure: ExposureMode::OnOnes,
-            transform: AnimTrack::constant(Transform2D::default()),
-            visible: true,
-            in_frame: None,
-            out_frame: None,
-            motion_path: None,
-            reveal_mask: None,
-            effects: LayerEffects::default(),
-            oscillate: None,
-            matte_track_id: None,
-            matte_inverted: false,
-            matte_feather_px: 0.0,
-            matte_mode: Default::default(),
-            time_remap: None,
-            wind_warp: None,
+            id: "bg_scene".into(), name: "背景画作".into(), parent_id: None,
+            z_index: 0, depth: 0.0, parallax_factor: 0.85, screen_space: false,
+            blend_mode: BlendMode::SrcOver, exposure: ExposureMode::OnOnes,
+            transform: AnimTrack::constant(Transform2D::default()), visible: true,
+            in_frame: None, out_frame: None, motion_path: None, reveal_mask: None,
+            effects: LayerEffects::default(), oscillate: None, matte_track_id: None,
+            matte_inverted: false, matte_feather_px: 0.0, matte_mode: Default::default(),
+            time_remap: None, wind_warp: None,
             content: TrackKind::BitmapRgba {
-                width: canvas_w,
-                height: canvas_h,
-                rgba_b64: String::new(),
-                file_path: Some(bg_p.to_string()),
-                source_layer_id: None,
+                width: canvas_w, height: canvas_h, rgba_b64: String::new(),
+                file_path: Some(bg_p.to_string()), source_layer_id: None,
             },
         });
     }
 
+    let start_tx = character_x - travel_px * 0.5;
+    let end_tx = character_x + travel_px * 0.5;
+    let rig_tf = if action == RigActionPreset::JumpAnticipate {
+        let mut kfs = Vec::new();
+        for f in (0..=total_frames).step_by(2) {
+            let u = f as f32 / total_frames.max(1) as f32;
+            let jump_y = if (0.24..0.72).contains(&u) {
+                let arc = (((u - 0.24) / 0.48) * std::f32::consts::PI).sin();
+                -105.0 * arc
+            } else {
+                0.0
+            };
+            let tx = start_tx + (end_tx - start_tx) * u;
+            kfs.push(Keyframe {
+                frame: f as f32,
+                value: Transform2D { tx, ty: character_y + jump_y, sx: character_scale, sy: character_scale, ..Default::default() },
+                easing: Easing::Linear,
+            });
+        }
+        AnimTrack::from_keyframes(
+            Transform2D { tx: start_tx, ty: character_y, sx: character_scale, sy: character_scale, ..Default::default() },
+            kfs,
+        )
+    } else if travel_px.abs() > 1.0 {
+        AnimTrack::from_keyframes(
+            Transform2D { tx: start_tx, ty: character_y, sx: character_scale, sy: character_scale, ..Default::default() },
+            vec![
+                Keyframe {
+                    frame: 0.0,
+                    value: Transform2D { tx: start_tx, ty: character_y, sx: character_scale, sy: character_scale, ..Default::default() },
+                    easing: Easing::Linear,
+                },
+                Keyframe {
+                    frame: total_frames as f32,
+                    value: Transform2D { tx: end_tx, ty: character_y, sx: character_scale, sy: character_scale, ..Default::default() },
+                    easing: Easing::Linear,
+                },
+            ],
+        )
+    } else {
+        AnimTrack::constant(Transform2D {
+            tx: character_x, ty: character_y, sx: character_scale, sy: character_scale, ..Default::default()
+        })
+    };
+
     tracks.push(Track {
-        id: "hero_skinned_rig".into(),
-        name: "软蒙皮骨骼角色".into(),
-        parent_id: None,
-        z_index: 20,
-        depth: 0.0,
-        parallax_factor: 1.0,
-        screen_space: false,
-        blend_mode: BlendMode::SrcOver,
-        exposure: ExposureMode::OnTwos,
-        transform: AnimTrack::constant(Transform2D {
-            tx: character_x,
-            ty: character_y,
-            sx: character_scale,
-            sy: character_scale,
-            ..Default::default()
-        }),
-        visible: true,
-        in_frame: None,
-        out_frame: None,
-        motion_path: None,
-        reveal_mask: None,
-        effects: LayerEffects::default(),
-        oscillate: None,
-        matte_track_id: None,
-        matte_inverted: false,
-        matte_feather_px: 0.0,
-        matte_mode: Default::default(),
-        time_remap: None,
-        wind_warp: None,
+        id: "hero_skinned_rig".into(), name: "软蒙皮骨骼角色".into(), parent_id: None,
+        z_index: 20, depth: 0.0, parallax_factor: 1.0, screen_space: false,
+        blend_mode: BlendMode::SrcOver, exposure: ExposureMode::OnTwos,
+        transform: rig_tf, visible: true, in_frame: None, out_frame: None,
+        motion_path: None, reveal_mask: None, effects: LayerEffects::default(),
+        oscillate: None, matte_track_id: None, matte_inverted: false,
+        matte_feather_px: 0.0, matte_mode: Default::default(),
+        time_remap: None, wind_warp: None,
         content: TrackKind::Rigged { canvas_w: 360, canvas_h: 360, rig },
     });
 
     AnimationProject {
-        title: title.into(),
-        width: canvas_w,
-        height: canvas_h,
-        fps,
-        total_frames,
-        background_rgba: [248, 244, 236, 255],
-        paper_lock: PaperLockMode::None,
-        paper_grain_strength: 0.0,
-        camera: Camera2D::centered(canvas_w, canvas_h),
-        tracks,
-        transitions: Vec::new(),
-        markers: Vec::new(),
-        post_process: Default::default(),
-        post_process_keyframes: Vec::new(),
+        title: title.into(), width: canvas_w, height: canvas_h, fps, total_frames,
+        background_rgba: [248, 244, 236, 255], paper_lock: PaperLockMode::None,
+        paper_grain_strength: 0.0, camera: Camera2D::centered(canvas_w, canvas_h),
+        tracks, transitions: Vec::new(), markers: Vec::new(),
+        post_process: Default::default(), post_process_keyframes: Vec::new(),
         variables: Default::default(),
     }
 }

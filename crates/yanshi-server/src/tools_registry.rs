@@ -2196,6 +2196,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("seam_bleed_px", Integer, false, "关节衔接处防裂出血像素（0..=24，默认 6）"),
             param!("auto_import", Boolean, false, "是否自动装配为当前文档的层级动画工程（默认 true）"),
             param!("skinned_rig", Boolean, false, "auto_import=true 时是否使用 DQS 体积保持软蒙皮骨骼（含肘部双节弯曲与弹簧尾巴，默认 true）"),
+            param!("action", String, false, "骨骼动作库预设：idle_wave（默认呼吸挥手）/ walk（双节屈膝行走）/ sneak（高抬腿潜行）/ run（前倾冲刺）/ jump（三段起跳）/ talk（节奏说话）"),
             param!("bg_image_path", String, false, "配合 auto_import=true 使用的背景画作路径"),
         ]),
     tool!("run_traditional_studio_qc", Core, true, "只读运行传统动画工作室质检：校验律表（ExposureSheet）超长定格与漏帧，以及原画表切图的缺肢/面积骤降检测", &[
