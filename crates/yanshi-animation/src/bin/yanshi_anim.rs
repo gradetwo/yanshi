@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use yanshi_animation::{
-    audit_animation_qc, auto_split_character_parts, build_articulated_rig_project,
+    audit_animation_qc, auto_split_character_parts, build_articulated_rig_project, build_skinned_rig_project,
     extract_cel_grid_preserve_parts, extract_scene_layers, load_image_rgba, save_split_parts_to_dir,
     CharacterProfile, PartSplitConfig,
     auto_fix_manifest_hygiene, export_animation, run_preflight_heuristic_suite, export_shot_sequence, presets, run_manifest_preflight, AnimationEngine,
@@ -92,6 +92,7 @@ fn main() -> ExitCode {
         let img_path = &args[2];
         let out_dir = PathBuf::from(&args[3]);
         let json_mode = args.iter().any(|a| a == "--json");
+        let skinned_mode = args.iter().any(|a| a == "--skinned");
         let mut profile = CharacterProfile::CartoonMascot;
         let mut bleed = 6usize;
         let mut bg_path: Option<String> = None;
@@ -149,18 +150,33 @@ fn main() -> ExitCode {
         };
         let mut rendered_demo_path: Option<String> = None;
         if let Some(mp4_out) = demo_mp4 {
-            let proj = build_articulated_rig_project(
-                "Yanshi Auto-Split Rig Demo",
-                1280,
-                720,
-                24,
-                72,
-                bg_path.as_deref(),
-                &metas,
-                640.0 - (loaded.width as f32 * 0.5),
-                660.0 - (loaded.height as f32),
-                1.0,
-            );
+            let proj = if skinned_mode {
+                build_skinned_rig_project(
+                    "Yanshi DQS Soft-Skinned Rig Demo",
+                    1280,
+                    720,
+                    24,
+                    72,
+                    bg_path.as_deref(),
+                    &metas,
+                    640.0 - (loaded.width as f32 * 0.5),
+                    660.0 - (loaded.height as f32),
+                    1.0,
+                )
+            } else {
+                build_articulated_rig_project(
+                    "Yanshi Auto-Split Rig Demo",
+                    1280,
+                    720,
+                    24,
+                    72,
+                    bg_path.as_deref(),
+                    &metas,
+                    640.0 - (loaded.width as f32 * 0.5),
+                    660.0 - (loaded.height as f32),
+                    1.0,
+                )
+            };
             let mut engine = AnimationEngine::new(proj);
             let opts = ExportOptions {
                 format: ExportFormat::Mp4H264,

@@ -6245,7 +6245,22 @@ pub(super) fn write_extract_painting_animation_assets(
             .map_err(|e| err_detail!(InvalidArgument, e))?;
 
     if auto_import && !metas.is_empty() {
-        let proj = yanshi_animation::build_articulated_rig_project(
+        let skinned_rig = args.get("skinned_rig").and_then(Value::as_bool).unwrap_or(true);
+        let proj = if skinned_rig {
+            yanshi_animation::build_skinned_rig_project(
+                &format!("Auto-Split Skinned Rig ({doc_key})"),
+                1280,
+                720,
+                24,
+                72,
+                bg_image_path,
+                &metas,
+                640.0 - (w as f32 * 0.5),
+                660.0 - (h as f32),
+                1.0,
+            )
+        } else {
+            yanshi_animation::build_articulated_rig_project(
             &format!("Auto-Split Rig ({doc_key})"),
             1280,
             720,
@@ -6256,7 +6271,8 @@ pub(super) fn write_extract_painting_animation_assets(
             640.0 - (w as f32 * 0.5),
             660.0 - (h as f32),
             1.0,
-        );
+        )
+        };
         store_put_project(doc_key.clone(), proj);
     }
 

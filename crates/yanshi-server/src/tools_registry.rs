@@ -2195,6 +2195,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("profile", String, false, "角色体型先验：cartoon（默认卡通大头）/ biped（标准人形）/ quadruped（四足动物）"),
             param!("seam_bleed_px", Integer, false, "关节衔接处防裂出血像素（0..=24，默认 6）"),
             param!("auto_import", Boolean, false, "是否自动装配为当前文档的层级动画工程（默认 true）"),
+            param!("skinned_rig", Boolean, false, "auto_import=true 时是否使用 DQS 体积保持软蒙皮骨骼（含肘部双节弯曲与弹簧尾巴，默认 true）"),
             param!("bg_image_path", String, false, "配合 auto_import=true 使用的背景画作路径"),
         ]),
     tool!("run_traditional_studio_qc", Core, true, "只读运行传统动画工作室质检：校验律表（ExposureSheet）超长定格与漏帧，以及原画表切图的缺肢/面积骤降检测", &[
