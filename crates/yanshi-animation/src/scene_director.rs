@@ -82,7 +82,7 @@ pub struct StudioSceneSpec {
     pub bg_image_path: Option<String>,
     #[serde(default)]
     pub camera_mode: CameraDirectorMode,
-    /// 多角色最小防重叠间距（像素，默认 235.0，防止追逐时后方角色穿模叠到前方角色身上）。
+    /// 多角色最小防重叠间距（像素，默认 295.0，防止追逐时后方角色穿模叠到前方角色身上）。
     #[serde(default = "default_spacing")]
     pub min_actor_spacing_px: f32,
     pub actors: Vec<ActorRigSpec>,
@@ -101,7 +101,7 @@ fn default_fps() -> u32 {
     24
 }
 fn default_spacing() -> f32 {
-    235.0
+    295.0
 }
 
 /// 纯 Rust 读取标准 16-bit PCM WAV 文件为单声道 `-1.0..=1.0` 浮点采样与采样率。

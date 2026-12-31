@@ -531,10 +531,10 @@ pub fn auto_split_character_parts(
     for y in (neck_y + 2)..=arm_y_hi {
         for x in min_x..=max_x {
             let dx = x as f32 - spine_x;
-            // Thin low protrusion far from spine = Tail, NOT Arm!
+            // Thin low protrusion far from spine (strictly below shoulder/arm zone) = Tail, NOT Arm!
             let is_thin_tail = dt[y * w + x] <= (max_dt / 4).max(4)
-                && y >= neck_y + ((hip_y - neck_y) * 2 / 5)
-                && dx.abs() > torso_half_w * 1.25;
+                && y > neck_y + ((hip_y - neck_y) * 3 / 5)
+                && dx.abs() > torso_half_w * 1.35;
             if is_thin_tail {
                 push_seed(x, y, L_TAIL, 0, &mut heap, &mut best_cost, &mut label);
             } else if dx < -torso_half_w * 0.95 && dx > -torso_half_w * 1.55 && y <= neck_y + ((hip_y - neck_y) * 3 / 5) {
@@ -550,8 +550,8 @@ pub fn auto_split_character_parts(
         for x in min_x..=max_x {
             let dx = x as f32 - spine_x;
             let is_thin_tail = dt[y * w + x] <= (max_dt / 3).max(5)
-                && dx.abs() > torso_half_w * 1.42
-                && y < hip_y + ((max_y - hip_y) / 3);
+                && dx.abs() > torso_half_w * 1.55
+                && y < max_y.saturating_sub(10);
             if is_thin_tail {
                 push_seed(x, y, L_TAIL, 0, &mut heap, &mut best_cost, &mut label);
             } else {
@@ -583,12 +583,17 @@ pub fn auto_split_character_parts(
                 continue;
             }
             // Anatomical barrier penalties:
+            let is_thin_px = dt[ni] <= (max_dt / 3).max(5);
             let step_cost: u32 = match node.label {
-                L_HEAD if uy > neck_y => 40, // discourage Head from bleeding down into torso
+                L_HEAD if uy > neck_y => 40,
                 L_TORSO if uy < neck_y || uy > hip_y => 40,
                 L_LEG_L | L_LEG_R if uy < hip_y => 35,
-                L_TAIL if (ux as f32 - spine_x).abs() < torso_half_w * 0.95 => 50,
-                L_ARM_L | L_ARM_R => 1, // Arms trace freely along connected limbs (even raised above neck!)
+                L_LEG_L | L_LEG_R if is_thin_px && (ux as f32 - spine_x).abs() > torso_half_w * 1.15 => 18,
+                L_TAIL if (ux as f32 - spine_x).abs() < torso_half_w * 0.90 => 50,
+                L_TAIL if uy < neck_y + ((hip_y - neck_y) / 2) && (ux as f32 - spine_x).abs() < torso_half_w * 1.85 => 35,
+                L_TAIL if is_thin_px => 1, // Tail traces continuously through thin filament from tip to hip root!
+                L_TAIL => 25, // Don't bleed from tail into thick leg/torso!
+                L_ARM_L | L_ARM_R => 1,
                 _ => 2,
             };
             let nc = node.cost.saturating_add(step_cost);
@@ -1819,7 +1824,9 @@ pub fn generate_facial_swap_frames(
     let eye_y0 = hy0 + (hh * 0.32) as usize;
     let eye_y1 = (hy0 + (hh * 0.56) as usize).min(hy1);
 
-    let mut is_sclera = vec![false; w * h];
+    // Separate yellow sclera (cats/animals) from white sclera so yellow eyes NEVER merge with adjacent white muzzles!
+    let mut is_yellow_sclera = vec![false; w * h];
+    let mut is_white_sclera = vec![false; w * h];
     for y in eye_y0..=eye_y1 {
         for x in face_x0..=face_x1 {
             let i = (y * w + x) * 4;
@@ -1827,47 +1834,56 @@ pub fn generate_facial_swap_frames(
             let (r, g, b) = (base[i], base[i + 1], base[i + 2]);
             let min_c = r.min(g).min(b);
             let max_c = r.max(g).max(b);
-            let white_eye = min_c >= 210 && (max_c - min_c) <= 30;
-            let yellow_eye = r >= 205 && g >= 185 && b <= 140;
-            if white_eye || yellow_eye {
-                is_sclera[y * w + x] = true;
+            if r >= 165 && g >= 155 && b <= 135 && (r as i32 - b as i32) >= 45 {
+                is_yellow_sclera[y * w + x] = true;
+            } else if min_c >= 210 && (max_c - min_c) <= 30 {
+                is_white_sclera[y * w + x] = true;
             }
         }
     }
 
-    let mut vis = vec![false; w * h];
-    let mut eye_boxes: Vec<[usize; 4]> = Vec::new();
-    for y in eye_y0..=eye_y1 {
-        for x in face_x0..=face_x1 {
-            let st = y * w + x;
-            if !is_sclera[st] || vis[st] { continue; }
-            let mut q = VecDeque::new();
-            let mut cnt = 0usize;
-            let (mut bx0, mut by0, mut bx1, mut by1) = (x, y, x, y);
-            vis[st] = true;
-            q.push_back((x, y));
-            while let Some((cx, cy)) = q.pop_front() {
-                cnt += 1;
-                bx0 = bx0.min(cx); by0 = by0.min(cy);
-                bx1 = bx1.max(cx); by1 = by1.max(cy);
-                for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
-                    let nx = cx as isize + dx;
-                    let ny = cy as isize + dy;
-                    if nx >= face_x0 as isize && nx <= face_x1 as isize && ny >= eye_y0 as isize && ny <= eye_y1 as isize {
-                        let ni = ny as usize * w + nx as usize;
-                        if is_sclera[ni] && !vis[ni] {
-                            vis[ni] = true;
-                            q.push_back((nx as usize, ny as usize));
+    let collect_boxes = |mask: &[bool], min_cnt: usize, check_muzzle_bleed: bool| -> Vec<[usize; 4]> {
+        let mut vis = vec![false; w * h];
+        let mut boxes = Vec::new();
+        for y in eye_y0..=eye_y1 {
+            for x in face_x0..=face_x1 {
+                let st = y * w + x;
+                if !mask[st] || vis[st] { continue; }
+                let mut q = VecDeque::new();
+                let mut cnt = 0usize;
+                let (mut bx0, mut by0, mut bx1, mut by1) = (x, y, x, y);
+                vis[st] = true;
+                q.push_back((x, y));
+                while let Some((cx, cy)) = q.pop_front() {
+                    cnt += 1;
+                    bx0 = bx0.min(cx); by0 = by0.min(cy);
+                    bx1 = bx1.max(cx); by1 = by1.max(cy);
+                    for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+                        let nx = cx as isize + dx;
+                        let ny = cy as isize + dy;
+                        if nx >= face_x0 as isize && nx <= face_x1 as isize && ny >= eye_y0 as isize && ny <= eye_y1 as isize {
+                            let ni = ny as usize * w + nx as usize;
+                            if mask[ni] && !vis[ni] {
+                                vis[ni] = true;
+                                q.push_back((nx as usize, ny as usize));
+                            }
                         }
                     }
                 }
-            }
-            let ew = bx1 - bx0 + 1;
-            let eh = by1 - by0 + 1;
-            if cnt >= 10 && ew <= (hw * 0.28) as usize && eh <= (hh * 0.30) as usize {
-                eye_boxes.push([bx0, by0, bx1, by1]);
+                let ew = bx1 - bx0 + 1;
+                let eh = by1 - by0 + 1;
+                let touches_muzzle_bottom = check_muzzle_bleed && by1 >= eye_y1.saturating_sub(1);
+                if !touches_muzzle_bottom && cnt >= min_cnt && ew <= (hw * 0.24) as usize && eh <= (hh * 0.28) as usize && ew * 10 <= eh * 20 {
+                    boxes.push([bx0, by0, bx1, by1]);
+                }
             }
         }
+        boxes
+    };
+
+    let mut eye_boxes = collect_boxes(&is_yellow_sclera, 6, false);
+    if eye_boxes.is_empty() {
+        eye_boxes = collect_boxes(&is_white_sclera, 10, true);
     }
 
     // Keep at most the 2 highest eye clusters so white muzzles/beards are never painted over during blink!
@@ -1893,8 +1909,9 @@ pub fn generate_facial_swap_frames(
                 let ny = (y as f32 - ecy) / ry;
                 if nx * nx + ny * ny <= 1.25 {
                     let (r, g, b) = (blink_buf[i], blink_buf[i + 1], blink_buf[i + 2]);
-                    // Replace eye white & dark pupil/eyelash inside tight eye ellipse with face fur color
-                    if r.min(g).min(b) >= 180 || r.max(g).max(b) <= 85 {
+                    // Replace white/yellow sclera & dark pupil/eyelash inside tight eye ellipse with face fur color
+                    let is_yellow = r >= 155 && g >= 145 && b <= 135 && (r as i32 - b as i32) >= 40;
+                    if r.min(g).min(b) >= 180 || r.max(g).max(b) <= 85 || is_yellow {
                         blink_buf[i] = skin_rgb[0];
                         blink_buf[i + 1] = skin_rgb[1];
                         blink_buf[i + 2] = skin_rgb[2];
