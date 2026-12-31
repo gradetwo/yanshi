@@ -549,8 +549,8 @@ pub fn auto_split_character_parts(
     for y in (hip_y + 3)..=max_y {
         for x in min_x..=max_x {
             let dx = x as f32 - spine_x;
-            let is_thin_tail = dt[y * w + x] <= (max_dt / 4).max(4)
-                && dx.abs() > torso_half_w * 1.35
+            let is_thin_tail = dt[y * w + x] <= (max_dt / 3).max(5)
+                && dx.abs() > torso_half_w * 0.95
                 && y < hip_y + ((max_y - hip_y) * 3 / 4);
             if is_thin_tail {
                 push_seed(x, y, L_TAIL, 0, &mut heap, &mut best_cost, &mut label);
@@ -1764,18 +1764,23 @@ pub fn generate_facial_swap_frames(
     let h = loaded.height as usize;
     let base = &loaded.pixels;
 
-    // Sample median skin/fur RGB inside head (excluding dark ink & white sclera)
+    let hx0 = head_m.bbox[0];
+    let hy0 = head_m.bbox[1];
+    let hx1 = head_m.bbox[2].min(w.saturating_sub(1));
+    let hy1 = head_m.bbox[3].min(h.saturating_sub(1));
+    let hw = (hx1.saturating_sub(hx0)).max(8) as f32;
+    let hh = (hy1.saturating_sub(hy0)).max(8) as f32;
+
+    // Sample median face fur/skin color in central face
     let mut sr = Vec::new();
     let mut sg = Vec::new();
     let mut sb = Vec::new();
-    for y in head_m.bbox[1]..=head_m.bbox[3].min(h.saturating_sub(1)) {
-        for x in head_m.bbox[0]..=head_m.bbox[2].min(w.saturating_sub(1)) {
+    for y in (hy0 + (hh * 0.25) as usize)..=(hy0 + (hh * 0.65) as usize).min(hy1) {
+        for x in (hx0 + (hw * 0.30) as usize)..=(hx0 + (hw * 0.72) as usize).min(hx1) {
             let i = (y * w + x) * 4;
             if base[i + 3] < 200 { continue; }
             let (r, g, b) = (base[i], base[i + 1], base[i + 2]);
-            let max_c = r.max(g).max(b);
-            let min_c = r.min(g).min(b);
-            if max_c > 75 && min_c < 210 {
+            if r.max(g).max(b) > 75 && r.min(g).min(b) < 200 {
                 sr.push(r);
                 sg.push(g);
                 sb.push(b);
@@ -1792,35 +1797,92 @@ pub fn generate_facial_swap_frames(
     };
     let ink_rgb = [38u8, 24, 18];
 
-    // 1) Blink variant: paint skin tone over eye bbox + crisp curved closed eyelid arc
+    // 1) Detect ACTUAL open eye sclera connected components inside central eye band (NO ear/whisker noise!)
+    let face_x0 = hx0 + (hw * 0.28) as usize;
+    let face_x1 = (hx0 + (hw * 0.80) as usize).min(hx1);
+    let eye_y0 = hy0 + (hh * 0.32) as usize;
+    let eye_y1 = (hy0 + (hh * 0.68) as usize).min(hy1);
+
+    let mut is_sclera = vec![false; w * h];
+    for y in eye_y0..=eye_y1 {
+        for x in face_x0..=face_x1 {
+            let i = (y * w + x) * 4;
+            if base[i + 3] < 200 { continue; }
+            let (r, g, b) = (base[i], base[i + 1], base[i + 2]);
+            let min_c = r.min(g).min(b);
+            let max_c = r.max(g).max(b);
+            let white_eye = min_c >= 210 && (max_c - min_c) <= 30;
+            let yellow_eye = r >= 205 && g >= 185 && b <= 140;
+            if white_eye || yellow_eye {
+                is_sclera[y * w + x] = true;
+            }
+        }
+    }
+
+    let mut vis = vec![false; w * h];
+    let mut eye_boxes: Vec<[usize; 4]> = Vec::new();
+    for y in eye_y0..=eye_y1 {
+        for x in face_x0..=face_x1 {
+            let st = y * w + x;
+            if !is_sclera[st] || vis[st] { continue; }
+            let mut q = VecDeque::new();
+            let mut cnt = 0usize;
+            let (mut bx0, mut by0, mut bx1, mut by1) = (x, y, x, y);
+            vis[st] = true;
+            q.push_back((x, y));
+            while let Some((cx, cy)) = q.pop_front() {
+                cnt += 1;
+                bx0 = bx0.min(cx); by0 = by0.min(cy);
+                bx1 = bx1.max(cx); by1 = by1.max(cy);
+                for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+                    let nx = cx as isize + dx;
+                    let ny = cy as isize + dy;
+                    if nx >= face_x0 as isize && nx <= face_x1 as isize && ny >= eye_y0 as isize && ny <= eye_y1 as isize {
+                        let ni = ny as usize * w + nx as usize;
+                        if is_sclera[ni] && !vis[ni] {
+                            vis[ni] = true;
+                            q.push_back((nx as usize, ny as usize));
+                        }
+                    }
+                }
+            }
+            let ew = bx1 - bx0 + 1;
+            let eh = by1 - by0 + 1;
+            if cnt >= 10 && ew <= (hw * 0.28) as usize && eh <= (hh * 0.30) as usize {
+                eye_boxes.push([bx0, by0, bx1, by1]);
+            }
+        }
+    }
+
+    // 2) Synthesize clean blink frame: paint ONLY over each detected tight open-eye box!
     let mut blink_buf = base.clone();
-    if let Some(em) = metas.iter().find(|m| m.role == PartRole::Eyes) {
-        let ex0 = em.bbox[0].saturating_sub(2);
-        let ey0 = em.bbox[1].saturating_sub(2);
-        let ex1 = (em.bbox[2] + 2).min(w.saturating_sub(1));
-        let ey1 = (em.bbox[3] + 2).min(h.saturating_sub(1));
-        let ec_x = (ex0 + ex1) as f32 * 0.5;
-        let ec_y = (ey0 + ey1) as f32 * 0.5 + (ey1.saturating_sub(ey0)) as f32 * 0.12;
-        let erx = ((ex1.saturating_sub(ex0)) as f32 * 0.5).max(4.0);
-        let ery = ((ey1.saturating_sub(ey0)) as f32 * 0.5).max(4.0);
-        for y in ey0..=ey1 {
-            for x in ex0..=ex1 {
+    for &[ex0, ey0, ex1, ey1] in &eye_boxes {
+        let px0 = ex0.saturating_sub(2);
+        let py0 = ey0.saturating_sub(2);
+        let px1 = (ex1 + 2).min(w - 1);
+        let py1 = (ey1 + 2).min(h - 1);
+        let ecx = (ex0 + ex1) as f32 * 0.5;
+        let ecy = (ey0 + ey1) as f32 * 0.5;
+        let rx = ((px1 - px0) as f32 * 0.55).max(3.0);
+        let ry = ((py1 - py0) as f32 * 0.55).max(3.0);
+        for y in py0..=py1 {
+            for x in px0..=px1 {
                 let i = (y * w + x) * 4;
-                if blink_buf[i + 3] < 20 { continue; }
-                let nx = (x as f32 - ec_x) / erx;
-                let ny = (y as f32 - (ey0 + ey1) as f32 * 0.5) / ery;
-                if nx * nx + ny * ny <= 1.15 {
+                if blink_buf[i + 3] < 40 { continue; }
+                let nx = (x as f32 - ecx) / rx;
+                let ny = (y as f32 - ecy) / ry;
+                if nx * nx + ny * ny <= 1.25 {
                     let (r, g, b) = (blink_buf[i], blink_buf[i + 1], blink_buf[i + 2]);
-                    let is_eye_px = r.min(g).min(b) >= 195 || r.max(g).max(b) <= 75;
-                    if is_eye_px {
+                    // Replace eye white & dark pupil/eyelash inside tight eye ellipse with face fur color
+                    if r.min(g).min(b) >= 180 || r.max(g).max(b) <= 85 {
                         blink_buf[i] = skin_rgb[0];
                         blink_buf[i + 1] = skin_rgb[1];
                         blink_buf[i + 2] = skin_rgb[2];
                     }
                 }
-                // Draw graceful closed-eye ink arc
-                let arc_y = ec_y + (nx * nx) * 2.8;
-                if (y as f32 - arc_y).abs() <= 1.35 && nx.abs() <= 0.85 {
+                // Crisp short closed-eyelid arc strictly across this eye's width!
+                let arc_y = ecy + 1.5 + (nx * nx) * 2.2;
+                if (y as f32 - arc_y).abs() <= 1.2 && nx.abs() <= 0.92 {
                     blink_buf[i] = ink_rgb[0];
                     blink_buf[i + 1] = ink_rgb[1];
                     blink_buf[i + 2] = ink_rgb[2];
@@ -1833,37 +1895,58 @@ pub fn generate_facial_swap_frames(
         .ok_or_else(|| "编码 head_blink.png 失败".to_string())?;
     std::fs::write(&blink_path, blink_png).map_err(|e| format!("写入 head_blink.png 失败: {e}"))?;
 
-    // Helper to synthesize open-mouth viseme variant (Ah = wide open, Oh = round)
-    let make_mouth_variant = |rx_scale: f32, ry_scale: f32, fname: &str| -> Result<String, String> {
+    // 3) Locate actual mouth center cleanly below eyes/nose inside inner muzzle!
+    let (mcx, mcy) = if !eye_boxes.is_empty() {
+        let ex_avg = eye_boxes.iter().map(|b| (b[0] + b[2]) as f32 * 0.5).sum::<f32>() / eye_boxes.len() as f32;
+        let ey_bot = eye_boxes.iter().map(|b| b[3] as f32).fold(0.0f32, f32::max);
+        // If only 1 eye is open (e.g. winking right eye), shift slightly toward head center
+        let cx = if eye_boxes.len() == 1 {
+            ex_avg * 0.55 + (hx0 as f32 + hw * 0.55) * 0.45
+        } else {
+            ex_avg
+        };
+        (cx, (ey_bot + hh * 0.17).min(hy1 as f32 - 6.0))
+    } else {
+        (hx0 as f32 + hw * 0.55, hy0 as f32 + hh * 0.78)
+    };
+
+    // Sample local muzzle color right at (mcx, mcy - 4) to cleanly cover original closed smile line
+    let mut muzzle_rgb = [235u8, 198, 148];
+    let sy_m = (mcy as usize).saturating_sub(4).min(h - 1);
+    let sx_m = (mcx as usize).min(w - 1);
+    let mi = (sy_m * w + sx_m) * 4;
+    if base[mi + 3] > 200 && base[mi].max(base[mi + 1]).max(base[mi + 2]) > 90 {
+        muzzle_rgb = [base[mi], base[mi + 1], base[mi + 2]];
+    }
+
+    let make_mouth_variant = |rx: f32, ry: f32, fname: &str| -> Result<String, String> {
         let mut mbuf = base.clone();
-        if let Some(mm) = metas.iter().find(|m| m.role == PartRole::Mouth) {
-            let mcx = (mm.bbox[0] + mm.bbox[2]) as f32 * 0.5;
-            let mcy = (mm.bbox[1] + mm.bbox[3]) as f32 * 0.52;
-            let rx = (((mm.bbox[2].saturating_sub(mm.bbox[0])) as f32 * 0.34).max(5.5)) * rx_scale;
-            let ry = (((mm.bbox[3].saturating_sub(mm.bbox[1])) as f32 * 0.42).max(5.0)) * ry_scale;
-            let x0 = ((mcx - rx - 3.0).floor() as isize).max(0) as usize;
-            let x1 = ((mcx + rx + 3.0).ceil() as isize).min(w as isize - 1) as usize;
-            let y0 = ((mcy - ry - 3.0).floor() as isize).max(0) as usize;
-            let y1 = ((mcy + ry + 3.0).ceil() as isize).min(h as isize - 1) as usize;
-            for y in y0..=y1 {
-                for x in x0..=x1 {
-                    let i = (y * w + x) * 4;
-                    if mbuf[i + 3] < 40 { continue; }
-                    let nx = (x as f32 - mcx) / rx;
-                    let ny = (y as f32 - mcy) / ry;
-                    let r2 = nx * nx + ny * ny;
-                    if r2 <= 0.80 {
-                        // Warm cel mouth interior + lower pink tongue
-                        let is_tongue = ny > 0.28 && nx.abs() < 0.65;
-                        let col = if is_tongue { [232u8, 118, 122] } else { [122u8, 30, 38] };
-                        mbuf[i] = col[0];
-                        mbuf[i + 1] = col[1];
-                        mbuf[i + 2] = col[2];
-                    } else if r2 <= 1.22 {
-                        mbuf[i] = ink_rgb[0];
-                        mbuf[i + 1] = ink_rgb[1];
-                        mbuf[i + 2] = ink_rgb[2];
-                    }
+        let x0 = ((mcx - rx - 4.0).floor() as isize).max(0) as usize;
+        let x1 = ((mcx + rx + 4.0).ceil() as isize).min(w as isize - 1) as usize;
+        let y0 = ((mcy - ry - 4.0).floor() as isize).max(0) as usize;
+        let y1 = ((mcy + ry + 4.0).ceil() as isize).min(h as isize - 1) as usize;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let i = (y * w + x) * 4;
+                if mbuf[i + 3] < 40 { continue; }
+                let nx = (x as f32 - mcx) / rx;
+                let ny = (y as f32 - mcy) / ry;
+                let r2 = nx * nx + ny * ny;
+                if r2 <= 0.76 {
+                    let is_tongue = ny > 0.25 && nx.abs() < 0.65;
+                    let col = if is_tongue { [232u8, 118, 122] } else { [122u8, 30, 38] };
+                    mbuf[i] = col[0];
+                    mbuf[i + 1] = col[1];
+                    mbuf[i + 2] = col[2];
+                } else if r2 <= 1.18 {
+                    mbuf[i] = ink_rgb[0];
+                    mbuf[i + 1] = ink_rgb[1];
+                    mbuf[i + 2] = ink_rgb[2];
+                } else if r2 <= 1.8 && mbuf[i].max(mbuf[i + 1]).max(mbuf[i + 2]) < 75 {
+                    // Gently clean original closed mouth ink right around the new open mouth
+                    mbuf[i] = muzzle_rgb[0];
+                    mbuf[i + 1] = muzzle_rgb[1];
+                    mbuf[i + 2] = muzzle_rgb[2];
                 }
             }
         }
@@ -1874,8 +1957,8 @@ pub fn generate_facial_swap_frames(
         Ok(fp.to_string_lossy().into_owned())
     };
 
-    let talk_ah_path = make_mouth_variant(1.05, 1.05, "head_talk_ah.png")?;
-    let talk_oh_path = make_mouth_variant(0.68, 1.00, "head_talk_oh.png")?;
+    let talk_ah_path = make_mouth_variant((hw * 0.085).clamp(6.0, 11.0), (hh * 0.068).clamp(4.5, 8.5), "head_talk_ah.png")?;
+    let talk_oh_path = make_mouth_variant((hw * 0.055).clamp(4.5, 7.5), (hh * 0.065).clamp(4.5, 8.0), "head_talk_oh.png")?;
 
     Ok(Some(FacialSwapLibrary {
         neutral_path: head_path.clone(),
@@ -1884,6 +1967,8 @@ pub fn generate_facial_swap_frames(
         talk_oh_path,
     }))
 }
+
+/// 动作状态机单个动作段落（支持多动作无缝混合编排，如 `sneak -> jump -> run`）。
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionSegment {
@@ -1991,8 +2076,8 @@ fn eval_action_pose(
     ) = match action {
         RigActionPreset::IdleWave => (0.0f32, 2.5f32, 0.7f32, 4.0f32, 6.5f32, 14.0f32, 22.0f32, -8.0f32, -10.0f32, 4.0f32, 4.0f32, 0.0f32),
         RigActionPreset::WalkCycle => (6.0, 3.5, 1.1, 9.0, 5.0, 22.0, 16.0, 22.0, 16.0, 28.0, 34.0, 3.6),
-        RigActionPreset::SneakTiptoe => (14.0, 5.0, 0.8, 13.0, 7.5, 18.0, 20.0, 18.0, 20.0, 36.0, 46.0, 2.4),
-        RigActionPreset::RunSprint => (18.0, 5.5, 1.8, 16.0, 6.0, 38.0, 28.0, 38.0, 28.0, 42.0, 52.0, 7.5),
+        RigActionPreset::SneakTiptoe => (10.0, 3.5, 0.8, 6.0, 6.0, 14.0, 16.0, 14.0, 16.0, 22.0, 24.0, 2.2),
+        RigActionPreset::RunSprint => (14.0, 4.5, 1.7, 8.0, 5.5, 28.0, 22.0, 28.0, 22.0, 26.0, 28.0, 6.8),
         RigActionPreset::JumpAnticipate => (0.0, 3.0, 0.6, 0.0, 9.0, 26.0, 20.0, -26.0, -20.0, 22.0, 38.0, 2.2),
         RigActionPreset::TalkExpressive => (1.5, 3.0, 1.1, 4.5, 9.5, 20.0, 26.0, -14.0, -18.0, 3.0, 3.0, 0.0),
     };
@@ -2271,6 +2356,9 @@ pub fn build_sequenced_skinned_rig_project_ex(
     sorted_metas.sort_by_key(|m| m.z_index);
     let mut attachments = Vec::new();
     for m in sorted_metas {
+        if facial.is_some() && matches!(m.role, PartRole::Eyes | PartRole::Mouth) {
+            continue;
+        }
         let Some(ref path) = m.file_path else { continue };
         let (owner_bone, bone_ids): (&str, Vec<String>) = match m.role {
             PartRole::Torso => ("torso", vec!["torso".into()]),
@@ -2352,7 +2440,12 @@ pub fn build_sequenced_skinned_rig_project_ex(
     }
 
     // Auto grounded shadow track pinned strictly to floor (shrinks & fades when jumping!)
-    let foot_ground_y = character_y + 232.0 * character_scale;
+    let actual_foot_y = metas
+        .iter()
+        .filter(|m| matches!(m.role, PartRole::LegLeft | PartRole::LegRight))
+        .map(|m| m.bbox[3] as f32)
+        .fold(228.0f32, f32::max);
+    let foot_ground_y = character_y + actual_foot_y * character_scale;
     let mut shadow_kfs = Vec::with_capacity(k_root_tf.len());
     for kf in &k_root_tf {
         let jump_h = (character_y - kf.value.ty).max(0.0);
