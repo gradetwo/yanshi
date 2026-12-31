@@ -11,6 +11,7 @@
 //! - 多格式交付（MP4 H.264 / WebM VP9 Alpha / ProRes 4444 Alpha / GIF / APNG / PNG 序列）。
 
 pub mod asset_prep;
+pub mod broadcast_cinema;
 pub mod camera;
 pub mod cel_library;
 pub mod heuristic_creative;
@@ -54,6 +55,11 @@ pub use heuristic_creative::{
     optimize_calligraphy_layout, optimize_cel_scene_lighting, optimize_timelapse_pacing,
     BlinkScheduleResult, CalligraphyLayoutResult, CelLightingResult, Km8PigmentRecipe,
     TimelapsePacingResult, KM8_PIGMENT_NAMES,
+};
+pub use broadcast_cinema::{
+    apply_directional_rim_light_rgba, apply_smear_motion_blur_rgba,
+    classify_phoneme_visemes_from_pcm, plan_ots_reverse_shot_sequence, quantize_on_twos,
+    CinemaCutBeat, CinemaShotType, PhonemeViseme,
 };
 pub use heuristic_production::{
     optimize_audio_mix_ducking, optimize_cut_continuity, synthesize_expressive_dialogue_track,
