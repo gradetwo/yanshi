@@ -59,7 +59,7 @@ pub use heuristic_creative::{
     TimelapsePacingResult, KM8_PIGMENT_NAMES,
 };
 pub use part_splitter::{
-    auto_split_character_parts, build_articulated_rig_project, build_skinned_rig_project, build_sequenced_skinned_rig_project, build_skinned_rig_project_with_action, parse_action_sequence_spec, ActionSegment, RigActionPreset, render_part_split_contact_sheet,
+    auto_split_character_parts, build_articulated_rig_project, build_skinned_rig_project, build_sequenced_skinned_rig_project, build_sequenced_skinned_rig_project_ex, generate_facial_swap_frames, FacialSwapLibrary, build_skinned_rig_project_with_action, parse_action_sequence_spec, ActionSegment, RigActionPreset, render_part_split_contact_sheet,
     extract_scene_layers, inpaint_concentric_rgba, save_split_parts_to_dir, CharacterProfile,
     CharacterSplitResult, ExtractedSceneObject, PartRole, PartSplitConfig, SceneExtractionManifest,
     SplitPartAsset, SplitPartMeta,

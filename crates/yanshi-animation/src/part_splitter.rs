@@ -707,6 +707,46 @@ pub fn auto_split_character_parts(
         }
     };
 
+    // Optimization: keep only the primary connected component for Tail so stray opposite-side specks never pollute tail
+    {
+        let tbuf = &mut bufs[8];
+        let mut vis = vec![false; w * h];
+        let mut best_comp: Vec<usize> = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let st = y * w + x;
+                if vis[st] || tbuf[st * 4 + 3] < 20 { continue; }
+                let mut comp = Vec::new();
+                let mut q = VecDeque::new();
+                vis[st] = true;
+                q.push_back((x, y));
+                while let Some((cx, cy)) = q.pop_front() {
+                    let ci = cy * w + cx;
+                    comp.push(ci);
+                    for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+                        let nx = cx as isize + dx;
+                        let ny = cy as isize + dy;
+                        if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                            let ni = ny as usize * w + nx as usize;
+                            if !vis[ni] && tbuf[ni * 4 + 3] >= 20 {
+                                vis[ni] = true;
+                                q.push_back((nx as usize, ny as usize));
+                            }
+                        }
+                    }
+                }
+                if comp.len() > best_comp.len() {
+                    best_comp = comp;
+                }
+            }
+        }
+        let mut keep = vec![false; w * h];
+        for idx in best_comp { keep[idx] = true; }
+        for i in 0..(w * h) {
+            if !keep[i] { tbuf[i * 4 + 3] = 0; }
+        }
+    }
+
     let mut parts = Vec::new();
     for (i, &role) in roles.iter().enumerate() {
         let buf = std::mem::take(&mut bufs[i]);
@@ -1696,6 +1736,155 @@ pub fn build_skinned_rig_project_with_action(
 }
 
 /// 动作状态机单个动作段落（支持多动作无缝混合编排，如 `sneak -> jump -> run`）。
+/// 独立表情与口型替换帧库（像素锁定挂载到 `head` DQS 软蒙皮网格，实现自然眨眼与说话对口型）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct FacialSwapLibrary {
+    pub neutral_path: String,
+    pub blink_path: String,
+    pub talk_ah_path: String,
+    pub talk_oh_path: String,
+}
+
+/// 基于已拆出的 `head`、`eyes`、`mouth` 分件，纯 Rust 自动生成像素锁定的眨眼帧与张口说话帧：
+/// - 眨眼帧：采样眼周角色自身肤/毛色柔和覆盖眼白区域，并绘制自然闭合弧形眼睑线；
+/// - 说话帧（`Ah` / `Oh`）：在嘴部包围盒内绘制经典赛璐珞张口口腔与舌色，保证与原画画风统一。
+pub fn generate_facial_swap_frames(
+    metas: &[SplitPartMeta],
+    out_dir: &Path,
+) -> Result<Option<FacialSwapLibrary>, String> {
+    let Some(head_m) = metas.iter().find(|m| m.role == PartRole::Head) else {
+        return Ok(None);
+    };
+    let Some(ref head_path) = head_m.file_path else {
+        return Ok(None);
+    };
+    let loaded = crate::media::load_image_rgba(head_path)
+        .map_err(|e| format!("读取 head 分件失败: {e}"))?;
+    let w = loaded.width as usize;
+    let h = loaded.height as usize;
+    let base = &loaded.pixels;
+
+    // Sample median skin/fur RGB inside head (excluding dark ink & white sclera)
+    let mut sr = Vec::new();
+    let mut sg = Vec::new();
+    let mut sb = Vec::new();
+    for y in head_m.bbox[1]..=head_m.bbox[3].min(h.saturating_sub(1)) {
+        for x in head_m.bbox[0]..=head_m.bbox[2].min(w.saturating_sub(1)) {
+            let i = (y * w + x) * 4;
+            if base[i + 3] < 200 { continue; }
+            let (r, g, b) = (base[i], base[i + 1], base[i + 2]);
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            if max_c > 75 && min_c < 210 {
+                sr.push(r);
+                sg.push(g);
+                sb.push(b);
+            }
+        }
+    }
+    sr.sort_unstable();
+    sg.sort_unstable();
+    sb.sort_unstable();
+    let skin_rgb = if !sr.is_empty() {
+        [sr[sr.len() / 2], sg[sg.len() / 2], sb[sb.len() / 2]]
+    } else {
+        [192, 128, 72]
+    };
+    let ink_rgb = [38u8, 24, 18];
+
+    // 1) Blink variant: paint skin tone over eye bbox + crisp curved closed eyelid arc
+    let mut blink_buf = base.clone();
+    if let Some(em) = metas.iter().find(|m| m.role == PartRole::Eyes) {
+        let ex0 = em.bbox[0].saturating_sub(2);
+        let ey0 = em.bbox[1].saturating_sub(2);
+        let ex1 = (em.bbox[2] + 2).min(w.saturating_sub(1));
+        let ey1 = (em.bbox[3] + 2).min(h.saturating_sub(1));
+        let ec_x = (ex0 + ex1) as f32 * 0.5;
+        let ec_y = (ey0 + ey1) as f32 * 0.5 + (ey1.saturating_sub(ey0)) as f32 * 0.12;
+        let erx = ((ex1.saturating_sub(ex0)) as f32 * 0.5).max(4.0);
+        let ery = ((ey1.saturating_sub(ey0)) as f32 * 0.5).max(4.0);
+        for y in ey0..=ey1 {
+            for x in ex0..=ex1 {
+                let i = (y * w + x) * 4;
+                if blink_buf[i + 3] < 20 { continue; }
+                let nx = (x as f32 - ec_x) / erx;
+                let ny = (y as f32 - (ey0 + ey1) as f32 * 0.5) / ery;
+                if nx * nx + ny * ny <= 1.15 {
+                    let (r, g, b) = (blink_buf[i], blink_buf[i + 1], blink_buf[i + 2]);
+                    let is_eye_px = r.min(g).min(b) >= 195 || r.max(g).max(b) <= 75;
+                    if is_eye_px {
+                        blink_buf[i] = skin_rgb[0];
+                        blink_buf[i + 1] = skin_rgb[1];
+                        blink_buf[i + 2] = skin_rgb[2];
+                    }
+                }
+                // Draw graceful closed-eye ink arc
+                let arc_y = ec_y + (nx * nx) * 2.8;
+                if (y as f32 - arc_y).abs() <= 1.35 && nx.abs() <= 0.85 {
+                    blink_buf[i] = ink_rgb[0];
+                    blink_buf[i + 1] = ink_rgb[1];
+                    blink_buf[i + 2] = ink_rgb[2];
+                }
+            }
+        }
+    }
+    let blink_path = out_dir.join("head_blink.png");
+    let blink_png = yanshi_render::png::encode_png(w as u32, h as u32, &blink_buf)
+        .ok_or_else(|| "编码 head_blink.png 失败".to_string())?;
+    std::fs::write(&blink_path, blink_png).map_err(|e| format!("写入 head_blink.png 失败: {e}"))?;
+
+    // Helper to synthesize open-mouth viseme variant (Ah = wide open, Oh = round)
+    let make_mouth_variant = |rx_scale: f32, ry_scale: f32, fname: &str| -> Result<String, String> {
+        let mut mbuf = base.clone();
+        if let Some(mm) = metas.iter().find(|m| m.role == PartRole::Mouth) {
+            let mcx = (mm.bbox[0] + mm.bbox[2]) as f32 * 0.5;
+            let mcy = (mm.bbox[1] + mm.bbox[3]) as f32 * 0.52;
+            let rx = (((mm.bbox[2].saturating_sub(mm.bbox[0])) as f32 * 0.34).max(5.5)) * rx_scale;
+            let ry = (((mm.bbox[3].saturating_sub(mm.bbox[1])) as f32 * 0.42).max(5.0)) * ry_scale;
+            let x0 = ((mcx - rx - 3.0).floor() as isize).max(0) as usize;
+            let x1 = ((mcx + rx + 3.0).ceil() as isize).min(w as isize - 1) as usize;
+            let y0 = ((mcy - ry - 3.0).floor() as isize).max(0) as usize;
+            let y1 = ((mcy + ry + 3.0).ceil() as isize).min(h as isize - 1) as usize;
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let i = (y * w + x) * 4;
+                    if mbuf[i + 3] < 40 { continue; }
+                    let nx = (x as f32 - mcx) / rx;
+                    let ny = (y as f32 - mcy) / ry;
+                    let r2 = nx * nx + ny * ny;
+                    if r2 <= 0.80 {
+                        // Warm cel mouth interior + lower pink tongue
+                        let is_tongue = ny > 0.28 && nx.abs() < 0.65;
+                        let col = if is_tongue { [232u8, 118, 122] } else { [122u8, 30, 38] };
+                        mbuf[i] = col[0];
+                        mbuf[i + 1] = col[1];
+                        mbuf[i + 2] = col[2];
+                    } else if r2 <= 1.22 {
+                        mbuf[i] = ink_rgb[0];
+                        mbuf[i + 1] = ink_rgb[1];
+                        mbuf[i + 2] = ink_rgb[2];
+                    }
+                }
+            }
+        }
+        let fp = out_dir.join(fname);
+        let png = yanshi_render::png::encode_png(w as u32, h as u32, &mbuf)
+            .ok_or_else(|| format!("编码 {fname} 失败"))?;
+        std::fs::write(&fp, png).map_err(|e| format!("写入 {fname} 失败: {e}"))?;
+        Ok(fp.to_string_lossy().into_owned())
+    };
+
+    let talk_ah_path = make_mouth_variant(1.05, 1.05, "head_talk_ah.png")?;
+    let talk_oh_path = make_mouth_variant(0.68, 1.00, "head_talk_oh.png")?;
+
+    Ok(Some(FacialSwapLibrary {
+        neutral_path: head_path.clone(),
+        blink_path: blink_path.to_string_lossy().into_owned(),
+        talk_ah_path,
+        talk_oh_path,
+    }))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionSegment {
     pub action: RigActionPreset,
@@ -1889,6 +2078,29 @@ pub fn build_sequenced_skinned_rig_project(
     character_scale: f32,
     segments: &[ActionSegment],
 ) -> AnimationProject {
+    build_sequenced_skinned_rig_project_ex(
+        title, canvas_w, canvas_h, fps, bg_image_path, metas,
+        start_x, character_y, character_scale, segments, None,
+    )
+}
+
+/// 扩展版多动作状态机骨骼工程：额外支持 `FacialSwapLibrary`（自动眨眼 + 说话对口型逐帧替换挂载到 `head` DQS 网格）
+/// 以及自动地影分离的接地阴影轨（起跳时影子留在地面自然缩小淡出）。
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn build_sequenced_skinned_rig_project_ex(
+    title: &str,
+    canvas_w: u32,
+    canvas_h: u32,
+    fps: u32,
+    bg_image_path: Option<&str>,
+    metas: &[SplitPartMeta],
+    start_x: f32,
+    character_y: f32,
+    character_scale: f32,
+    segments: &[ActionSegment],
+    facial: Option<&FacialSwapLibrary>,
+) -> AnimationProject {
     let segs: Vec<ActionSegment> = if segments.is_empty() {
         vec![ActionSegment { action: RigActionPreset::IdleWave, duration_frames: 72, blend_frames: 6 }]
     } else {
@@ -2076,7 +2288,41 @@ pub fn build_sequenced_skinned_rig_project(
                 file_path: Some(path.clone()), rgba_b64: None, width: 0, height: 0,
                 bone_ids, x: 0.0, y: 0.0, scale_x: 1.0, scale_y: 1.0,
                 grid_cols: 14, grid_rows: 14, weight_falloff: 2.2, max_influences: 3,
-                custom_mesh: None, preserve_volume: true, frame_texture_paths: Vec::new(),
+                custom_mesh: None, preserve_volume: true,
+                frame_texture_paths: if m.role == PartRole::Head {
+                    if let Some(fac) = facial {
+                        let mut paths = Vec::with_capacity(total_frames as usize + 1);
+                        for f in 0..=total_frames {
+                            let mut active_act = segs[segs.len() - 1].action;
+                            for (idx, &st) in seg_starts.iter().enumerate() {
+                                if f >= st && f < st + segs[idx].duration_frames.max(4) {
+                                    active_act = segs[idx].action;
+                                    break;
+                                }
+                            }
+                            // Natural periodic blink every ~56 frames (3 frames closed)
+                            let is_blink = (f % 56) >= 24 && (f % 56) <= 26;
+                            let p_str = if is_blink {
+                                &fac.blink_path
+                            } else if active_act == RigActionPreset::TalkExpressive {
+                                match (f / 4) % 4 {
+                                    1 => &fac.talk_ah_path,
+                                    2 => &fac.talk_oh_path,
+                                    3 => &fac.talk_ah_path,
+                                    _ => &fac.neutral_path,
+                                }
+                            } else {
+                                &fac.neutral_path
+                            };
+                            paths.push(p_str.clone());
+                        }
+                        paths
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                },
             },
         });
     }
@@ -2104,6 +2350,67 @@ pub fn build_sequenced_skinned_rig_project(
             },
         });
     }
+
+    // Auto grounded shadow track pinned strictly to floor (shrinks & fades when jumping!)
+    let foot_ground_y = character_y + 232.0 * character_scale;
+    let mut shadow_kfs = Vec::with_capacity(k_root_tf.len());
+    for kf in &k_root_tf {
+        let jump_h = (character_y - kf.value.ty).max(0.0);
+        let hf = (1.0 - jump_h / 240.0).clamp(0.32, 1.0);
+        shadow_kfs.push(Keyframe {
+            frame: kf.frame,
+            value: Transform2D {
+                tx: kf.value.tx + tx0 * character_scale - 80.0,
+                ty: foot_ground_y - 30.0,
+                sx: hf * character_scale,
+                sy: hf * character_scale,
+                pivot_x: 80.0,
+                pivot_y: 30.0,
+                opacity: 0.44 * hf,
+                ..Default::default()
+            },
+            easing: Easing::Linear,
+        });
+    }
+    tracks.push(Track {
+        id: "hero_ground_shadow".into(),
+        name: "角色接地阴影".into(),
+        parent_id: None,
+        z_index: 12,
+        depth: 0.0,
+        parallax_factor: 1.0,
+        screen_space: false,
+        blend_mode: BlendMode::SrcOver,
+        exposure: ExposureMode::OnTwos,
+        transform: AnimTrack::from_keyframes(Transform2D::default(), shadow_kfs),
+        visible: true,
+        in_frame: None,
+        out_frame: None,
+        motion_path: None,
+        reveal_mask: None,
+        effects: LayerEffects::default(),
+        oscillate: None,
+        matte_track_id: None,
+        matte_inverted: false,
+        matte_feather_px: 0.0,
+        matte_mode: Default::default(),
+        time_remap: None,
+        wind_warp: None,
+        content: TrackKind::StaticShapes {
+            canvas_w: 160,
+            canvas_h: 60,
+            shapes: vec![crate::timeline::VectorShape::Ellipse {
+                cx: 80.0,
+                cy: 30.0,
+                rx: 56.0,
+                ry: 13.0,
+                rot_deg: 0.0,
+                fill: [38, 24, 14, 180],
+                stroke: None,
+                stroke_width: 0.0,
+            }],
+        },
+    });
 
     tracks.push(Track {
         id: "hero_sequenced_rig".into(), name: "动作状态机软蒙皮角色".into(), parent_id: None,

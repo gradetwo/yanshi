@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use yanshi_animation::{
-    audit_animation_qc, auto_split_character_parts, build_articulated_rig_project, build_sequenced_skinned_rig_project, build_skinned_rig_project_with_action, parse_action_sequence_spec, RigActionPreset,
+    audit_animation_qc, auto_split_character_parts, build_articulated_rig_project, build_sequenced_skinned_rig_project_ex, generate_facial_swap_frames, build_skinned_rig_project_with_action, parse_action_sequence_spec, RigActionPreset,
     extract_cel_grid_preserve_parts, extract_scene_layers, load_image_rgba, save_split_parts_to_dir,
     CharacterProfile, PartSplitConfig,
     auto_fix_manifest_hygiene, export_animation, run_preflight_heuristic_suite, export_shot_sequence, presets, run_manifest_preflight, AnimationEngine,
@@ -93,6 +93,7 @@ fn main() -> ExitCode {
         let out_dir = PathBuf::from(&args[3]);
         let json_mode = args.iter().any(|a| a == "--json");
         let skinned_mode = args.iter().any(|a| a == "--skinned");
+        let facial_acting = args.iter().any(|a| a == "--facial-acting");
         let mut profile = CharacterProfile::CartoonMascot;
         let mut bleed = 6usize;
         let mut bg_path: Option<String> = None;
@@ -162,19 +163,25 @@ fn main() -> ExitCode {
         };
         let mut rendered_demo_path: Option<String> = None;
         if let Some(mp4_out) = demo_mp4 {
+            let facial_lib = if facial_acting {
+                generate_facial_swap_frames(&metas, &out_dir).ok().flatten()
+            } else {
+                None
+            };
             let proj = if let Some(ref spec) = action_seq_spec {
                 let segs = parse_action_sequence_spec(spec);
-                build_sequenced_skinned_rig_project(
-                    "Yanshi Action Blend Sequencer Demo",
+                build_sequenced_skinned_rig_project_ex(
+                    "Yanshi Action Blend + Facial Acting Demo",
                     1280,
                     720,
                     24,
                     bg_path.as_deref(),
                     &metas,
-                    260.0,
+                    240.0,
                     660.0 - (loaded.height as f32),
                     1.0,
                     &segs,
+                    facial_lib.as_ref(),
                 )
             } else if skinned_mode {
                 build_skinned_rig_project_with_action(

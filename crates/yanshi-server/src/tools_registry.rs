@@ -2197,7 +2197,8 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("auto_import", Boolean, false, "是否自动装配为当前文档的层级动画工程（默认 true）"),
             param!("skinned_rig", Boolean, false, "auto_import=true 时是否使用 DQS 体积保持软蒙皮骨骼（含肘部双节弯曲与弹簧尾巴，默认 true）"),
             param!("action", String, false, "单动作预设：idle_wave / walk / sneak / run / jump / talk"),
-            param!("actions", String, false, "多动作平滑混合状态机编排（如 \"sneak:42,jump:36,run:42\" 或 ActionSegment 数组，段间自动平滑交叉混合且连续推进位移）"),
+            param!("actions", String, false, "多动作平滑混合状态机编排（如 \"talk:36,sneak:36,jump:36,run:36\" 或 ActionSegment 数组，段间自动平滑交叉混合且连续推进位移）"),
+            param!("facial_acting", Boolean, false, "是否自动生成眨眼与张口说话替换帧并挂载到 head DQS 网格（默认 true）"),
             param!("bg_image_path", String, false, "配合 auto_import=true 使用的背景画作路径"),
         ]),
     tool!("run_traditional_studio_qc", Core, true, "只读运行传统动画工作室质检：校验律表（ExposureSheet）超长定格与漏帧，以及原画表切图的缺肢/面积骤降检测", &[

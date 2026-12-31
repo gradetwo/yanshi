@@ -6259,18 +6259,25 @@ pub(super) fn write_extract_painting_animation_assets(
                     serde_json::from_value::<Vec<yanshi_animation::ActionSegment>>(v.clone()).ok().filter(|v| !v.is_empty())
                 }
             });
+        let facial_acting = args.get("facial_acting").and_then(Value::as_bool).unwrap_or(true);
+        let facial_lib = if facial_acting {
+            yanshi_animation::generate_facial_swap_frames(&metas, &out_dir).ok().flatten()
+        } else {
+            None
+        };
         let proj = if let Some(segs) = seq_segs {
-            yanshi_animation::build_sequenced_skinned_rig_project(
+            yanshi_animation::build_sequenced_skinned_rig_project_ex(
                 &format!("Action Blend Rig ({doc_key})"),
                 1280,
                 720,
                 24,
                 bg_image_path,
                 &metas,
-                260.0,
+                240.0,
                 660.0 - (h as f32),
                 1.0,
                 &segs,
+                facial_lib.as_ref(),
             )
         } else if skinned_rig {
             yanshi_animation::build_skinned_rig_project_with_action(
