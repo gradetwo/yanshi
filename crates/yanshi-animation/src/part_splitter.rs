@@ -1802,7 +1802,7 @@ pub fn generate_facial_swap_frames(
     let face_x0 = hx0 + (hw * 0.28) as usize;
     let face_x1 = (hx0 + (hw * 0.80) as usize).min(hx1);
     let eye_y0 = hy0 + (hh * 0.32) as usize;
-    let eye_y1 = (hy0 + (hh * 0.68) as usize).min(hy1);
+    let eye_y1 = (hy0 + (hh * 0.56) as usize).min(hy1);
 
     let mut is_sclera = vec![false; w * h];
     for y in eye_y0..=eye_y1 {
@@ -1854,6 +1854,10 @@ pub fn generate_facial_swap_frames(
             }
         }
     }
+
+    // Keep at most the 2 highest eye clusters so white muzzles/beards are never painted over during blink!
+    eye_boxes.sort_by_key(|b| b[1]);
+    eye_boxes.truncate(2);
 
     // 2) Synthesize clean blink frame: paint ONLY over each detected tight open-eye box!
     let mut blink_buf = base.clone();
@@ -2241,9 +2245,30 @@ pub fn build_sequenced_skinned_rig_project_ex(
     let mut k_tl1 = Vec::new();
     let mut k_root_tf = Vec::new();
 
+    // Measure actual anatomical leg lengths & rest angles from split leg parts for ZERO foot-floating!
+    let leg_geom = |role: PartRole| -> (f32, f32, f32, f32, f32) {
+        if let Some(m) = find_meta(role) {
+            let foot_x = (m.bbox[0] + m.bbox[2]) as f32 * 0.5;
+            let foot_y = m.bbox[3] as f32;
+            let dx = foot_x - m.pivot_x;
+            let dy = (foot_y - m.pivot_y).max(16.0);
+            let full = (dx * dx + dy * dy).sqrt().max(24.0);
+            let rest_ang = dy.atan2(dx).to_degrees().clamp(62.0, 118.0);
+            (m.pivot_x - tx0, m.pivot_y - ty0, (full * 0.52).max(12.0), (full * 0.48).max(12.0), rest_ang)
+        } else {
+            (0.0, 26.0, 16.0, 16.0, 90.0)
+        }
+    };
+    let (ll_lx, ll_ly, ll_s1, ll_s2, ll_rest) = leg_geom(PartRole::LegLeft);
+    let (lr_lx, lr_ly, lr_s1, lr_s2, lr_rest) = leg_geom(PartRole::LegRight);
+    let rest_foot_y_l = ll_ly + (ll_s1 + ll_s2) * ll_rest.to_radians().sin();
+    let rest_foot_y_r = lr_ly + (lr_s1 + lr_s2) * lr_rest.to_radians().sin();
+    let rest_floor_y = rest_foot_y_l.max(rest_foot_y_r);
+
     let mut cur_world_x = start_x;
+    let mut prev_stance_foot_x: Option<(bool, f32)> = None;
+
     for f in (0..=total_frames).step_by(2) {
-        // Locate active segment
         let mut si = segs.len() - 1;
         for (idx, &st) in seg_starts.iter().enumerate() {
             if f >= st && f < st + segs[idx].duration_frames.max(4) {
@@ -2256,7 +2281,6 @@ pub fn build_sequenced_skinned_rig_project_ex(
         let seg_dur = seg.duration_frames.max(4) as f32;
         let mut pose = eval_action_pose(seg.action, local_f, seg_dur, ar_base, al_base, tl_base);
 
-        // Smooth cubic cross-fade from previous segment's end pose during blend_frames!
         if si > 0 && seg.blend_frames > 0 && local_f < seg.blend_frames as f32 {
             let prev = segs[si - 1];
             let prev_end = eval_action_pose(
@@ -2270,8 +2294,50 @@ pub fn build_sequenced_skinned_rig_project_ex(
             pose = prev_end.lerp(pose, smooth);
         }
 
-        if f > 0 {
-            cur_world_x += pose.vx_per_frame * 2.0;
+        // Offset leg angles relative to each leg's actual painted rest angle
+        pose.leg_l_th = ll_rest + (pose.leg_l_th - 90.0);
+        pose.leg_r_th = lr_rest + (pose.leg_r_th - 90.0);
+
+        // TRUE GROUND-PLANE FOOT-LOCK KINEMATICS:
+        // Compute exact (foot_x, foot_y) of BOTH legs and pin the lowest (stance) foot strictly to rest_floor_y!
+        let th_l = pose.leg_l_th.to_radians();
+        let sh_l = (pose.leg_l_th + pose.leg_l_sh).to_radians();
+        let fl_x = ll_lx + ll_s1 * th_l.cos() + ll_s2 * sh_l.cos();
+        let fl_y = ll_ly + ll_s1 * th_l.sin() + ll_s2 * sh_l.sin();
+
+        let th_r = pose.leg_r_th.to_radians();
+        let sh_r = (pose.leg_r_th + pose.leg_r_sh).to_radians();
+        let fr_x = lr_lx + lr_s1 * th_r.cos() + lr_s2 * sh_r.cos();
+        let fr_y = lr_ly + lr_s1 * th_r.sin() + lr_s2 * sh_r.sin();
+
+        let is_loco = matches!(
+            seg.action,
+            RigActionPreset::WalkCycle | RigActionPreset::SneakTiptoe | RigActionPreset::RunSprint
+        );
+        if is_loco {
+            // Pin lowest foot strictly to floorboard (hip naturally drops when legs spread -> ZERO floating!)
+            let lowest_foot_y = fl_y.max(fr_y);
+            pose.torso_oy = (rest_floor_y - lowest_foot_y).clamp(-6.0, 22.0);
+
+            // Stride-locked floor traction: advance world_x by exact backward sweep of the planted stance foot!
+            let left_is_stance = fl_y >= fr_y;
+            let cur_stance_x = if left_is_stance { fl_x } else { fr_x };
+            if f > 0 {
+                let foot_push = match prev_stance_foot_x {
+                    Some((was_left, prev_x)) if was_left == left_is_stance => {
+                        ((prev_x - cur_stance_x) * character_scale).clamp(0.0, 26.0)
+                    }
+                    _ => pose.vx_per_frame * 2.0 * character_scale,
+                };
+                // Blend 75% exact stance-foot push + 25% smooth momentum so transitions never stall
+                cur_world_x += foot_push * 0.75 + (pose.vx_per_frame * 2.0 * character_scale) * 0.25;
+            }
+            prev_stance_foot_x = Some((left_is_stance, cur_stance_x));
+        } else {
+            prev_stance_foot_x = None;
+            if f > 0 {
+                cur_world_x += pose.vx_per_frame * 2.0 * character_scale;
+            }
         }
         let ff = f as f32;
         k_torso_ang.push(Keyframe { frame: ff, value: pose.torso_ang, easing: Easing::Linear });
@@ -2342,17 +2408,13 @@ pub fn build_sequenced_skinned_rig_project_ex(
             ..Default::default()
         });
     }
-    if let Some(m) = find_meta(PartRole::LegLeft) {
-        let lh = ((m.bbox[3].saturating_sub(m.bbox[1])) as f32).max(24.0);
-        let s1 = (lh * 0.52).max(12.0);
-        bones.push(BoneDef { id: "leg_l_thigh".into(), parent: Some("torso".into()), local_x: m.pivot_x - tx0, local_y: m.pivot_y - ty0, length: s1, angle_deg: AnimTrack::from_keyframes(90.0, k_ll_th), rest_angle_deg: Some(90.0), ..Default::default() });
-        bones.push(BoneDef { id: "leg_l_shin".into(), parent: Some("leg_l_thigh".into()), local_x: s1, local_y: 0.0, length: (lh * 0.48).max(12.0), angle_deg: AnimTrack::from_keyframes(0.0, k_ll_sh), rest_angle_deg: Some(0.0), ..Default::default() });
+    if find_meta(PartRole::LegLeft).is_some() {
+        bones.push(BoneDef { id: "leg_l_thigh".into(), parent: Some("torso".into()), local_x: ll_lx, local_y: ll_ly, length: ll_s1, angle_deg: AnimTrack::from_keyframes(ll_rest, k_ll_th), rest_angle_deg: Some(ll_rest), ..Default::default() });
+        bones.push(BoneDef { id: "leg_l_shin".into(), parent: Some("leg_l_thigh".into()), local_x: ll_s1, local_y: 0.0, length: ll_s2, angle_deg: AnimTrack::from_keyframes(0.0, k_ll_sh), rest_angle_deg: Some(0.0), ..Default::default() });
     }
-    if let Some(m) = find_meta(PartRole::LegRight) {
-        let lh = ((m.bbox[3].saturating_sub(m.bbox[1])) as f32).max(24.0);
-        let s1 = (lh * 0.52).max(12.0);
-        bones.push(BoneDef { id: "leg_r_thigh".into(), parent: Some("torso".into()), local_x: m.pivot_x - tx0, local_y: m.pivot_y - ty0, length: s1, angle_deg: AnimTrack::from_keyframes(90.0, k_lr_th), rest_angle_deg: Some(90.0), ..Default::default() });
-        bones.push(BoneDef { id: "leg_r_shin".into(), parent: Some("leg_r_thigh".into()), local_x: s1, local_y: 0.0, length: (lh * 0.48).max(12.0), angle_deg: AnimTrack::from_keyframes(0.0, k_lr_sh), rest_angle_deg: Some(0.0), ..Default::default() });
+    if find_meta(PartRole::LegRight).is_some() {
+        bones.push(BoneDef { id: "leg_r_thigh".into(), parent: Some("torso".into()), local_x: lr_lx, local_y: lr_ly, length: lr_s1, angle_deg: AnimTrack::from_keyframes(lr_rest, k_lr_th), rest_angle_deg: Some(lr_rest), ..Default::default() });
+        bones.push(BoneDef { id: "leg_r_shin".into(), parent: Some("leg_r_thigh".into()), local_x: lr_s1, local_y: 0.0, length: lr_s2, angle_deg: AnimTrack::from_keyframes(0.0, k_lr_sh), rest_angle_deg: Some(0.0), ..Default::default() });
     }
 
     let mut sorted_metas: Vec<&SplitPartMeta> = metas.iter().collect();
@@ -2495,16 +2557,23 @@ pub fn build_sequenced_skinned_rig_project_ex(
         content: TrackKind::StaticShapes {
             canvas_w: 160,
             canvas_h: 60,
-            shapes: vec![crate::timeline::VectorShape::Ellipse {
-                cx: 80.0,
-                cy: 30.0,
-                rx: 56.0,
-                ry: 13.0,
-                rot_deg: 0.0,
-                fill: [38, 24, 14, 180],
-                stroke: None,
-                stroke_width: 0.0,
-            }],
+            shapes: vec![
+                // Outer wide soft ambient shadow
+                crate::timeline::VectorShape::Ellipse {
+                    cx: 80.0, cy: 30.0, rx: 74.0, ry: 18.0, rot_deg: 0.0,
+                    fill: [42, 26, 14, 48], stroke: None, stroke_width: 0.0,
+                },
+                // Mid penumbra shadow
+                crate::timeline::VectorShape::Ellipse {
+                    cx: 80.0, cy: 30.0, rx: 56.0, ry: 12.5, rot_deg: 0.0,
+                    fill: [36, 22, 12, 85], stroke: None, stroke_width: 0.0,
+                },
+                // Tight dark floor contact AO directly under planted paws
+                crate::timeline::VectorShape::Ellipse {
+                    cx: 80.0, cy: 30.0, rx: 38.0, ry: 7.0, rot_deg: 0.0,
+                    fill: [28, 16, 8, 130], stroke: None, stroke_width: 0.0,
+                },
+            ],
         },
     });
 
