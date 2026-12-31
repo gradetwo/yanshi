@@ -550,11 +550,11 @@ pub fn auto_split_character_parts(
         for x in min_x..=max_x {
             let dx = x as f32 - spine_x;
             let is_thin_tail = dt[y * w + x] <= (max_dt / 3).max(5)
-                && dx.abs() > torso_half_w * 0.95
-                && y < hip_y + ((max_y - hip_y) * 3 / 4);
+                && dx.abs() > torso_half_w * 1.42
+                && y < hip_y + ((max_y - hip_y) / 3);
             if is_thin_tail {
                 push_seed(x, y, L_TAIL, 0, &mut heap, &mut best_cost, &mut label);
-            } else if dx.abs() <= torso_half_w * 1.35 {
+            } else {
                 let lbl = if x <= leg_split_x { L_LEG_L } else { L_LEG_R };
                 push_seed(x, y, lbl, 0, &mut heap, &mut best_cost, &mut label);
             }
@@ -742,8 +742,23 @@ pub fn auto_split_character_parts(
         }
         let mut keep = vec![false; w * h];
         for idx in best_comp { keep[idx] = true; }
+        let mut reassigned = Vec::new();
         for i in 0..(w * h) {
-            if !keep[i] { tbuf[i * 4 + 3] = 0; }
+            if !keep[i] && tbuf[i * 4 + 3] >= 20 {
+                reassigned.push((i, [tbuf[i * 4], tbuf[i * 4 + 1], tbuf[i * 4 + 2], tbuf[i * 4 + 3]]));
+                tbuf[i * 4 + 3] = 0;
+            }
+        }
+        // 100% pixel conservation: restore any non-tail pixels into nearest anatomical leg/torso slot!
+        for (i, px) in reassigned {
+            let x = i % w;
+            let y = i / w;
+            let dst_slot = if y >= hip_y {
+                if x <= leg_split_x { 6 } else { 7 }
+            } else {
+                3
+            };
+            bufs[dst_slot][i * 4..i * 4 + 4].copy_from_slice(&px);
         }
     }
 
@@ -2679,5 +2694,32 @@ mod tests {
         let t2 = proj.tracks[0].transform.sample(112.0);
         assert!(t1.tx > t0.tx + 50.0, "sneak should move forward smoothly");
         assert!(t2.tx > t1.tx + 200.0, "jump+run should continue monotonically without reset");
+    }
+
+    #[test]
+    fn part_splitter_conserves_foreground_pixels_without_ankle_holes() {
+        let (w, h) = (160usize, 200usize);
+        let mut img = vec![255u8; w * h * 4];
+        let mut fill_rect = |x0: usize, y0: usize, x1: usize, y1: usize, col: [u8; 4]| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = (y * w + x) * 4;
+                    img[i..i + 4].copy_from_slice(&col);
+                }
+            }
+        };
+        fill_rect(60, 20, 104, 76, [112, 126, 142, 255]); // head
+        fill_rect(64, 76, 100, 136, [112, 126, 142, 255]); // torso
+        // Thin curling tail high on left
+        fill_rect(18, 118, 64, 126, [112, 126, 142, 255]);
+        // Slender angled back leg + ankle on left
+        fill_rect(42, 136, 56, 186, [112, 126, 142, 255]);
+        // Front leg on right
+        fill_rect(88, 136, 102, 186, [112, 126, 142, 255]);
+
+        let res = auto_split_character_parts(&img, w, h, PartSplitConfig::default());
+        // Verify slender back ankle pixel (48, 170) is 100% conserved in leg_l (not sliced off!)
+        let leg_l = res.parts.iter().find(|p| p.role == PartRole::LegLeft).expect("leg_l");
+        assert!(leg_l.rgba[(170 * w + 48) * 4 + 3] > 200, "slender back ankle must NOT be sliced off");
     }
 }

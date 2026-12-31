@@ -82,6 +82,9 @@ pub struct StudioSceneSpec {
     pub bg_image_path: Option<String>,
     #[serde(default)]
     pub camera_mode: CameraDirectorMode,
+    /// 多角色最小防重叠间距（像素，默认 235.0，防止追逐时后方角色穿模叠到前方角色身上）。
+    #[serde(default = "default_spacing")]
+    pub min_actor_spacing_px: f32,
     pub actors: Vec<ActorRigSpec>,
 }
 
@@ -96,6 +99,9 @@ fn default_h() -> u32 {
 }
 fn default_fps() -> u32 {
     24
+}
+fn default_spacing() -> f32 {
+    235.0
 }
 
 /// 纯 Rust 读取标准 16-bit PCM WAV 文件为单声道 `-1.0..=1.0` 浮点采样与采样率。
@@ -282,6 +288,43 @@ pub fn build_multi_actor_studio_project(
                 }
             }
             master_tracks.push(tr);
+        }
+    }
+
+    // Multi-actor anti-overlap chase spacing pass: prevent trailing actors from overtaking & clipping through lead actor!
+    if spec.actors.len() >= 2 && spec.min_actor_spacing_px > 10.0 {
+        let lead_id = format!("rig_{}", spec.actors[0].id);
+        let lead_track = master_tracks.iter().find(|t| t.id == lead_id).cloned();
+        if let Some(lead_tr) = lead_track {
+            let lead_start_x = spec.actors[0].start_x;
+            for actor in spec.actors.iter().skip(1) {
+                let starts_behind_left = actor.start_x < lead_start_x;
+                let rig_id = format!("rig_{}", actor.id);
+                let sh_id = format!("shadow_{}", actor.id);
+                // Compute clamped tx adjustments per keyframe
+                let mut deltas: Vec<(f32, f32)> = Vec::new();
+                if let Some(tr) = master_tracks.iter_mut().find(|t| t.id == rig_id) {
+                    for kf in &mut tr.transform.keyframes {
+                        let lead_tx = lead_tr.transform.sample(kf.frame).tx;
+                        let orig_tx = kf.value.tx;
+                        let clamped_tx = if starts_behind_left {
+                            orig_tx.min(lead_tx - spec.min_actor_spacing_px)
+                        } else {
+                            orig_tx.max(lead_tx + spec.min_actor_spacing_px)
+                        };
+                        deltas.push((kf.frame, clamped_tx - orig_tx));
+                        kf.value.tx = clamped_tx;
+                    }
+                }
+                // Keep trailing actor's ground shadow 100% locked to the clamped tx!
+                if let Some(sh_tr) = master_tracks.iter_mut().find(|t| t.id == sh_id) {
+                    for (idx, kf) in sh_tr.transform.keyframes.iter_mut().enumerate() {
+                        if let Some(&(_, dx)) = deltas.get(idx) {
+                            kf.value.tx += dx;
+                        }
+                    }
+                }
+            }
         }
     }
 
