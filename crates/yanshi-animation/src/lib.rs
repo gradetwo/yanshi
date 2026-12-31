@@ -12,6 +12,7 @@
 
 pub mod asset_prep;
 pub mod broadcast_cinema;
+pub mod traditional_studio;
 pub mod camera;
 pub mod cel_library;
 pub mod heuristic_creative;
@@ -55,6 +56,12 @@ pub use heuristic_creative::{
     optimize_calligraphy_layout, optimize_cel_scene_lighting, optimize_timelapse_pacing,
     BlinkScheduleResult, CalligraphyLayoutResult, CelLightingResult, Km8PigmentRecipe,
     TimelapsePacingResult, KM8_PIGMENT_NAMES,
+};
+pub use traditional_studio::{
+    apply_1940s_film_gate_rgba, apply_foreground_matte_rgba, audit_animation_qc,
+    composite_traditional_cel_rgba, extract_cel_grid_preserve_parts, sample_camera_subpixel_rgba,
+    validate_exposure_sheet, AnimationQcReport, ExposureAuditReport, ExposureBeatKind,
+    ExposureEntry, ExposureSheet, RegisteredCel, StrideLockedPath, TraditionalCompositeParams,
 };
 pub use broadcast_cinema::{
     apply_directional_rim_light_rgba, apply_smear_motion_blur_rgba,
