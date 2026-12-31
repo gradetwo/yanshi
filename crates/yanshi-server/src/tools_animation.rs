@@ -6141,6 +6141,179 @@ pub(super) fn write_export_animation_video(
     Ok(resp)
 }
 
+
+/// 8. `extract_painting_animation_assets`：一键将当前 Yanshi 画布/图层或外部角色原画自动分件为
+/// `head / eyes / mouth / torso / arm_l / arm_r / leg_l / leg_r / tail` 独立可复用动画图层（含关节轴心、
+/// 关节防裂出血补边、质检图与 `rig_blueprint.json`），并可选自动装配进当前文档的动画工程。
+pub(super) fn write_extract_painting_animation_assets(
+    ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
+    let args = args
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
+    let doc_key = animation_doc_key(ctx, args);
+
+    let profile = match args.get("profile").and_then(Value::as_str).unwrap_or("cartoon") {
+        "biped" => yanshi_animation::CharacterProfile::Biped,
+        "quadruped" => yanshi_animation::CharacterProfile::Quadruped,
+        _ => yanshi_animation::CharacterProfile::CartoonMascot,
+    };
+    let seam_bleed_px = args
+        .get("seam_bleed_px")
+        .and_then(Value::as_u64)
+        .unwrap_or(6)
+        .min(24) as usize;
+    let auto_import = args
+        .get("auto_import")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let bg_image_path = args
+        .get("bg_image_path")
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty());
+
+    let (w, h, rgba) = if let Some(img_path) = args
+        .get("image_path")
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty())
+    {
+        let loaded = yanshi_animation::load_image_rgba(img_path)
+            .map_err(|e| err_detail!(InvalidArgument, format!("读取原画失败: {e}")))?;
+        (loaded.width as usize, loaded.height as usize, loaded.pixels.clone())
+    } else {
+        let target_doc_id = if ctx.doc_id.is_empty() {
+            doc_key.as_str()
+        } else {
+            ctx.doc_id.as_str()
+        };
+        let (doc_w, doc_h) = {
+            let doc = ctx.workspace.document_mut(target_doc_id)?;
+            (doc.state().width, doc.state().height)
+        };
+        let region = Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64);
+        let from_layer_id = args
+            .get("from_layer_id")
+            .and_then(Value::as_str)
+            .filter(|v| !v.trim().is_empty());
+        let (rw, rh, px) = if let Some(lid) = from_layer_id {
+            ctx.workspace
+                .document_mut(target_doc_id)?
+                .render_region_layer_rgba(region, lid)?
+        } else {
+            ctx.workspace
+                .render_region_raw_active(target_doc_id, region, None)?
+        };
+        (rw as usize, rh as usize, px)
+    };
+
+    let out_dir = if let Some(raw_dir) = args
+        .get("out_dir")
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty())
+    {
+        guarded_output_path(ctx, raw_dir)?
+    } else {
+        std::env::temp_dir().join(format!("yanshi_parts_{doc_key}"))
+    };
+
+    let split = yanshi_animation::auto_split_character_parts(
+        &rgba,
+        w,
+        h,
+        yanshi_animation::PartSplitConfig {
+            profile,
+            seam_bleed_px,
+            ..Default::default()
+        },
+    );
+    let (metas, sheet_path) =
+        yanshi_animation::save_split_parts_to_dir(&rgba, &split, &out_dir)
+            .map_err(|e| err_detail!(InvalidArgument, e))?;
+
+    if auto_import && !metas.is_empty() {
+        let proj = yanshi_animation::build_articulated_rig_project(
+            &format!("Auto-Split Rig ({doc_key})"),
+            1280,
+            720,
+            24,
+            72,
+            bg_image_path,
+            &metas,
+            640.0 - (w as f32 * 0.5),
+            660.0 - (h as f32),
+            1.0,
+        );
+        store_put_project(doc_key.clone(), proj);
+    }
+
+    Ok(json!({
+        "doc_id": doc_key,
+        "out_dir": out_dir.to_string_lossy(),
+        "neck_y": split.neck_y,
+        "hip_y": split.hip_y,
+        "spine_x": split.spine_x,
+        "part_count": metas.len(),
+        "parts": metas,
+        "inspection_sheet": sheet_path,
+        "imported_to_animation": auto_import && !metas.is_empty(),
+    }))
+}
+
+/// 9. `run_traditional_studio_qc`：运行传统动画律表校验（`validate_exposure_sheet`）与原画表保肢体切图质检（`audit_animation_qc`）。
+pub(super) fn read_run_traditional_studio_qc(
+    _ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
+    let args = args
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
+
+    let mut out = serde_json::Map::new();
+    let mut all_passed = true;
+
+    if let Some(sheet_path) = args
+        .get("sheet_path")
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty())
+    {
+        let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(2).max(1) as usize;
+        let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(4).max(1) as usize;
+        let max_frozen = args.get("max_frozen").and_then(Value::as_u64).unwrap_or(4).max(1) as usize;
+        let loaded = yanshi_animation::load_image_rgba(sheet_path)
+            .map_err(|e| err_detail!(InvalidArgument, format!("读取原画表失败: {e}")))?;
+        let cels = yanshi_animation::extract_cel_grid_preserve_parts(
+            &loaded.pixels,
+            loaded.width as usize,
+            loaded.height as usize,
+            rows,
+            cols,
+            false,
+            360,
+            false,
+        );
+        let idxs: Vec<usize> = (0..cels.len()).collect();
+        let qc = yanshi_animation::audit_animation_qc(sheet_path, &cels, &idxs, max_frozen);
+        all_passed &= qc.passed;
+        out.insert("cel_qc".into(), serde_json::to_value(qc).unwrap_or(Value::Null));
+    }
+
+    if let Some(xs_val) = args.get("xsheet").filter(|v| !v.is_null()) {
+        let sheet: yanshi_animation::ExposureSheet = serde_json::from_value(xs_val.clone())
+            .map_err(|e| err_detail!(InvalidArgument, format!("xsheet 解析失败: {e}")))?;
+        let max_hold = args.get("max_allowed_hold").and_then(Value::as_u64).unwrap_or(18) as u32;
+        let rep = yanshi_animation::validate_exposure_sheet(&sheet, max_hold);
+        all_passed &= rep.passed;
+        out.insert("xsheet_audit".into(), serde_json::to_value(rep).unwrap_or(Value::Null));
+    }
+
+    if out.is_empty() {
+        return Err(err_detail!(InvalidArgument, "至少提供 sheet_path 或 xsheet 之一"));
+    }
+    out.insert("passed".into(), Value::Bool(all_passed));
+    Ok(Value::Object(out))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::document::{DocumentSettings, NewDocument};

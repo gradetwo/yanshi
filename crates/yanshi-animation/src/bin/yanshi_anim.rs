@@ -11,6 +11,9 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use yanshi_animation::{
+    audit_animation_qc, auto_split_character_parts, build_articulated_rig_project,
+    extract_cel_grid_preserve_parts, load_image_rgba, save_split_parts_to_dir,
+    CharacterProfile, PartSplitConfig,
     auto_fix_manifest_hygiene, export_animation, run_preflight_heuristic_suite, export_shot_sequence, presets, run_manifest_preflight, AnimationEngine,
     AnimationProject, CelLibraryManifest, ExportFormat, ExportOptions, OnionSkinConfig,
     ShotSequence,
@@ -22,7 +25,9 @@ fn usage() {
          \x20 yanshi-anim demo <tadpoles|product-ad|cartoon> <输出路径(.mp4|.webm|.mov|.gif|.apng|目录)> [选项]\n\
          \x20 yanshi-anim render <工程.json> <输出路径> [选项]\n\
          \x20 yanshi-anim render-seq <多镜头序列.json> <输出路径> [选项]\n\
-         \x20 yanshi-anim preflight <cel_manifest.json> [--fix] [--optimize] [--json]\n\n\
+         \x20 yanshi-anim preflight <cel_manifest.json> [--fix] [--optimize] [--json]\n\
+         \x20 yanshi-anim split-parts <角色或画作.png> <输出目录> [--profile cartoon|biped|quadruped] [--bleed 6] [--bg <背景.png>] [--render-demo <out.mp4>] [--json]\n\
+         \x20 yanshi-anim studio-qc <原画表.png> --rows <r> --cols <c> [--json]\n\n\
          选项:\n\
          \x20 --width <px>        画布宽（16..=7680，默认 640）\n\
          \x20 --height <px>       画布高（16..=4320，默认 360）\n\
@@ -78,9 +83,198 @@ fn resolve_strict_format(path: &Path) -> Result<ExportFormat, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("split-parts") {
+        if args.len() < 4 {
+            eprintln!("用法: yanshi-anim split-parts <角色或画作.png> <输出目录> [--profile cartoon|biped|quadruped] [--bleed 6] [--bg <背景.png>] [--render-demo <out.mp4>] [--json]");
+            return ExitCode::from(2);
+        }
+        let img_path = &args[2];
+        let out_dir = PathBuf::from(&args[3]);
+        let json_mode = args.iter().any(|a| a == "--json");
+        let mut profile = CharacterProfile::CartoonMascot;
+        let mut bleed = 6usize;
+        let mut bg_path: Option<String> = None;
+        let mut demo_mp4: Option<PathBuf> = None;
+        let mut j = 4;
+        while j < args.len() {
+            match args[j].as_str() {
+                "--profile" => {
+                    if let Some(v) = args.get(j + 1) {
+                        profile = match v.as_str() {
+                            "biped" => CharacterProfile::Biped,
+                            "quadruped" => CharacterProfile::Quadruped,
+                            _ => CharacterProfile::CartoonMascot,
+                        };
+                    }
+                    j += 2;
+                }
+                "--bleed" => {
+                    if let Some(v) = args.get(j + 1).and_then(|s| s.parse::<usize>().ok()) {
+                        bleed = v.min(24);
+                    }
+                    j += 2;
+                }
+                "--bg" => {
+                    bg_path = args.get(j + 1).cloned();
+                    j += 2;
+                }
+                "--render-demo" => {
+                    demo_mp4 = args.get(j + 1).map(PathBuf::from);
+                    j += 2;
+                }
+                "--json" => j += 1,
+                _ => j += 1,
+            }
+        }
+        let loaded = match load_image_rgba(img_path) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("[split-parts] 读取图像失败: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let split = auto_split_character_parts(
+            &loaded.pixels,
+            loaded.width as usize,
+            loaded.height as usize,
+            PartSplitConfig { profile, seam_bleed_px: bleed, ..Default::default() },
+        );
+        let (metas, sheet_path) = match save_split_parts_to_dir(&loaded.pixels, &split, &out_dir) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[split-parts] 保存分件失败: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let mut rendered_demo_path: Option<String> = None;
+        if let Some(mp4_out) = demo_mp4 {
+            let proj = build_articulated_rig_project(
+                "Yanshi Auto-Split Rig Demo",
+                1280,
+                720,
+                24,
+                72,
+                bg_path.as_deref(),
+                &metas,
+                640.0 - (loaded.width as f32 * 0.5),
+                660.0 - (loaded.height as f32),
+                1.0,
+            );
+            let mut engine = AnimationEngine::new(proj);
+            let opts = ExportOptions {
+                format: ExportFormat::Mp4H264,
+                crf: 18,
+                scale: 1.0,
+                ..Default::default()
+            };
+            if let Err(e) = export_animation(&mut engine, &mp4_out, opts) {
+                eprintln!("[split-parts] 渲染演示视频失败: {e}");
+                return ExitCode::from(2);
+            }
+            rendered_demo_path = Some(mp4_out.to_string_lossy().into_owned());
+        }
+        if json_mode {
+            let out_json = serde_json::json!({
+                "neck_y": split.neck_y,
+                "hip_y": split.hip_y,
+                "spine_x": split.spine_x,
+                "inspection_sheet": sheet_path,
+                "demo_video": rendered_demo_path,
+                "parts": metas,
+            });
+            println!("{}", serde_json::to_string_pretty(&out_json).unwrap_or_default());
+        } else {
+            println!(
+                "[split-parts] 成功拆解 {} 个独立动画图层 (neck_y={}, hip_y={}, spine_x={:.1})",
+                metas.len(), split.neck_y, split.hip_y, split.spine_x
+            );
+            for m in &metas {
+                println!(
+                    "  - {:8} z={:2} parent={:<6} pivot=({:5.1},{:5.1}) px={}",
+                    m.name,
+                    m.z_index,
+                    m.parent.as_deref().unwrap_or("root"),
+                    m.pivot_x,
+                    m.pivot_y,
+                    m.pixel_count
+                );
+            }
+            println!("  质检图: {sheet_path}");
+            if let Some(ref mp) = rendered_demo_path {
+                println!("  演示动画: {mp}");
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if args.get(1).map(|s| s.as_str()) == Some("studio-qc") {
+        if args.len() < 3 {
+            eprintln!("用法: yanshi-anim studio-qc <原画表.png> --rows <r> --cols <c> [--json]");
+            return ExitCode::from(2);
+        }
+        let img_path = &args[2];
+        let json_mode = args.iter().any(|a| a == "--json");
+        let mut rows = 2usize;
+        let mut cols = 4usize;
+        let mut j = 3;
+        while j < args.len() {
+            match args[j].as_str() {
+                "--rows" => {
+                    if let Some(v) = args.get(j + 1).and_then(|s| s.parse::<usize>().ok()) {
+                        rows = v.max(1);
+                    }
+                    j += 2;
+                }
+                "--cols" => {
+                    if let Some(v) = args.get(j + 1).and_then(|s| s.parse::<usize>().ok()) {
+                        cols = v.max(1);
+                    }
+                    j += 2;
+                }
+                _ => j += 1,
+            }
+        }
+        let loaded = match load_image_rgba(img_path) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("[studio-qc] 读取原画表失败: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let cels = extract_cel_grid_preserve_parts(
+            &loaded.pixels,
+            loaded.width as usize,
+            loaded.height as usize,
+            rows,
+            cols,
+            false,
+            360,
+            false,
+        );
+        let idxs: Vec<usize> = (0..cels.len()).collect();
+        let rep = audit_animation_qc(img_path, &cels, &idxs, 4);
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+        } else {
+            println!(
+                "[studio-qc] cels={} passed={} max_area_drop={:.1}% max_frozen={}",
+                cels.len(),
+                rep.passed,
+                rep.max_area_drop_ratio * 100.0,
+                rep.max_frozen_run
+            );
+            for d in &rep.diagnostics {
+                eprintln!("  [QC ISSUE] {d}");
+            }
+        }
+        return if rep.passed { ExitCode::SUCCESS } else { ExitCode::from(2) };
+    }
+
     if args.get(1).map(|s| s.as_str()) == Some("preflight") {
         if args.len() < 3 {
-            eprintln!("用法: yanshi-anim preflight <cel_manifest.json> [--fix] [--optimize] [--json]");
+            eprintln!("用法: yanshi-anim preflight <cel_manifest.json> [--fix] [--optimize] [--json]\n\
+         \x20 yanshi-anim split-parts <角色或画作.png> <输出目录> [--profile cartoon|biped|quadruped] [--bleed 6] [--bg <背景.png>] [--render-demo <out.mp4>] [--json]\n\
+         \x20 yanshi-anim studio-qc <原画表.png> --rows <r> --cols <c> [--json]");
             return ExitCode::from(2);
         }
         let json_mode = args.iter().any(|a| a == "--json");

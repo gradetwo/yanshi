@@ -12,6 +12,7 @@
 
 pub mod asset_prep;
 pub mod broadcast_cinema;
+pub mod part_splitter;
 pub mod traditional_studio;
 pub mod camera;
 pub mod cel_library;
@@ -56,6 +57,11 @@ pub use heuristic_creative::{
     optimize_calligraphy_layout, optimize_cel_scene_lighting, optimize_timelapse_pacing,
     BlinkScheduleResult, CalligraphyLayoutResult, CelLightingResult, Km8PigmentRecipe,
     TimelapsePacingResult, KM8_PIGMENT_NAMES,
+};
+pub use part_splitter::{
+    auto_split_character_parts, build_articulated_rig_project, render_part_split_contact_sheet,
+    save_split_parts_to_dir, CharacterProfile, CharacterSplitResult, PartRole, PartSplitConfig,
+    SplitPartAsset, SplitPartMeta,
 };
 pub use traditional_studio::{
     apply_1940s_film_gate_rgba, apply_foreground_matte_rgba, audit_animation_qc,

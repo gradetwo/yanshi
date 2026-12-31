@@ -261,4 +261,6 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("locate_dirty_atoms", "按坏区域反查相交的原子序号与脏矩形，并支持逐像素回归差异比对。"),
     ("export_replay_package", "导出确定性脏矩形补丁回放包（.yanshi-replay），含关键帧与可选逐像素一致性校验。"),
     ("inspect_replay_package", "读取 .yanshi-replay 离线回放包并从最近关键帧毫秒级随机定位到任意原子序号。"),
+    ("extract_painting_animation_assets", "一键将 Yanshi 画作/图层自动分件为头/眼/口/躯干/四肢/尾巴独立动画图层并装配骨骼工程。"),
+    ("run_traditional_studio_qc", "只读运行传统动画律表与原画表缺肢/定格自动质检关卡。"),
 ];
