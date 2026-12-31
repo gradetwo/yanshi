@@ -551,7 +551,7 @@ pub fn auto_split_character_parts(
             let dx = x as f32 - spine_x;
             let is_thin_tail = dt[y * w + x] <= (max_dt / 3).max(5)
                 && dx.abs() > torso_half_w * 1.55
-                && y < max_y.saturating_sub(10);
+                && y < hip_y + ((max_y - hip_y) * 2 / 3);
             if is_thin_tail {
                 push_seed(x, y, L_TAIL, 0, &mut heap, &mut best_cost, &mut label);
             } else {
@@ -728,18 +728,33 @@ pub fn auto_split_character_parts(
                 bufs[slot][idx..idx + 4].copy_from_slice(&clean[idx..idx + 4]);
             }
 
-            // Seam-bleed: if within `bleed` px of an adjacent part label inside fg, copy into that part too!
-            if bleed > 0 {
+            // Soft interior-only seam-bleed: only interior pixels (dt >= 2, never exterior silhouette ink!)
+            // bleed softly into adjacent joint parts with tapered alpha so joints stay crack-free without
+            // sprouting protruding opaque tabs along outer silhouettes during extreme arm/leg rotations!
+            if bleed > 0 && dt[pi] >= 2 {
                 let mut seen_mask = 1u16 << (lbl as u16);
-                for (ox, oy) in [(-bleed, 0), (bleed, 0), (0, -bleed), (0, bleed), (-bleed / 2, 0), (bleed / 2, 0), (0, -bleed / 2), (0, bleed / 2)] {
-                    let nx = x as isize + ox;
-                    let ny = y as isize + oy;
-                    if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
-                        let nlbl = label[ny as usize * w + nx as usize];
-                        if nlbl != 0 && (seen_mask & (1u16 << (nlbl as u16))) == 0 {
-                            seen_mask |= 1u16 << (nlbl as u16);
-                            if let Some(nslot) = role_to_slot(nlbl) {
-                                bufs[nslot][idx..idx + 4].copy_from_slice(&clean[idx..idx + 4]);
+                let hb = (bleed / 2).max(1);
+                let rings: [(&[(isize, isize)], u16); 2] = [
+                    (&[(-hb, 0), (hb, 0), (0, -hb), (0, hb)], 224),
+                    (&[(-bleed, 0), (bleed, 0), (0, -bleed), (0, bleed)], 96),
+                ];
+                for &(offsets, alpha_scale) in &rings {
+                    for &(ox, oy) in offsets {
+                        let nx = x as isize + ox;
+                        let ny = y as isize + oy;
+                        if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                            let nlbl = label[ny as usize * w + nx as usize];
+                            if nlbl != 0 && (seen_mask & (1u16 << (nlbl as u16))) == 0 {
+                                seen_mask |= 1u16 << (nlbl as u16);
+                                if let Some(nslot) = role_to_slot(nlbl) {
+                                    let a = ((clean[idx + 3] as u16 * alpha_scale) >> 8) as u8;
+                                    if a > bufs[nslot][idx + 3] {
+                                        bufs[nslot][idx] = clean[idx];
+                                        bufs[nslot][idx + 1] = clean[idx + 1];
+                                        bufs[nslot][idx + 2] = clean[idx + 2];
+                                        bufs[nslot][idx + 3] = a;
+                                    }
+                                }
                             }
                         }
                     }

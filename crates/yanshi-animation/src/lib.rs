@@ -61,7 +61,8 @@ pub use heuristic_creative::{
 };
 pub use scene_director::{
     build_multi_actor_studio_project, extract_wav_visemes, read_wav_mono_f32,
-    write_cel_dust_puff_png, ActorRigSpec, FilmFinishPreset,
+    synthesize_scene_foley_wav, write_cel_action_spark_png, write_cel_dust_puff_png,
+    write_cel_speed_lines_png, ActorRigSpec, FilmFinishPreset,
     CameraDirectorMode, StudioSceneSpec,
 };
 pub use part_splitter::{

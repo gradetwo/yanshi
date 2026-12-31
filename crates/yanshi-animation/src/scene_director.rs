@@ -31,6 +31,8 @@ pub enum CameraDirectorMode {
     StaticWide,
     FollowLead,
     TwoShotZoom,
+    /// 多角色动态自动构图：实时计算全部角色的包围中心与跨度，平滑摇移并自动微调景别让双人/多人始终处于三分法黄金安全框内。
+    TwoShotAutoFrame,
 }
 
 impl Default for CameraDirectorMode {
@@ -147,6 +149,12 @@ pub struct StudioSceneSpec {
     /// 是否自动在奔跑脚步/跳跃起落帧生成手绘赛璐璐扬尘特效（默认开启）。
     #[serde(default = "default_true")]
     pub fx_dust_puffs: bool,
+    /// 是否自动在高速冲刺段生成手绘速度线（默认开启）。
+    #[serde(default = "default_true")]
+    pub fx_speed_lines: bool,
+    /// 是否自动在受惊起跳瞬间于头顶生成手绘漫画感惊叹星芒（默认开启）。
+    #[serde(default = "default_true")]
+    pub fx_action_sparks: bool,
     /// 电影级成片调色与胶片颗粒预设（默认 `technicolor1940s`）。
     #[serde(default)]
     pub film_finish: FilmFinishPreset,
@@ -268,6 +276,229 @@ pub fn write_cel_dust_puff_png(path: &Path) -> Result<(u32, u32), String> {
         .ok_or_else(|| "编码 fx_dust_puff.png 失败".to_string())?;
     std::fs::write(path, png).map_err(|e| format!("写入 fx_dust_puff.png 失败: {e}"))?;
     Ok((w as u32, h as u32))
+}
+
+/// 程序化生成手绘赛璐璐风格冲刺速度线贴图（128x48 RGBA PNG，3 条锥形暖白运动拖尾线）。
+pub fn write_cel_speed_lines_png(path: &Path) -> Result<(u32, u32), String> {
+    let (w, h) = (128usize, 48usize);
+    let mut buf = vec![0u8; w * h * 4];
+    let streaks: [(f32, f32, f32, f32); 3] = [
+        (12.0, 22.0, 118.0, 2.6),
+        (24.0, 8.0, 124.0, 3.2),
+        (36.0, 28.0, 114.0, 2.4),
+    ];
+    for y in 0..h {
+        for x in 0..w {
+            let xf = x as f32;
+            let yf = y as f32;
+            let mut max_a = 0.0f32;
+            for &(cy, x0, x1, half_t) in &streaks {
+                if xf < x0 || xf > x1 {
+                    continue;
+                }
+                let u = (xf - x0) / (x1 - x0).max(1.0); // 0=tail, 1=head
+                let taper = (u * (1.0 - (u - 0.85).max(0.0) * 6.0)).clamp(0.0, 1.0);
+                let dist = (yf - cy).abs();
+                let rad = half_t * (0.25 + 0.75 * taper);
+                if dist < rad {
+                    let v = (1.0 - dist / rad).powf(1.3) * taper;
+                    if v > max_a {
+                        max_a = v;
+                    }
+                }
+            }
+            if max_a > 0.04 {
+                let i = (y * w + x) * 4;
+                buf[i] = 252;
+                buf[i + 1] = 248;
+                buf[i + 2] = 234;
+                buf[i + 3] = (max_a * 215.0).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    let png = yanshi_render::png::encode_png(w as u32, h as u32, &buf)
+        .ok_or_else(|| "编码 fx_speed_lines.png 失败".to_string())?;
+    std::fs::write(path, png).map_err(|e| format!("写入 fx_speed_lines.png 失败: {e}"))?;
+    Ok((w as u32, h as u32))
+}
+
+/// 程序化生成经典手绘漫画受惊/起跳星芒射线贴图（64x64 RGBA PNG，5 道暖金放射短线+细墨描边）。
+pub fn write_cel_action_spark_png(path: &Path) -> Result<(u32, u32), String> {
+    let (w, h) = (64usize, 64usize);
+    let mut buf = vec![0u8; w * h * 4];
+    let (cx, cy) = (32.0f32, 42.0f32);
+    // 5 fan rays radiating upward (-145deg .. -35deg)
+    let angles_deg: [f32; 5] = [-145.0, -118.0, -90.0, -62.0, -35.0];
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x as f32 - cx;
+            let dy = y as f32 - cy;
+            let r = (dx * dx + dy * dy).sqrt();
+            if r < 9.0 || r > 30.0 {
+                continue;
+            }
+            let ang = dy.atan2(dx).to_degrees();
+            let mut best = 0.0f32;
+            for &a0 in &angles_deg {
+                let da = (ang - a0).abs();
+                let u = ((r - 9.0) / 21.0).clamp(0.0, 1.0);
+                let half_deg = 4.2 * (1.0 - (u - 0.55).abs() * 1.4).max(0.2);
+                if da < half_deg {
+                    let v = (1.0 - da / half_deg).powf(1.2);
+                    if v > best {
+                        best = v;
+                    }
+                }
+            }
+            if best > 0.06 {
+                let i = (y * w + x) * 4;
+                if best < 0.28 {
+                    // Subtle warm ink outline
+                    buf[i] = 74;
+                    buf[i + 1] = 54;
+                    buf[i + 2] = 38;
+                    buf[i + 3] = ((best / 0.28) * 210.0) as u8;
+                } else {
+                    buf[i] = 255;
+                    buf[i + 1] = 236;
+                    buf[i + 2] = 152;
+                    buf[i + 3] = 240;
+                }
+            }
+        }
+    }
+    let png = yanshi_render::png::encode_png(w as u32, h as u32, &buf)
+        .ok_or_else(|| "编码 fx_action_spark.png 失败".to_string())?;
+    std::fs::write(path, png).map_err(|e| format!("写入 fx_action_spark.png 失败: {e}"))?;
+    Ok((w as u32, h as u32))
+}
+
+/// 纯 Rust 根据多角色动作序列自动合成逐帧对齐的 24kHz 16-bit PCM 拟音音轨（潜行拨弦、奔跑脚步、跳跃升调呼啸+落地闷响），
+/// 可选与已有对白 WAV 自动混音并对人声段执行智能避让压低（Ducking）。
+pub fn synthesize_scene_foley_wav(
+    spec: &StudioSceneSpec,
+    total_frames: u32,
+    dialogue_wav: Option<&Path>,
+    out_wav: &Path,
+) -> Result<usize, String> {
+    let sr = 24_000u32;
+    let fps = spec.fps.max(1) as f32;
+    let dur_sec = total_frames.max(1) as f32 / fps;
+    let n_samples = (dur_sec * sr as f32).ceil() as usize;
+    let mut foley = vec![0.0f32; n_samples];
+    let mut event_count = 0usize;
+
+    let add_pluck = |buf: &mut [f32], start_s: f32, freq0: f32, freq1: f32, dur_s: f32, amp: f32| {
+        let i0 = (start_s * sr as f32) as usize;
+        let len = (dur_s * sr as f32) as usize;
+        let mut phase = 0.0f32;
+        for k in 0..len {
+            let idx = i0 + k;
+            if idx >= buf.len() {
+                break;
+            }
+            let u = k as f32 / len.max(1) as f32;
+            let f = freq0 + (freq1 - freq0) * u;
+            phase += std::f32::consts::TAU * f / sr as f32;
+            let env = (1.0 - u).powf(2.4) * (u * 25.0).min(1.0);
+            buf[idx] += (phase.sin() + 0.35 * (phase * 2.0).sin()) * env * amp;
+        }
+    };
+
+    for (a_idx, actor) in spec.actors.iter().enumerate() {
+        let segs = parse_action_sequence_spec(&actor.actions);
+        let pitch_mul = if actor.scale >= 1.15 { 0.84 } else { 1.18 };
+        let mut cur_f = 0u32;
+        for seg in &segs {
+            match seg.action {
+                RigActionPreset::SneakTiptoe => {
+                    let mut f = cur_f + 3;
+                    let mut step_i = 0usize;
+                    while f < cur_f + seg.duration_frames && f < total_frames {
+                        let base_f = if step_i % 2 == 0 { 290.0 } else { 370.0 } * pitch_mul;
+                        add_pluck(&mut foley, f as f32 / fps, base_f, base_f * 1.18, 0.09, 0.24);
+                        event_count += 1;
+                        step_i += 1;
+                        f += 12;
+                    }
+                }
+                RigActionPreset::WalkCycle => {
+                    let mut f = cur_f + 4;
+                    while f < cur_f + seg.duration_frames && f < total_frames {
+                        add_pluck(&mut foley, f as f32 / fps, 155.0 * pitch_mul, 85.0 * pitch_mul, 0.07, 0.22);
+                        event_count += 1;
+                        f += 12;
+                    }
+                }
+                RigActionPreset::RunSprint => {
+                    let mut f = cur_f + 2;
+                    let mut step_i = 0usize;
+                    while f < cur_f + seg.duration_frames && f < total_frames {
+                        let base_f = (if step_i % 2 == 0 { 210.0 } else { 255.0 }) * pitch_mul;
+                        add_pluck(&mut foley, f as f32 / fps, base_f, base_f * 0.58, 0.055, 0.26);
+                        event_count += 1;
+                        step_i += 1;
+                        f += 8;
+                    }
+                }
+                RigActionPreset::JumpAnticipate => {
+                    let takeoff_f = cur_f + 3;
+                    let land_f = cur_f + seg.duration_frames.saturating_sub(5);
+                    if takeoff_f < total_frames {
+                        add_pluck(&mut foley, takeoff_f as f32 / fps, 280.0 * pitch_mul, 760.0 * pitch_mul, 0.22, 0.28);
+                        event_count += 1;
+                    }
+                    if land_f < total_frames {
+                        add_pluck(&mut foley, land_f as f32 / fps, 125.0 * pitch_mul, 48.0, 0.14, 0.38);
+                        event_count += 1;
+                    }
+                }
+                _ => {}
+            }
+            cur_f += seg.duration_frames;
+        }
+        let _ = a_idx;
+    }
+
+    // Mix optional dialogue WAV with voice-priority ducking
+    let mut mixed = vec![0.0f32; n_samples];
+    if let Some(d_path) = dialogue_wav {
+        let (dlg_pcm, dlg_sr) = read_wav_mono_f32(d_path)?;
+        let ratio = dlg_sr as f32 / sr as f32;
+        for i in 0..n_samples {
+            let src_i = ((i as f32) * ratio) as usize;
+            let v = dlg_pcm.get(src_i).copied().unwrap_or(0.0);
+            let duck = if v.abs() > 0.025 { 0.42 } else { 0.85 };
+            mixed[i] = (v * 0.92 + foley[i] * duck).clamp(-0.98, 0.98);
+        }
+    } else {
+        for i in 0..n_samples {
+            mixed[i] = foley[i].clamp(-0.98, 0.98);
+        }
+    }
+
+    // Encode standard 16-bit mono PCM WAV
+    let mut pcm_bytes = Vec::with_capacity(n_samples * 2);
+    for s in mixed {
+        pcm_bytes.extend_from_slice(&((s * 32767.0) as i16).to_le_bytes());
+    }
+    let dlen = pcm_bytes.len() as u32;
+    let mut wav = Vec::with_capacity(44 + pcm_bytes.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + dlen).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sr.to_le_bytes());
+    wav.extend_from_slice(&(sr * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&dlen.to_le_bytes());
+    wav.extend_from_slice(&pcm_bytes);
+    std::fs::write(out_wav, &wav).map_err(|e| format!("写入自动拟音 WAV 失败: {e}"))?;
+    Ok(event_count)
 }
 
 /// 将 `StudioSceneSpec` 一键编排为完整的 `AnimationProject`。
@@ -568,6 +799,196 @@ pub fn build_multi_actor_studio_project(
         }
     }
 
+    // Hand-drawn speed lines during RunSprint & comic shock sparks on JumpAnticipate takeoff!
+    if spec.fx_speed_lines || spec.fx_action_sparks {
+        let speed_path = work_dir.join("fx_speed_lines.png");
+        let spark_path = work_dir.join("fx_action_spark.png");
+        let (sw, sh) = if spec.fx_speed_lines { write_cel_speed_lines_png(&speed_path)? } else { (128, 48) };
+        let (kw, kh) = if spec.fx_action_sparks { write_cel_action_spark_png(&spark_path)? } else { (64, 64) };
+        let speed_path_str = speed_path.to_string_lossy().to_string();
+        let spark_path_str = spark_path.to_string_lossy().to_string();
+        let mut fx_counter = 0usize;
+
+        for (idx, actor) in spec.actors.iter().enumerate() {
+            let rig_id = format!("rig_{}", actor.id);
+            let rig_track = match master_tracks.iter().find(|t| t.id == rig_id) {
+                Some(t) => t.clone(),
+                None => continue,
+            };
+            let loaded = load_image_rgba(&actor.image_path).ok();
+            let aw = loaded.as_ref().map(|im| im.width as f32).unwrap_or(240.0) * actor.scale;
+            let ah = loaded.as_ref().map(|im| im.height as f32).unwrap_or(240.0) * actor.scale;
+            let segs = parse_action_sequence_spec(&actor.actions);
+            let z_base = 10 + (idx as i32) * 15;
+            let drift_dir = if actor.flip_x { 1.0f32 } else { -1.0f32 };
+            let mut cur_f = 0u32;
+
+            for seg in &segs {
+                if spec.fx_speed_lines && seg.action == RigActionPreset::RunSprint {
+                    let mut f = cur_f + 3;
+                    while f + 5 < cur_f + seg.duration_frames && f < max_total_frames {
+                        let tf = rig_track.transform.sample(f as f32);
+                        let end_f = (f + 6).min(max_total_frames);
+                        let sx_mul = (0.85 * actor.scale) * if actor.flip_x { -1.0 } else { 1.0 };
+                        let base_x = tf.tx + if actor.flip_x { aw * 0.88 } else { aw * 0.02 } - sw as f32 * 0.5;
+                        let base_y = actor.ground_y - ah * 0.56 - sh as f32 * 0.5;
+                        let k0 = Transform2D {
+                            tx: base_x,
+                            ty: base_y,
+                            sx: sx_mul * 0.7,
+                            sy: 0.80 * actor.scale,
+                            opacity: 0.0,
+                            pivot_x: sw as f32 * 0.5,
+                            pivot_y: sh as f32 * 0.5,
+                            ..Transform2D::default()
+                        };
+                        let k1 = Transform2D {
+                            tx: base_x + drift_dir * 12.0,
+                            ty: base_y,
+                            sx: sx_mul,
+                            sy: 0.88 * actor.scale,
+                            opacity: 0.62,
+                            pivot_x: k0.pivot_x,
+                            pivot_y: k0.pivot_y,
+                            ..Transform2D::default()
+                        };
+                        let k2 = Transform2D {
+                            tx: base_x + drift_dir * 34.0,
+                            ty: base_y,
+                            sx: sx_mul * 1.15,
+                            sy: 0.72 * actor.scale,
+                            opacity: 0.0,
+                            pivot_x: k0.pivot_x,
+                            pivot_y: k0.pivot_y,
+                            ..Transform2D::default()
+                        };
+                        master_tracks.push(Track {
+                            id: format!("fx_speed_{}_{}", actor.id, fx_counter),
+                            name: format!("冲刺速度线:{}:{}", actor.id, fx_counter),
+                            parent_id: None,
+                            z_index: z_base + 1,
+                            depth: 0.0,
+                            parallax_factor: 1.0,
+                            screen_space: false,
+                            blend_mode: BlendMode::SrcOver,
+                            exposure: ExposureMode::OnOnes,
+                            transform: AnimTrack::from_keyframes(
+                                k0,
+                                vec![
+                                    Keyframe { frame: f as f32, value: k0, easing: Easing::EaseOutQuad },
+                                    Keyframe { frame: (f + 2) as f32, value: k1, easing: Easing::Linear },
+                                    Keyframe { frame: end_f as f32, value: k2, easing: Easing::EaseOutQuad },
+                                ],
+                            ),
+                            visible: true,
+                            in_frame: Some(f),
+                            out_frame: Some(end_f),
+                            motion_path: None,
+                            reveal_mask: None,
+                            effects: LayerEffects::default(),
+                            oscillate: None,
+                            matte_track_id: None,
+                            matte_inverted: false,
+                            matte_feather_px: 0.0,
+                            matte_mode: Default::default(),
+                            time_remap: None,
+                            wind_warp: None,
+                            content: TrackKind::BitmapRgba {
+                                width: sw,
+                                height: sh,
+                                rgba_b64: String::new(),
+                                file_path: Some(speed_path_str.clone()),
+                                source_layer_id: None,
+                            },
+                        });
+                        fx_counter += 1;
+                        f += 12;
+                    }
+                }
+                if spec.fx_action_sparks && seg.action == RigActionPreset::JumpAnticipate {
+                    let f = cur_f + 4;
+                    if f + 6 < max_total_frames {
+                        let tf = rig_track.transform.sample(f as f32);
+                        let end_f = (f + 8).min(max_total_frames);
+                        let sx_base = tf.tx + aw * 0.50 - kw as f32 * 0.5;
+                        let sy_base = tf.ty - kh as f32 * 0.15;
+                        let k0 = Transform2D {
+                            tx: sx_base,
+                            ty: sy_base + 8.0,
+                            sx: 0.35 * actor.scale,
+                            sy: 0.35 * actor.scale,
+                            opacity: 0.0,
+                            pivot_x: kw as f32 * 0.5,
+                            pivot_y: kh as f32 * 0.65,
+                            ..Transform2D::default()
+                        };
+                        let k1 = Transform2D {
+                            tx: sx_base,
+                            ty: sy_base - 6.0,
+                            sx: 1.05 * actor.scale,
+                            sy: 1.05 * actor.scale,
+                            opacity: 0.92,
+                            pivot_x: k0.pivot_x,
+                            pivot_y: k0.pivot_y,
+                            ..Transform2D::default()
+                        };
+                        let k2 = Transform2D {
+                            tx: sx_base,
+                            ty: sy_base - 14.0,
+                            sx: 1.22 * actor.scale,
+                            sy: 1.22 * actor.scale,
+                            opacity: 0.0,
+                            pivot_x: k0.pivot_x,
+                            pivot_y: k0.pivot_y,
+                            ..Transform2D::default()
+                        };
+                        master_tracks.push(Track {
+                            id: format!("fx_spark_{}_{}", actor.id, fx_counter),
+                            name: format!("起跳惊叹星芒:{}:{}", actor.id, fx_counter),
+                            parent_id: None,
+                            z_index: z_base + 8,
+                            depth: 0.0,
+                            parallax_factor: 1.0,
+                            screen_space: false,
+                            blend_mode: BlendMode::SrcOver,
+                            exposure: ExposureMode::OnOnes,
+                            transform: AnimTrack::from_keyframes(
+                                k0,
+                                vec![
+                                    Keyframe { frame: f as f32, value: k0, easing: Easing::EaseOutQuad },
+                                    Keyframe { frame: (f + 2) as f32, value: k1, easing: Easing::EaseOutQuad },
+                                    Keyframe { frame: end_f as f32, value: k2, easing: Easing::EaseOutQuad },
+                                ],
+                            ),
+                            visible: true,
+                            in_frame: Some(f),
+                            out_frame: Some(end_f),
+                            motion_path: None,
+                            reveal_mask: None,
+                            effects: LayerEffects::default(),
+                            oscillate: None,
+                            matte_track_id: None,
+                            matte_inverted: false,
+                            matte_feather_px: 0.0,
+                            matte_mode: Default::default(),
+                            time_remap: None,
+                            wind_warp: None,
+                            content: TrackKind::BitmapRgba {
+                                width: kw,
+                                height: kh,
+                                rgba_b64: String::new(),
+                                file_path: Some(spark_path_str.clone()),
+                                source_layer_id: None,
+                            },
+                        });
+                        fx_counter += 1;
+                    }
+                }
+                cur_f += seg.duration_frames;
+            }
+        }
+    }
+
     // Optional multiplane foreground parallax layer (1.32x parallax above all characters)
     if let Some(ref fg_path) = spec.fg_image_path {
         let fg_img = load_image_rgba(fg_path)
@@ -673,6 +1094,35 @@ pub fn build_multi_actor_studio_project(
                 camera.zoom = AnimTrack::from_keyframes(1.06, z_kfs);
             }
         }
+        CameraDirectorMode::TwoShotAutoFrame => {
+            let mut x_kfs = Vec::new();
+            let mut z_kfs = Vec::new();
+            for f in (0..=max_total_frames).step_by(6) {
+                let mut min_ax = f32::MAX;
+                let mut max_ax = f32::MIN;
+                for actor in &spec.actors {
+                    let rig_id = format!("rig_{}", actor.id);
+                    if let Some(tr) = master_tracks.iter().find(|t| t.id == rig_id) {
+                        let cx = tr.transform.sample(f as f32).tx + 120.0 * actor.scale;
+                        min_ax = min_ax.min(cx);
+                        max_ax = max_ax.max(cx);
+                    }
+                }
+                if min_ax <= max_ax {
+                    let mid_x = (min_ax + max_ax) * 0.5;
+                    let span = (max_ax - min_ax).max(180.0);
+                    let cam_x = (cx0 * 0.45 + mid_x * 0.55).clamp(cx0 * 0.80, cx0 * 1.20);
+                    let ideal_zoom = ((spec.width as f32 * 0.62) / (span + 260.0)).clamp(1.04, 1.20);
+                    x_kfs.push(Keyframe { frame: f as f32, value: cam_x, easing: Easing::Linear });
+                    z_kfs.push(Keyframe { frame: f as f32, value: ideal_zoom, easing: Easing::Linear });
+                }
+            }
+            if !x_kfs.is_empty() {
+                camera.x = AnimTrack::from_keyframes(cx0, x_kfs);
+                camera.y = AnimTrack::constant(cy0 + 18.0);
+                camera.zoom = AnimTrack::from_keyframes(1.08, z_kfs);
+            }
+        }
     }
 
     Ok(AnimationProject {
@@ -746,5 +1196,49 @@ mod tests {
         assert!(pp.vignette_strength > 0.1 && pp.grain_strength > 0.01 && pp.filmic_tone_map);
         let pp_none = FilmFinishPreset::None.to_post_process();
         assert_eq!(pp_none.vignette_strength, 0.0);
+    }
+
+    #[test]
+    fn speed_lines_action_sparks_and_auto_foley_synthesizer_work() {
+        let sp = std::env::temp_dir().join("yanshi_test_speed.png");
+        let sk = std::env::temp_dir().join("yanshi_test_spark.png");
+        let fw = std::env::temp_dir().join("yanshi_test_foley.wav");
+        assert_eq!(write_cel_speed_lines_png(&sp).expect("speed"), (128, 48));
+        assert_eq!(write_cel_action_spark_png(&sk).expect("spark"), (64, 64));
+
+        let spec = StudioSceneSpec {
+            title: "foley_test".into(),
+            width: 1280,
+            height: 720,
+            fps: 24,
+            bg_image_path: None,
+            fg_image_path: None,
+            camera_mode: CameraDirectorMode::TwoShotAutoFrame,
+            min_actor_spacing_px: 295.0,
+            fx_dust_puffs: true,
+            fx_speed_lines: true,
+            fx_action_sparks: true,
+            film_finish: FilmFinishPreset::Technicolor1940s,
+            actors: vec![ActorRigSpec {
+                id: "hero".into(),
+                image_path: String::new(),
+                profile: CharacterProfile::CartoonMascot,
+                flip_x: false,
+                start_x: 100.0,
+                ground_y: 650.0,
+                scale: 1.0,
+                actions: "sneak:24,jump:24,run:24".into(),
+                facial_acting: false,
+                audio_wav_path: None,
+            }],
+        };
+        let evs = synthesize_scene_foley_wav(&spec, 72, None, &fw).expect("foley wav");
+        assert!(evs >= 6, "expected >=6 foley cues, got {evs}");
+        let (pcm, sr) = read_wav_mono_f32(&fw).expect("read foley wav");
+        assert_eq!(sr, 24_000);
+        assert!(pcm.iter().any(|v| v.abs() > 0.05), "foley waveform must be non-silent");
+        let _ = std::fs::remove_file(&sp);
+        let _ = std::fs::remove_file(&sk);
+        let _ = std::fs::remove_file(&fw);
     }
 }

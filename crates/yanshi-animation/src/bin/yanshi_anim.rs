@@ -30,7 +30,7 @@ fn usage() {
          \x20 yanshi-anim split-parts <角色或画作.png> <输出目录> [--profile cartoon|biped|quadruped] [--bleed 6] [--bg <背景.png>] [--render-demo <out.mp4>] [--json]\n\
          \x20 yanshi-anim studio-qc <原画表.png> --rows <r> --cols <c> [--json]\n\
          \x20 yanshi-anim extract-scene <场景画作.png> <输出目录> [--bg-tol 32] [--min-px 250] [--json]\n\
-         \x20 yanshi-anim direct-scene <多角色场景.json> <输出.mp4> [--work-dir <目录>] [--audio <音轨.wav>]\n\n\
+         \x20 yanshi-anim direct-scene <多角色场景.json> <输出.mp4> [--work-dir <目录>] [--audio <音轨.wav>] [--auto-foley]\n\n\
          选项:\n\
          \x20 --width <px>        画布宽（16..=7680，默认 640）\n\
          \x20 --height <px>       画布高（16..=4320，默认 360）\n\
@@ -262,13 +262,14 @@ fn main() -> ExitCode {
 
     if args.get(1).map(|s| s.as_str()) == Some("direct-scene") {
         if args.len() < 4 {
-            eprintln!("用法: yanshi-anim direct-scene <多角色场景.json> <输出.mp4> [--work-dir <目录>] [--audio <音轨.wav>]");
+            eprintln!("用法: yanshi-anim direct-scene <多角色场景.json> <输出.mp4> [--work-dir <目录>] [--audio <音轨.wav>] [--auto-foley]");
             return ExitCode::from(2);
         }
         let spec_path = &args[2];
         let out_mp4 = PathBuf::from(&args[3]);
         let mut work_dir = std::env::temp_dir().join("yanshi_direct_scene_work");
         let mut audio_wav: Option<String> = None;
+        let mut auto_foley = false;
         let mut j = 4;
         while j < args.len() {
             match args[j].as_str() {
@@ -279,6 +280,10 @@ fn main() -> ExitCode {
                 "--audio" => {
                     audio_wav = args.get(j + 1).cloned();
                     j += 2;
+                }
+                "--auto-foley" => {
+                    auto_foley = true;
+                    j += 1;
                 }
                 _ => j += 1,
             }
@@ -304,6 +309,17 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
+        if auto_foley {
+            let foley_path = work_dir.join("scene_auto_foley_mix.wav");
+            let base_p = audio_wav.as_deref().map(std::path::Path::new);
+            match yanshi_animation::synthesize_scene_foley_wav(&spec, proj.total_frames, base_p, &foley_path) {
+                Ok(n_ev) => {
+                    println!("[direct-scene] 已合成帧对齐拟音音轨 ({n_ev} 处动作音效): {}", foley_path.display());
+                    audio_wav = Some(foley_path.to_string_lossy().to_string());
+                }
+                Err(e) => eprintln!("[direct-scene] 自动拟音合成跳过: {e}"),
+            }
+        }
         let mut engine = AnimationEngine::new(proj);
         let opts = ExportOptions {
             format: ExportFormat::Mp4H264,
@@ -341,7 +357,7 @@ fn main() -> ExitCode {
     if args.get(1).map(|s| s.as_str()) == Some("extract-scene") {
         if args.len() < 4 {
             eprintln!("用法: yanshi-anim extract-scene <场景画作.png> <输出目录> [--bg-tol 32] [--min-px 250] [--json]\n\
-         \x20 yanshi-anim direct-scene <多角色场景.json> <输出.mp4> [--work-dir <目录>] [--audio <音轨.wav>]");
+         \x20 yanshi-anim direct-scene <多角色场景.json> <输出.mp4> [--work-dir <目录>] [--audio <音轨.wav>] [--auto-foley]");
             return ExitCode::from(2);
         }
         let img_path = &args[2];
@@ -396,7 +412,7 @@ fn main() -> ExitCode {
         if args.len() < 3 {
             eprintln!("用法: yanshi-anim studio-qc <原画表.png> --rows <r> --cols <c> [--json]\n\
          \x20 yanshi-anim extract-scene <场景画作.png> <输出目录> [--bg-tol 32] [--min-px 250] [--json]\n\
-         \x20 yanshi-anim direct-scene <多角色场景.json> <输出.mp4> [--work-dir <目录>] [--audio <音轨.wav>]");
+         \x20 yanshi-anim direct-scene <多角色场景.json> <输出.mp4> [--work-dir <目录>] [--audio <音轨.wav>] [--auto-foley]");
             return ExitCode::from(2);
         }
         let img_path = &args[2];
@@ -463,7 +479,7 @@ fn main() -> ExitCode {
          \x20 yanshi-anim split-parts <角色或画作.png> <输出目录> [--profile cartoon|biped|quadruped] [--bleed 6] [--bg <背景.png>] [--render-demo <out.mp4>] [--json]\n\
          \x20 yanshi-anim studio-qc <原画表.png> --rows <r> --cols <c> [--json]\n\
          \x20 yanshi-anim extract-scene <场景画作.png> <输出目录> [--bg-tol 32] [--min-px 250] [--json]\n\
-         \x20 yanshi-anim direct-scene <多角色场景.json> <输出.mp4> [--work-dir <目录>] [--audio <音轨.wav>]");
+         \x20 yanshi-anim direct-scene <多角色场景.json> <输出.mp4> [--work-dir <目录>] [--audio <音轨.wav>] [--auto-foley]");
             return ExitCode::from(2);
         }
         let json_mode = args.iter().any(|a| a == "--json");

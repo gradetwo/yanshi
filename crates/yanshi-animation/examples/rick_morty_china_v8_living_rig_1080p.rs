@@ -253,6 +253,7 @@ fn draw_npc(
         rim_dir_x: rim_dir,
         rim_strength: rim_str * 0.85,
         flush_strength: 0.0,
+        ..Default::default()
         shadow_opacity: 0.42,
     };
     render_deformed_cel_puppet(buf, W, H, &npc.px, npc.w, npc.h, &p, None);
@@ -422,6 +423,7 @@ fn render_shot_scene(
             ambient_rgb: amb, ambient_strength: 0.16,
             rim_rgb, rim_dir_x: 1.0, rim_strength: rim_str,
             ..Default::default()
+            ..Default::default()
         };
         render_deformed_cel_puppet(&mut buf, W, H, &ma_img.px, ma_img.w, ma_img.h, &mp, None);
     }
@@ -451,6 +453,7 @@ fn render_shot_scene(
             head_tilt: m_talk * (t * 7.0).sin() * 0.055,
             ambient_rgb: amb, ambient_strength: 0.16,
             rim_rgb, rim_dir_x, rim_strength: rim_str,
+            ..Default::default()
             shadow_opacity: if bg_idx == 5 || bg_idx == 8 { 0.22 } else { 0.44 },
             ..Default::default()
         };
@@ -461,6 +464,7 @@ fn render_shot_scene(
             head_tilt: r_talk * (t * 6.5).sin() * 0.05,
             ambient_rgb: amb, ambient_strength: 0.16,
             rim_rgb, rim_dir_x, rim_strength: rim_str,
+            ..Default::default()
             shadow_opacity: if bg_idx == 5 || bg_idx == 8 { 0.22 } else { 0.45 },
             ..Default::default()
         };
@@ -526,6 +530,7 @@ fn render_shot_scene(
             rim_rgb,
             rim_dir_x,
             rim_strength: rim_str,
+            ..Default::default()
         };
         let r_state = ModularRigState {
             foot_x: rx,
@@ -546,6 +551,7 @@ fn render_shot_scene(
             rim_rgb,
             rim_dir_x,
             rim_strength: rim_str,
+            ..Default::default()
         };
         render_modular_cutout_rig(&mut buf, W, H, &a.morty_rig, &m_state);
         render_modular_cutout_rig(&mut buf, W, H, &a.rick_rig, &r_state);

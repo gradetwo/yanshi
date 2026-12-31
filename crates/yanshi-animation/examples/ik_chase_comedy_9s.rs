@@ -143,6 +143,7 @@ fn translate_x_track(x0: f32, x1: f32, f0: f32, f1: f32) -> AnimTrack<Transform2
     };
     AnimTrack {
         default_value: mk(x0),
+        extrapolation: Default::default(),
         keyframes: vec![
             Keyframe::new(f0, mk(x0), Easing::Linear),
             Keyframe::new(f1, mk(x1), Easing::Linear),
