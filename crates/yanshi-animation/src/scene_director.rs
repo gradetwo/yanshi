@@ -12,14 +12,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::broadcast_cinema::{classify_phoneme_visemes_from_pcm, PhonemeViseme};
 use crate::camera::Camera2D;
-use crate::keyframe::{AnimTrack, Easing, Keyframe};
+use crate::keyframe::{AnimTrack, Easing, Keyframe, Transform2D};
+use crate::text_and_fx::LayerEffects;
 use crate::media::load_image_rgba;
 use crate::part_splitter::{
     auto_split_character_parts, build_sequenced_skinned_rig_project_ex, generate_facial_swap_frames,
     parse_action_sequence_spec, save_split_parts_to_dir, ActionSegment, CharacterProfile,
-    PartSplitConfig,
+    PartSplitConfig, RigActionPreset,
 };
-use crate::timeline::{AnimationProject, TrackKind};
+use crate::timeline::{
+    AnimationProject, BlendMode, ExposureMode, PostProcess, PostProcessKeyframe, Track, TrackKind,
+};
 
 /// 场景虚拟摄影机导演模式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +70,59 @@ fn default_true() -> bool {
     true
 }
 
+/// 电影级成片胶片/赛璐璐调色预设。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilmFinishPreset {
+    None,
+    Technicolor1940s,
+    InkWashScroll,
+    AnimeCel,
+}
+
+impl Default for FilmFinishPreset {
+    fn default() -> Self {
+        Self::Technicolor1940s
+    }
+}
+
+impl FilmFinishPreset {
+    pub fn to_post_process(self) -> PostProcess {
+        match self {
+            Self::None => PostProcess::default(),
+            Self::Technicolor1940s => PostProcess {
+                vignette_strength: 0.14,
+                vignette_softness: 0.65,
+                contrast: 1.04,
+                saturation: 1.05,
+                warmth: 0.05,
+                grain_strength: 0.022,
+                filmic_tone_map: true,
+                ..PostProcess::default()
+            },
+            Self::InkWashScroll => PostProcess {
+                vignette_strength: 0.18,
+                vignette_softness: 0.68,
+                contrast: 1.02,
+                saturation: 0.88,
+                warmth: 0.09,
+                grain_strength: 0.020,
+                ..PostProcess::default()
+            },
+            Self::AnimeCel => PostProcess {
+                vignette_strength: 0.08,
+                vignette_softness: 0.60,
+                contrast: 1.05,
+                saturation: 1.08,
+                bloom_strength: 0.12,
+                bloom_threshold: 0.78,
+                bloom_radius: 6,
+                ..PostProcess::default()
+            },
+        }
+    }
+}
+
 /// 多角色互动场景导演工程规格。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StudioSceneSpec {
@@ -80,11 +136,20 @@ pub struct StudioSceneSpec {
     pub fps: u32,
     #[serde(default)]
     pub bg_image_path: Option<String>,
+    /// 可选多平面前景视差层路径（如前景桌沿、门框、竹枝，自动以 1.32x 前景视差叠于最上层）。
+    #[serde(default)]
+    pub fg_image_path: Option<String>,
     #[serde(default)]
     pub camera_mode: CameraDirectorMode,
     /// 多角色最小防重叠间距（像素，默认 295.0，防止追逐时后方角色穿模叠到前方角色身上）。
     #[serde(default = "default_spacing")]
     pub min_actor_spacing_px: f32,
+    /// 是否自动在奔跑脚步/跳跃起落帧生成手绘赛璐璐扬尘特效（默认开启）。
+    #[serde(default = "default_true")]
+    pub fx_dust_puffs: bool,
+    /// 电影级成片调色与胶片颗粒预设（默认 `technicolor1940s`）。
+    #[serde(default)]
+    pub film_finish: FilmFinishPreset,
     pub actors: Vec<ActorRigSpec>,
 }
 
@@ -156,6 +221,53 @@ pub fn read_wav_mono_f32(path: &Path) -> Result<(Vec<f32>, u32), String> {
 pub fn extract_wav_visemes(wav_path: &Path, fps: u32) -> Result<Vec<PhonemeViseme>, String> {
     let (pcm, sr) = read_wav_mono_f32(wav_path)?;
     Ok(classify_phoneme_visemes_from_pcm(&pcm, sr, fps, 1))
+}
+
+/// 程序化生成手绘赛璐璐风格扬尘云团贴图（96x64 RGBA PNG，暖米白蓬松云团+暖赭底影）。
+pub fn write_cel_dust_puff_png(path: &Path) -> Result<(u32, u32), String> {
+    let (w, h) = (96usize, 64usize);
+    let mut buf = vec![0u8; w * h * 4];
+    // 4 overlapping soft puffs forming a classic MGM hand-drawn footstep dust cloud
+    let lobes: [(f32, f32, f32, f32); 4] = [
+        (30.0, 38.0, 18.0, 14.0),
+        (50.0, 31.0, 22.0, 18.0),
+        (69.0, 39.0, 17.0, 13.0),
+        (46.0, 42.0, 24.0, 13.0),
+    ];
+    for y in 0..h {
+        for x in 0..w {
+            let mut field = 0.0f32;
+            for &(cx, cy, rx, ry) in &lobes {
+                let dx = (x as f32 - cx) / rx;
+                let dy = (y as f32 - cy) / ry;
+                let d2 = dx * dx + dy * dy;
+                if d2 < 1.35 {
+                    let v = (1.0 - d2 / 1.35).powf(1.55);
+                    if v > field {
+                        field = v;
+                    }
+                }
+            }
+            if field > 0.03 {
+                // Soft cel-painted falloff with warm cream highlight top & warm taupe underside
+                let alpha = ((field * 1.45).clamp(0.0, 1.0) * 235.0) as u8;
+                let shade = ((y as f32 - 18.0) / 36.0).clamp(0.0, 1.0);
+                let rim = if field < 0.16 { 0.86 } else { 1.0 };
+                let r = ((250.0 - 32.0 * shade) * rim).clamp(0.0, 255.0) as u8;
+                let g = ((243.0 - 40.0 * shade) * rim).clamp(0.0, 255.0) as u8;
+                let b = ((226.0 - 46.0 * shade) * rim).clamp(0.0, 255.0) as u8;
+                let i = (y * w + x) * 4;
+                buf[i] = r;
+                buf[i + 1] = g;
+                buf[i + 2] = b;
+                buf[i + 3] = alpha;
+            }
+        }
+    }
+    let png = yanshi_render::png::encode_png(w as u32, h as u32, &buf)
+        .ok_or_else(|| "编码 fx_dust_puff.png 失败".to_string())?;
+    std::fs::write(path, png).map_err(|e| format!("写入 fx_dust_puff.png 失败: {e}"))?;
+    Ok((w as u32, h as u32))
 }
 
 /// 将 `StudioSceneSpec` 一键编排为完整的 `AnimationProject`。
@@ -328,6 +440,210 @@ pub fn build_multi_actor_studio_project(
         }
     }
 
+    // Collect per-actor contact dust puffs (Run strides + Jump takeoff/landing) & landing camera impact frames!
+    let mut landing_impact_frames: Vec<u32> = Vec::new();
+    if spec.fx_dust_puffs {
+        let dust_path = work_dir.join("fx_dust_puff.png");
+        let (dw, dh) = write_cel_dust_puff_png(&dust_path)?;
+        let dust_path_str = dust_path.to_string_lossy().to_string();
+        let mut puff_idx = 0usize;
+
+        for (idx, actor) in spec.actors.iter().enumerate() {
+            let rig_id = format!("rig_{}", actor.id);
+            let rig_track = match master_tracks.iter().find(|t| t.id == rig_id) {
+                Some(t) => t.clone(),
+                None => continue,
+            };
+            let segs = parse_action_sequence_spec(&actor.actions);
+            let z_base = 10 + (idx as i32) * 15;
+            let drift_dir = if actor.flip_x { 1.0f32 } else { -1.0f32 };
+            let mut cur_f = 0u32;
+            let mut spawn_events: Vec<(u32, f32)> = Vec::new();
+            for seg in &segs {
+                match seg.action {
+                    RigActionPreset::JumpAnticipate => {
+                        let takeoff_f = cur_f + 3;
+                        let land_f = cur_f + seg.duration_frames.saturating_sub(5);
+                        if takeoff_f < max_total_frames {
+                            spawn_events.push((takeoff_f, 0.85 * actor.scale));
+                        }
+                        if land_f < max_total_frames {
+                            spawn_events.push((land_f, 1.20 * actor.scale));
+                            landing_impact_frames.push(land_f);
+                        }
+                    }
+                    RigActionPreset::RunSprint => {
+                        let mut f = cur_f + 4;
+                        while f + 4 < cur_f + seg.duration_frames && f < max_total_frames {
+                            spawn_events.push((f, 0.72 * actor.scale));
+                            f += 10;
+                        }
+                    }
+                    _ => {}
+                }
+                cur_f += seg.duration_frames;
+            }
+
+            let loaded_w = load_image_rgba(&actor.image_path)
+                .map(|im| im.width as f32)
+                .unwrap_or(240.0);
+            for (spawn_f, smul) in spawn_events {
+                let tf = rig_track.transform.sample(spawn_f as f32);
+                let foot_x = tf.tx + loaded_w * actor.scale * 0.45;
+                let end_f = (spawn_f + 11).min(max_total_frames);
+                let k0 = Transform2D {
+                    tx: foot_x - dw as f32 * 0.5,
+                    ty: actor.ground_y - dh as f32 * 0.65,
+                    sx: 0.35 * smul,
+                    sy: 0.30 * smul,
+                    rot_deg: 0.0,
+                    opacity: 0.0,
+                    pivot_x: dw as f32 * 0.5,
+                    pivot_y: dh as f32 * 0.5,
+                    ..Transform2D::default()
+                };
+                let k1 = Transform2D {
+                    tx: k0.tx + drift_dir * 9.0,
+                    ty: k0.ty - 7.0,
+                    sx: 0.86 * smul,
+                    sy: 0.78 * smul,
+                    rot_deg: drift_dir * 6.0,
+                    opacity: 0.72,
+                    pivot_x: k0.pivot_x,
+                    pivot_y: k0.pivot_y,
+                    ..Transform2D::default()
+                };
+                let k2 = Transform2D {
+                    tx: k0.tx + drift_dir * 30.0,
+                    ty: k0.ty - 22.0,
+                    sx: 1.28 * smul,
+                    sy: 1.12 * smul,
+                    rot_deg: drift_dir * 16.0,
+                    opacity: 0.0,
+                    pivot_x: k0.pivot_x,
+                    pivot_y: k0.pivot_y,
+                    ..Transform2D::default()
+                };
+                master_tracks.push(Track {
+                    id: format!("fx_dust_{}_{}", actor.id, puff_idx),
+                    name: format!("脚步扬尘:{}:{}", actor.id, puff_idx),
+                    parent_id: None,
+                    z_index: z_base + 2,
+                    depth: 0.0,
+                    parallax_factor: 1.0,
+                    screen_space: false,
+                    blend_mode: BlendMode::SrcOver,
+                    exposure: ExposureMode::OnOnes,
+                    transform: AnimTrack::from_keyframes(
+                        k0,
+                        vec![
+                            Keyframe { frame: spawn_f as f32, value: k0, easing: Easing::EaseOutQuad },
+                            Keyframe { frame: (spawn_f + 2) as f32, value: k1, easing: Easing::EaseOutQuad },
+                            Keyframe { frame: end_f as f32, value: k2, easing: Easing::EaseOutQuad },
+                        ],
+                    ),
+                    visible: true,
+                    in_frame: Some(spawn_f),
+                    out_frame: Some(end_f),
+                    motion_path: None,
+                    reveal_mask: None,
+                    effects: LayerEffects::default(),
+                    oscillate: None,
+                    matte_track_id: None,
+                    matte_inverted: false,
+                    matte_feather_px: 0.0,
+                    matte_mode: Default::default(),
+                    time_remap: None,
+                    wind_warp: None,
+                    content: TrackKind::BitmapRgba {
+                        width: dw,
+                        height: dh,
+                        rgba_b64: String::new(),
+                        file_path: Some(dust_path_str.clone()),
+                        source_layer_id: None,
+                    },
+                });
+                puff_idx += 1;
+            }
+        }
+    }
+
+    // Optional multiplane foreground parallax layer (1.32x parallax above all characters)
+    if let Some(ref fg_path) = spec.fg_image_path {
+        let fg_img = load_image_rgba(fg_path)
+            .map_err(|e| format!("读取前景多平面图层失败: {e}"))?;
+        let sx = spec.width as f32 / fg_img.width.max(1) as f32;
+        let sy = spec.height as f32 / fg_img.height.max(1) as f32;
+        let fg_tf = Transform2D { sx, sy, ..Transform2D::default() };
+        master_tracks.push(Track {
+            id: "fg_multiplane".into(),
+            name: "多平面前景视差层".into(),
+            parent_id: None,
+            z_index: 200,
+            depth: 1.0,
+            parallax_factor: 1.32,
+            screen_space: false,
+            blend_mode: BlendMode::SrcOver,
+            exposure: ExposureMode::OnOnes,
+            transform: AnimTrack::constant(fg_tf),
+            visible: true,
+            in_frame: None,
+            out_frame: None,
+            motion_path: None,
+            reveal_mask: None,
+            effects: LayerEffects::default(),
+            oscillate: None,
+            matte_track_id: None,
+            matte_inverted: false,
+            matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
+            wind_warp: None,
+            content: TrackKind::BitmapRgba {
+                width: fg_img.width,
+                height: fg_img.height,
+                rgba_b64: String::new(),
+                file_path: Some(fg_path.clone()),
+                source_layer_id: None,
+            },
+        });
+    }
+
+    let base_pp = spec.film_finish.to_post_process();
+    let mut pp_keyframes: Vec<PostProcessKeyframe> = Vec::new();
+    if spec.film_finish != FilmFinishPreset::None && !landing_impact_frames.is_empty() {
+        landing_impact_frames.sort_unstable();
+        landing_impact_frames.dedup();
+        pp_keyframes.push(PostProcessKeyframe {
+            frame: 0.0,
+            value: base_pp,
+            easing: Easing::Linear,
+        });
+        for lf in landing_impact_frames {
+            let pre_f = lf.saturating_sub(1) as f32;
+            let impact_pp = PostProcess {
+                shake_amplitude: 4.2,
+                shake_frequency: 18.0,
+                ..base_pp
+            };
+            pp_keyframes.push(PostProcessKeyframe {
+                frame: pre_f,
+                value: base_pp,
+                easing: Easing::Linear,
+            });
+            pp_keyframes.push(PostProcessKeyframe {
+                frame: lf as f32,
+                value: impact_pp,
+                easing: Easing::EaseOutQuad,
+            });
+            pp_keyframes.push(PostProcessKeyframe {
+                frame: (lf + 5).min(max_total_frames) as f32,
+                value: base_pp,
+                easing: Easing::EaseOutQuad,
+            });
+        }
+    }
+
     let mut camera = Camera2D::centered(spec.width, spec.height);
     let cx0 = spec.width as f32 * 0.5;
     let cy0 = spec.height as f32 * 0.5;
@@ -372,8 +688,8 @@ pub fn build_multi_actor_studio_project(
         tracks: master_tracks,
         transitions: Vec::new(),
         markers: Vec::new(),
-        post_process: Default::default(),
-        post_process_keyframes: Vec::new(),
+        post_process: base_pp,
+        post_process_keyframes: pp_keyframes,
         variables: Default::default(),
     })
 }
@@ -415,5 +731,20 @@ mod tests {
         assert_eq!(visemes[2], PhonemeViseme::Mbp, "silence must map to Mbp");
         assert_ne!(visemes[16], PhonemeViseme::Mbp, "vowel tone must open mouth");
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn cel_dust_puff_png_and_film_finish_presets_work() {
+        let tmp = std::env::temp_dir().join("yanshi_test_dust_puff.png");
+        let (w, h) = write_cel_dust_puff_png(&tmp).expect("write dust puff");
+        assert_eq!((w, h), (96, 64));
+        let bytes = std::fs::read(&tmp).expect("read png");
+        assert!(bytes.len() > 200);
+        let _ = std::fs::remove_file(&tmp);
+
+        let pp = FilmFinishPreset::Technicolor1940s.to_post_process();
+        assert!(pp.vignette_strength > 0.1 && pp.grain_strength > 0.01 && pp.filmic_tone_map);
+        let pp_none = FilmFinishPreset::None.to_post_process();
+        assert_eq!(pp_none.vignette_strength, 0.0);
     }
 }

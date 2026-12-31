@@ -115,6 +115,7 @@ fn bg_track(id: &str, path: &str, tx0: f32, tx1: f32, ty0: f32, ty1: f32, s0: f3
         name: id.into(),
         z_index: 0,
         transform: AnimTrack {
+            extrapolation: Default::default(),
             default_value: mk(tx0, ty0, s0),
             keyframes: vec![
                 Keyframe::new(0.0, mk(tx0, ty0, s0), Easing::EaseInOutCubic),
@@ -162,6 +163,7 @@ fn ripple_ring(id: &str, z: i32, cx: f32, cy: f32, start_f: f32, dur_f: f32) -> 
         in_frame: Some(start_f as u32),
         out_frame: Some((start_f + dur_f) as u32),
         transform: AnimTrack {
+            extrapolation: Default::default(),
             default_value: mk(0.25, 0.0),
             keyframes: vec![
                 Keyframe::new(start_f, mk(0.28, 0.0), Easing::EaseOutCubic),

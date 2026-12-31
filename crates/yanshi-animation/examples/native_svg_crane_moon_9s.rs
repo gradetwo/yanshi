@@ -396,6 +396,7 @@ fn build_parallax_svg_scene(pan_x: f32, zoom_s0: f32, zoom_s1: f32) -> Vec<Track
                 tf1.sy = zoom_s1;
                 t.transform = AnimTrack {
                     default_value: tf0,
+                    extrapolation: Default::default(),
                     keyframes: vec![
                         Keyframe::new(0.0, tf0, Easing::EaseInOutCubic),
                         Keyframe::new((SHOT_FRAMES - 1) as f32, tf1, Easing::EaseInOutCubic),
@@ -408,6 +409,7 @@ fn build_parallax_svg_scene(pan_x: f32, zoom_s0: f32, zoom_s1: f32) -> Vec<Track
                 tf1.tx = pan_x * 0.25;
                 t.transform = AnimTrack {
                     default_value: tf0,
+                    extrapolation: Default::default(),
                     keyframes: vec![
                         Keyframe::new(0.0, tf0, Easing::EaseInOutCubic),
                         Keyframe::new((SHOT_FRAMES - 1) as f32, tf1, Easing::EaseInOutCubic),
@@ -420,6 +422,7 @@ fn build_parallax_svg_scene(pan_x: f32, zoom_s0: f32, zoom_s1: f32) -> Vec<Track
                 tf1.tx = -pan_x * 0.45;
                 t.transform = AnimTrack {
                     default_value: tf0,
+                    extrapolation: Default::default(),
                     keyframes: vec![
                         Keyframe::new(0.0, tf0, Easing::EaseInOutCubic),
                         Keyframe::new((SHOT_FRAMES - 1) as f32, tf1, Easing::EaseInOutCubic),
@@ -432,6 +435,7 @@ fn build_parallax_svg_scene(pan_x: f32, zoom_s0: f32, zoom_s1: f32) -> Vec<Track
                 tf1.tx = pan_x * 0.50;
                 t.transform = AnimTrack {
                     default_value: tf0,
+                    extrapolation: Default::default(),
                     keyframes: vec![
                         Keyframe::new(0.0, tf0, Easing::EaseInOutCubic),
                         Keyframe::new((SHOT_FRAMES - 1) as f32, tf1, Easing::EaseInOutCubic),
@@ -444,6 +448,7 @@ fn build_parallax_svg_scene(pan_x: f32, zoom_s0: f32, zoom_s1: f32) -> Vec<Track
                 tf1.tx = pan_x * 0.72;
                 t.transform = AnimTrack {
                     default_value: tf0,
+                    extrapolation: Default::default(),
                     keyframes: vec![
                         Keyframe::new(0.0, tf0, Easing::EaseInOutCubic),
                         Keyframe::new((SHOT_FRAMES - 1) as f32, tf1, Easing::EaseInOutCubic),
@@ -460,6 +465,7 @@ fn build_parallax_svg_scene(pan_x: f32, zoom_s0: f32, zoom_s1: f32) -> Vec<Track
                 tf1.rot_deg = -1.2;
                 t.transform = AnimTrack {
                     default_value: tf0,
+                    extrapolation: Default::default(),
                     keyframes: vec![
                         Keyframe::new(0.0, tf0, Easing::EaseInOutCubic),
                         Keyframe::new(36.0, tf_mid, Easing::EaseInOutCubic),

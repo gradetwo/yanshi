@@ -2216,7 +2216,11 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("height", Integer, false, "画布高（默认 720）"),
             param!("fps", Integer, false, "帧率（默认 24）"),
             param!("bg_image_path", String, false, "背景画作路径"),
+            param!("fg_image_path", String, false, "可选多平面前景视差层路径（1.32x 视差叠于最上层）"),
             param!("camera_mode", String, false, "摄影机导演模式：static_wide / follow_lead（默认）/ two_shot_zoom"),
+            param!("min_actor_spacing_px", Number, false, "多角色最小防重叠间距（像素，默认 295.0）"),
+            param!("fx_dust_puffs", Boolean, false, "是否在奔跑脚步与跳跃起落帧自动生成手绘赛璐璐扬尘（默认 true）"),
+            param!("film_finish", String, false, "成片胶片/赛璐璐调色预设：technicolor1940s（默认）/ ink_wash_scroll / anime_cel / none"),
             param!("actors", Array, true, "角色数组 [{id, image_path, profile?, flip_x?, start_x, ground_y, scale?, actions?, facial_acting?, audio_wav_path?}]"),
         ]),
     tool!("try_stroke", Core, false, "试一笔：算出这一笔的效果但**不写入文档**（不产生原子、不改 seq、不改文件）⇒ 看一眼满意再 commit", &[

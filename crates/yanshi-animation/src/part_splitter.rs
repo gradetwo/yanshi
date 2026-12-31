@@ -605,6 +605,82 @@ pub fn auto_split_character_parts(
         }
     }
 
+    // 3b. Universal Orphan-Speck Absorption across all 7 body-part labels:
+    // Reassign tiny disconnected islands (< 45px & < 15% of that part's main component) to their
+    // most frequent adjacent part label so zero stray specks detach during limb rotation (100% pixel conservation!).
+    {
+        let mut comp_vis = vec![false; w * h];
+        let mut per_label_comps: [Vec<Vec<usize>>; 8] = Default::default();
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let st = y * w + x;
+                let lbl = label[st];
+                if !fg[st] || lbl == 0 || lbl as usize >= 8 || comp_vis[st] {
+                    continue;
+                }
+                let mut q = VecDeque::new();
+                let mut comp = Vec::new();
+                comp_vis[st] = true;
+                q.push_back(st);
+                while let Some(cur) = q.pop_front() {
+                    comp.push(cur);
+                    let cx = cur % w;
+                    let cy = cur / w;
+                    for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+                        let nx = cx as isize + dx;
+                        let ny = cy as isize + dy;
+                        if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                            let ni = ny as usize * w + nx as usize;
+                            if fg[ni] && label[ni] == lbl && !comp_vis[ni] {
+                                comp_vis[ni] = true;
+                                q.push_back(ni);
+                            }
+                        }
+                    }
+                }
+                per_label_comps[lbl as usize].push(comp);
+            }
+        }
+        for lbl in 1usize..8 {
+            let comps = &per_label_comps[lbl];
+            if comps.len() <= 1 {
+                continue;
+            }
+            let max_sz = comps.iter().map(|c| c.len()).max().unwrap_or(0);
+            for comp in comps {
+                if comp.len() < 45 && comp.len() * 100 < max_sz * 15 {
+                    let mut neighbor_votes = [0usize; 8];
+                    for &pi in comp {
+                        let cx = pi % w;
+                        let cy = pi / w;
+                        for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+                            let nx = cx as isize + dx;
+                            let ny = cy as isize + dy;
+                            if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                                let nlbl = label[ny as usize * w + nx as usize] as usize;
+                                if nlbl > 0 && nlbl < 8 && nlbl != lbl {
+                                    neighbor_votes[nlbl] += 1;
+                                }
+                            }
+                        }
+                    }
+                    if let Some((best_lbl, &votes)) = neighbor_votes
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .max_by_key(|&(_, v)| v)
+                    {
+                        if votes > 0 {
+                            for &pi in comp {
+                                label[pi] = best_lbl as u8;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 4. Populate per-part RGBA buffers with seam-bleed overlap along inter-part boundaries!
     let roles = [
         PartRole::Head,

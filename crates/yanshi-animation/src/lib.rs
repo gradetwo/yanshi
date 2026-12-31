@@ -60,7 +60,8 @@ pub use heuristic_creative::{
     TimelapsePacingResult, KM8_PIGMENT_NAMES,
 };
 pub use scene_director::{
-    build_multi_actor_studio_project, extract_wav_visemes, read_wav_mono_f32, ActorRigSpec,
+    build_multi_actor_studio_project, extract_wav_visemes, read_wav_mono_f32,
+    write_cel_dust_puff_png, ActorRigSpec, FilmFinishPreset,
     CameraDirectorMode, StudioSceneSpec,
 };
 pub use part_splitter::{
