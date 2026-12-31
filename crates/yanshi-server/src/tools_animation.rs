@@ -6249,7 +6249,30 @@ pub(super) fn write_extract_painting_animation_assets(
         let action_preset = yanshi_animation::RigActionPreset::from_name(
             args.get("action").and_then(Value::as_str).unwrap_or("idle_wave"),
         );
-        let proj = if skinned_rig {
+        let seq_segs: Option<Vec<yanshi_animation::ActionSegment>> = args
+            .get("actions")
+            .and_then(|v| {
+                if let Some(s) = v.as_str() {
+                    let segs = yanshi_animation::parse_action_sequence_spec(s);
+                    if segs.is_empty() { None } else { Some(segs) }
+                } else {
+                    serde_json::from_value::<Vec<yanshi_animation::ActionSegment>>(v.clone()).ok().filter(|v| !v.is_empty())
+                }
+            });
+        let proj = if let Some(segs) = seq_segs {
+            yanshi_animation::build_sequenced_skinned_rig_project(
+                &format!("Action Blend Rig ({doc_key})"),
+                1280,
+                720,
+                24,
+                bg_image_path,
+                &metas,
+                260.0,
+                660.0 - (h as f32),
+                1.0,
+                &segs,
+            )
+        } else if skinned_rig {
             yanshi_animation::build_skinned_rig_project_with_action(
                 &format!("Auto-Split Skinned Rig ({doc_key})"),
                 1280,

@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use yanshi_animation::{
-    audit_animation_qc, auto_split_character_parts, build_articulated_rig_project, build_skinned_rig_project_with_action, RigActionPreset,
+    audit_animation_qc, auto_split_character_parts, build_articulated_rig_project, build_sequenced_skinned_rig_project, build_skinned_rig_project_with_action, parse_action_sequence_spec, RigActionPreset,
     extract_cel_grid_preserve_parts, extract_scene_layers, load_image_rgba, save_split_parts_to_dir,
     CharacterProfile, PartSplitConfig,
     auto_fix_manifest_hygiene, export_animation, run_preflight_heuristic_suite, export_shot_sequence, presets, run_manifest_preflight, AnimationEngine,
@@ -98,6 +98,7 @@ fn main() -> ExitCode {
         let mut bg_path: Option<String> = None;
         let mut demo_mp4: Option<PathBuf> = None;
         let mut action_preset = RigActionPreset::IdleWave;
+        let mut action_seq_spec: Option<String> = None;
         let mut j = 4;
         while j < args.len() {
             match args[j].as_str() {
@@ -119,6 +120,10 @@ fn main() -> ExitCode {
                 }
                 "--bg" => {
                     bg_path = args.get(j + 1).cloned();
+                    j += 2;
+                }
+                "--actions" => {
+                    action_seq_spec = args.get(j + 1).cloned();
                     j += 2;
                 }
                 "--action" => {
@@ -157,7 +162,21 @@ fn main() -> ExitCode {
         };
         let mut rendered_demo_path: Option<String> = None;
         if let Some(mp4_out) = demo_mp4 {
-            let proj = if skinned_mode {
+            let proj = if let Some(ref spec) = action_seq_spec {
+                let segs = parse_action_sequence_spec(spec);
+                build_sequenced_skinned_rig_project(
+                    "Yanshi Action Blend Sequencer Demo",
+                    1280,
+                    720,
+                    24,
+                    bg_path.as_deref(),
+                    &metas,
+                    260.0,
+                    660.0 - (loaded.height as f32),
+                    1.0,
+                    &segs,
+                )
+            } else if skinned_mode {
                 build_skinned_rig_project_with_action(
                     "Yanshi DQS Soft-Skinned Rig Demo",
                     1280,

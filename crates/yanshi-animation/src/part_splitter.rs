@@ -1695,6 +1695,438 @@ pub fn build_skinned_rig_project_with_action(
     }
 }
 
+/// 动作状态机单个动作段落（支持多动作无缝混合编排，如 `sneak -> jump -> run`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionSegment {
+    pub action: RigActionPreset,
+    /// 本段持续帧数（24fps 下 48 帧 = 2 秒）。
+    pub duration_frames: u32,
+    /// 与上一段的平滑过渡帧数（默认 6 帧，三次平滑插值，消除切动作瞬移）。
+    #[serde(default = "default_blend_frames")]
+    pub blend_frames: u32,
+}
+
+fn default_blend_frames() -> u32 {
+    6
+}
+
+/// 解析 CLI 简写动作序列字符串，例如 `"sneak:42,jump:36,run:42"`。
+#[must_use]
+pub fn parse_action_sequence_spec(spec: &str) -> Vec<ActionSegment> {
+    let mut out = Vec::new();
+    for token in spec.split(',') {
+        let tok = token.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        let mut it = tok.split(':');
+        let name = it.next().unwrap_or("idle_wave").trim();
+        let dur = it
+            .next()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(48)
+            .clamp(8, 2400);
+        let blend = it
+            .next()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(6)
+            .min(dur / 2);
+        out.push(ActionSegment {
+            action: RigActionPreset::from_name(name),
+            duration_frames: dur,
+            blend_frames: blend,
+        });
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ActionPoseSample {
+    torso_ang: f32,
+    torso_oy: f32,
+    torso_sx: f32,
+    torso_sy: f32,
+    head_ang: f32,
+    arm_r_0: f32,
+    arm_r_1: f32,
+    arm_l_0: f32,
+    arm_l_1: f32,
+    leg_l_th: f32,
+    leg_l_sh: f32,
+    leg_r_th: f32,
+    leg_r_sh: f32,
+    tail_0: f32,
+    tail_1: f32,
+    vx_per_frame: f32,
+    world_jump_y: f32,
+}
+
+impl ActionPoseSample {
+    fn lerp(self, other: Self, w: f32) -> Self {
+        let t = w.clamp(0.0, 1.0);
+        let m = |a: f32, b: f32| a + (b - a) * t;
+        Self {
+            torso_ang: m(self.torso_ang, other.torso_ang),
+            torso_oy: m(self.torso_oy, other.torso_oy),
+            torso_sx: m(self.torso_sx, other.torso_sx),
+            torso_sy: m(self.torso_sy, other.torso_sy),
+            head_ang: m(self.head_ang, other.head_ang),
+            arm_r_0: m(self.arm_r_0, other.arm_r_0),
+            arm_r_1: m(self.arm_r_1, other.arm_r_1),
+            arm_l_0: m(self.arm_l_0, other.arm_l_0),
+            arm_l_1: m(self.arm_l_1, other.arm_l_1),
+            leg_l_th: m(self.leg_l_th, other.leg_l_th),
+            leg_l_sh: m(self.leg_l_sh, other.leg_l_sh),
+            leg_r_th: m(self.leg_r_th, other.leg_r_th),
+            leg_r_sh: m(self.leg_r_sh, other.leg_r_sh),
+            tail_0: m(self.tail_0, other.tail_0),
+            tail_1: m(self.tail_1, other.tail_1),
+            vx_per_frame: m(self.vx_per_frame, other.vx_per_frame),
+            world_jump_y: m(self.world_jump_y, other.world_jump_y),
+        }
+    }
+}
+
+fn eval_action_pose(
+    action: RigActionPreset,
+    local_f: f32,
+    seg_dur: f32,
+    arm_r_base: f32,
+    arm_l_base: f32,
+    tail_base: f32,
+) -> ActionPoseSample {
+    let u = (local_f / seg_dur.max(1.0)).clamp(0.0, 1.0);
+    let (
+        torso_lean, torso_sway, freq_hz, bob_amp, head_amp,
+        ar1, ar2, al1, al2, th_amp, kn_amp, vx,
+    ) = match action {
+        RigActionPreset::IdleWave => (0.0f32, 2.5f32, 0.7f32, 4.0f32, 6.5f32, 14.0f32, 22.0f32, -8.0f32, -10.0f32, 4.0f32, 4.0f32, 0.0f32),
+        RigActionPreset::WalkCycle => (6.0, 3.5, 1.1, 9.0, 5.0, 22.0, 16.0, 22.0, 16.0, 28.0, 34.0, 3.6),
+        RigActionPreset::SneakTiptoe => (14.0, 5.0, 0.8, 13.0, 7.5, 18.0, 20.0, 18.0, 20.0, 36.0, 46.0, 2.4),
+        RigActionPreset::RunSprint => (18.0, 5.5, 1.8, 16.0, 6.0, 38.0, 28.0, 38.0, 28.0, 42.0, 52.0, 7.5),
+        RigActionPreset::JumpAnticipate => (0.0, 3.0, 0.6, 0.0, 9.0, 26.0, 20.0, -26.0, -20.0, 22.0, 38.0, 2.2),
+        RigActionPreset::TalkExpressive => (1.5, 3.0, 1.1, 4.5, 9.5, 20.0, 26.0, -14.0, -18.0, 3.0, 3.0, 0.0),
+    };
+
+    let ph = (local_f / 24.0) * std::f32::consts::TAU * freq_hz;
+    let (torso_oy, torso_sx, torso_sy, world_jump_y) = if action == RigActionPreset::JumpAnticipate {
+        if u < 0.24 {
+            let s = ((u / 0.24) * std::f32::consts::FRAC_PI_2).sin();
+            (16.0 * s, 1.0 + 0.14 * s, 1.0 - 0.18 * s, 0.0)
+        } else if u < 0.72 {
+            let arc = (((u - 0.24) / 0.48) * std::f32::consts::PI).sin();
+            (-10.0 * arc, 1.0 - 0.09 * arc, 1.0 + 0.13 * arc, -108.0 * arc)
+        } else {
+            let t = (u - 0.72) / 0.28;
+            let d = (1.0 - t) * (t * std::f32::consts::PI).sin();
+            (14.0 * d, 1.0 + 0.12 * d, 1.0 - 0.14 * d, 0.0)
+        }
+    } else if matches!(action, RigActionPreset::WalkCycle | RigActionPreset::SneakTiptoe | RigActionPreset::RunSprint) {
+        let p2 = (ph * 2.0).sin();
+        (-bob_amp * p2.abs(), 1.0 - 0.025 * p2, 1.0 + 0.030 * p2, 0.0)
+    } else {
+        let s = ph.sin();
+        (-bob_amp * s, 1.0 - 0.018 * s, 1.0 + 0.022 * s, 0.0)
+    };
+
+    let (leg_l_th, leg_l_sh, leg_r_th, leg_r_sh) = if action == RigActionPreset::JumpAnticipate {
+        if u < 0.24 {
+            let s = ((u / 0.24) * std::f32::consts::FRAC_PI_2).sin();
+            (90.0 - 24.0 * s, 42.0 * s, 90.0 - 24.0 * s, 42.0 * s)
+        } else if u < 0.72 {
+            let arc = (((u - 0.24) / 0.48) * std::f32::consts::PI).sin();
+            (90.0 + 18.0 * arc, 12.0 * arc, 90.0 + 18.0 * arc, 12.0 * arc)
+        } else {
+            let t = (u - 0.72) / 0.28;
+            let d = (1.0 - t) * (t * std::f32::consts::PI).sin();
+            (90.0 - 20.0 * d, 36.0 * d, 90.0 - 20.0 * d, 36.0 * d)
+        }
+    } else {
+        let ph_r = ph + std::f32::consts::PI;
+        (
+            90.0 - torso_lean * 0.4 - th_amp * ph.sin(),
+            kn_amp * (ph + 0.65).cos().max(0.0),
+            90.0 - torso_lean * 0.4 - th_amp * ph_r.sin(),
+            kn_amp * (ph_r + 0.65).cos().max(0.0),
+        )
+    };
+
+    ActionPoseSample {
+        torso_ang: torso_lean + torso_sway * ph.sin(),
+        torso_oy,
+        torso_sx,
+        torso_sy,
+        head_ang: -90.0 - torso_lean * 0.55 + head_amp * (ph + 0.35).sin(),
+        arm_r_0: arm_r_base + ar1 * (ph + std::f32::consts::PI).sin(),
+        arm_r_1: ar2 * (ph + std::f32::consts::PI - 0.85).sin(),
+        arm_l_0: arm_l_base + al1 * ph.sin(),
+        arm_l_1: al2 * (ph - 0.85).sin(),
+        leg_l_th,
+        leg_l_sh,
+        leg_r_th,
+        leg_r_sh,
+        tail_0: tail_base + 14.0 * (ph + 0.4).sin(),
+        tail_1: 22.0 * (ph - 0.45).sin(),
+        vx_per_frame: vx,
+        world_jump_y,
+    }
+}
+
+/// 导演级**多动作平滑混合状态机骨骼工程（Action Blend Sequencer）**：
+/// 将任意多个 `ActionSegment`（如 `sneak:42 -> jump:36 -> run:42`）在段落交界处以三次 Smoothstep
+/// 交叉混合全部 12 根 DQS 软蒙皮骨骼角度与挤压拉伸，同时连续积分世界水平位移 `tx`（零回跳、零瞬移）。
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn build_sequenced_skinned_rig_project(
+    title: &str,
+    canvas_w: u32,
+    canvas_h: u32,
+    fps: u32,
+    bg_image_path: Option<&str>,
+    metas: &[SplitPartMeta],
+    start_x: f32,
+    character_y: f32,
+    character_scale: f32,
+    segments: &[ActionSegment],
+) -> AnimationProject {
+    let segs: Vec<ActionSegment> = if segments.is_empty() {
+        vec![ActionSegment { action: RigActionPreset::IdleWave, duration_frames: 72, blend_frames: 6 }]
+    } else {
+        segments.to_vec()
+    };
+    let total_frames: u32 = segs.iter().map(|s| s.duration_frames.max(4)).sum();
+
+    let find_meta = |role: PartRole| metas.iter().find(|m| m.role == role);
+    let (tx0, ty0) = find_meta(PartRole::Torso).map(|m| (m.pivot_x, m.pivot_y)).unwrap_or((128.0, 145.0));
+
+    let limb_geom = |role: PartRole| -> (f32, f32, f32, f32, f32) {
+        if let Some(m) = find_meta(role) {
+            let cx = (m.bbox[0] + m.bbox[2]) as f32 * 0.5;
+            let cy = (m.bbox[1] + m.bbox[3]) as f32 * 0.5;
+            let dx = cx - m.pivot_x;
+            let dy = cy - m.pivot_y;
+            let full = (dx * dx + dy * dy).sqrt().max(18.0) * 1.35;
+            (m.pivot_x - tx0, m.pivot_y - ty0, (full * 0.52).max(10.0), (full * 0.48).max(10.0), dy.atan2(dx).to_degrees())
+        } else {
+            (0.0, 0.0, 16.0, 14.0, 0.0)
+        }
+    };
+    let (ar_lx, ar_ly, ar_s1, ar_s2, ar_base) = limb_geom(PartRole::ArmRight);
+    let (al_lx, al_ly, al_s1, al_s2, al_base) = limb_geom(PartRole::ArmLeft);
+    let (tl_lx, tl_ly, tl_s1, tl_s2, tl_base) = limb_geom(PartRole::Tail);
+
+    // Precompute segment start frames
+    let mut seg_starts = Vec::with_capacity(segs.len());
+    let mut acc_f = 0u32;
+    for s in &segs {
+        seg_starts.push(acc_f);
+        acc_f += s.duration_frames.max(4);
+    }
+
+    // Sample & smooth-blend every bone channel + continuous world (tx, ty) every 2 frames
+    let mut k_torso_ang = Vec::new();
+    let mut k_torso_oy = Vec::new();
+    let mut k_torso_sx = Vec::new();
+    let mut k_torso_sy = Vec::new();
+    let mut k_head_ang = Vec::new();
+    let mut k_ar0 = Vec::new();
+    let mut k_ar1 = Vec::new();
+    let mut k_al0 = Vec::new();
+    let mut k_al1 = Vec::new();
+    let mut k_ll_th = Vec::new();
+    let mut k_ll_sh = Vec::new();
+    let mut k_lr_th = Vec::new();
+    let mut k_lr_sh = Vec::new();
+    let mut k_tl0 = Vec::new();
+    let mut k_tl1 = Vec::new();
+    let mut k_root_tf = Vec::new();
+
+    let mut cur_world_x = start_x;
+    for f in (0..=total_frames).step_by(2) {
+        // Locate active segment
+        let mut si = segs.len() - 1;
+        for (idx, &st) in seg_starts.iter().enumerate() {
+            if f >= st && f < st + segs[idx].duration_frames.max(4) {
+                si = idx;
+                break;
+            }
+        }
+        let seg = segs[si];
+        let local_f = (f.saturating_sub(seg_starts[si])) as f32;
+        let seg_dur = seg.duration_frames.max(4) as f32;
+        let mut pose = eval_action_pose(seg.action, local_f, seg_dur, ar_base, al_base, tl_base);
+
+        // Smooth cubic cross-fade from previous segment's end pose during blend_frames!
+        if si > 0 && seg.blend_frames > 0 && local_f < seg.blend_frames as f32 {
+            let prev = segs[si - 1];
+            let prev_end = eval_action_pose(
+                prev.action,
+                prev.duration_frames.max(4) as f32,
+                prev.duration_frames.max(4) as f32,
+                ar_base, al_base, tl_base,
+            );
+            let t = (local_f / seg.blend_frames as f32).clamp(0.0, 1.0);
+            let smooth = t * t * (3.0 - 2.0 * t);
+            pose = prev_end.lerp(pose, smooth);
+        }
+
+        if f > 0 {
+            cur_world_x += pose.vx_per_frame * 2.0;
+        }
+        let ff = f as f32;
+        k_torso_ang.push(Keyframe { frame: ff, value: pose.torso_ang, easing: Easing::Linear });
+        k_torso_oy.push(Keyframe { frame: ff, value: pose.torso_oy, easing: Easing::Linear });
+        k_torso_sx.push(Keyframe { frame: ff, value: pose.torso_sx, easing: Easing::Linear });
+        k_torso_sy.push(Keyframe { frame: ff, value: pose.torso_sy, easing: Easing::Linear });
+        k_head_ang.push(Keyframe { frame: ff, value: pose.head_ang, easing: Easing::Linear });
+        k_ar0.push(Keyframe { frame: ff, value: pose.arm_r_0, easing: Easing::Linear });
+        k_ar1.push(Keyframe { frame: ff, value: pose.arm_r_1, easing: Easing::Linear });
+        k_al0.push(Keyframe { frame: ff, value: pose.arm_l_0, easing: Easing::Linear });
+        k_al1.push(Keyframe { frame: ff, value: pose.arm_l_1, easing: Easing::Linear });
+        k_ll_th.push(Keyframe { frame: ff, value: pose.leg_l_th, easing: Easing::Linear });
+        k_ll_sh.push(Keyframe { frame: ff, value: pose.leg_l_sh, easing: Easing::Linear });
+        k_lr_th.push(Keyframe { frame: ff, value: pose.leg_r_th, easing: Easing::Linear });
+        k_lr_sh.push(Keyframe { frame: ff, value: pose.leg_r_sh, easing: Easing::Linear });
+        k_tl0.push(Keyframe { frame: ff, value: pose.tail_0, easing: Easing::Linear });
+        k_tl1.push(Keyframe { frame: ff, value: pose.tail_1, easing: Easing::Linear });
+        k_root_tf.push(Keyframe {
+            frame: ff,
+            value: Transform2D {
+                tx: cur_world_x,
+                ty: character_y + pose.world_jump_y,
+                sx: character_scale,
+                sy: character_scale,
+                ..Default::default()
+            },
+            easing: Easing::Linear,
+        });
+    }
+
+    let mut bones = vec![BoneDef {
+        id: "torso".into(), parent: None, local_x: tx0, local_y: ty0, length: 36.0,
+        angle_deg: AnimTrack::from_keyframes(0.0, k_torso_ang), rest_angle_deg: Some(0.0),
+        offset_y: Some(AnimTrack::from_keyframes(0.0, k_torso_oy)),
+        scale_x: Some(AnimTrack::from_keyframes(1.0, k_torso_sx)),
+        scale_y: Some(AnimTrack::from_keyframes(1.0, k_torso_sy)),
+        ..Default::default()
+    }];
+
+    if let Some(hm) = find_meta(PartRole::Head) {
+        bones.push(BoneDef {
+            id: "head".into(), parent: Some("torso".into()),
+            local_x: hm.pivot_x - tx0, local_y: hm.pivot_y - ty0,
+            length: ((hm.bbox[3].saturating_sub(hm.bbox[1])) as f32 * 0.65).max(24.0),
+            angle_deg: AnimTrack::from_keyframes(-90.0, k_head_ang), rest_angle_deg: Some(-90.0),
+            ..Default::default()
+        });
+    }
+    if find_meta(PartRole::ArmRight).is_some() {
+        bones.push(BoneDef { id: "arm_r_0".into(), parent: Some("torso".into()), local_x: ar_lx, local_y: ar_ly, length: ar_s1, angle_deg: AnimTrack::from_keyframes(ar_base, k_ar0), rest_angle_deg: Some(ar_base), ..Default::default() });
+        bones.push(BoneDef { id: "arm_r_1".into(), parent: Some("arm_r_0".into()), local_x: ar_s1, local_y: 0.0, length: ar_s2, angle_deg: AnimTrack::from_keyframes(0.0, k_ar1), rest_angle_deg: Some(0.0), ..Default::default() });
+    }
+    if find_meta(PartRole::ArmLeft).is_some() {
+        bones.push(BoneDef { id: "arm_l_0".into(), parent: Some("torso".into()), local_x: al_lx, local_y: al_ly, length: al_s1, angle_deg: AnimTrack::from_keyframes(al_base, k_al0), rest_angle_deg: Some(al_base), ..Default::default() });
+        bones.push(BoneDef { id: "arm_l_1".into(), parent: Some("arm_l_0".into()), local_x: al_s1, local_y: 0.0, length: al_s2, angle_deg: AnimTrack::from_keyframes(0.0, k_al1), rest_angle_deg: Some(0.0), ..Default::default() });
+    }
+    if find_meta(PartRole::Tail).is_some() {
+        bones.push(BoneDef {
+            id: "tail_0".into(), parent: Some("torso".into()), local_x: tl_lx, local_y: tl_ly, length: tl_s1,
+            angle_deg: AnimTrack::from_keyframes(tl_base, k_tl0), rest_angle_deg: Some(tl_base),
+            spring: Some(SpringBoneConfig { stiffness: 32.0, damping: 4.0, gravity_y: 3.0, wind_x: 24.0, wind_hz: 2.2, max_angle_deg: 40.0, seed: 17 }),
+            ..Default::default()
+        });
+        bones.push(BoneDef {
+            id: "tail_1".into(), parent: Some("tail_0".into()), local_x: tl_s1, local_y: 0.0, length: tl_s2,
+            angle_deg: AnimTrack::from_keyframes(0.0, k_tl1), rest_angle_deg: Some(0.0),
+            spring: Some(SpringBoneConfig { stiffness: 24.0, damping: 3.2, gravity_y: 4.0, wind_x: 34.0, wind_hz: 2.5, max_angle_deg: 52.0, seed: 31 }),
+            ..Default::default()
+        });
+    }
+    if let Some(m) = find_meta(PartRole::LegLeft) {
+        let lh = ((m.bbox[3].saturating_sub(m.bbox[1])) as f32).max(24.0);
+        let s1 = (lh * 0.52).max(12.0);
+        bones.push(BoneDef { id: "leg_l_thigh".into(), parent: Some("torso".into()), local_x: m.pivot_x - tx0, local_y: m.pivot_y - ty0, length: s1, angle_deg: AnimTrack::from_keyframes(90.0, k_ll_th), rest_angle_deg: Some(90.0), ..Default::default() });
+        bones.push(BoneDef { id: "leg_l_shin".into(), parent: Some("leg_l_thigh".into()), local_x: s1, local_y: 0.0, length: (lh * 0.48).max(12.0), angle_deg: AnimTrack::from_keyframes(0.0, k_ll_sh), rest_angle_deg: Some(0.0), ..Default::default() });
+    }
+    if let Some(m) = find_meta(PartRole::LegRight) {
+        let lh = ((m.bbox[3].saturating_sub(m.bbox[1])) as f32).max(24.0);
+        let s1 = (lh * 0.52).max(12.0);
+        bones.push(BoneDef { id: "leg_r_thigh".into(), parent: Some("torso".into()), local_x: m.pivot_x - tx0, local_y: m.pivot_y - ty0, length: s1, angle_deg: AnimTrack::from_keyframes(90.0, k_lr_th), rest_angle_deg: Some(90.0), ..Default::default() });
+        bones.push(BoneDef { id: "leg_r_shin".into(), parent: Some("leg_r_thigh".into()), local_x: s1, local_y: 0.0, length: (lh * 0.48).max(12.0), angle_deg: AnimTrack::from_keyframes(0.0, k_lr_sh), rest_angle_deg: Some(0.0), ..Default::default() });
+    }
+
+    let mut sorted_metas: Vec<&SplitPartMeta> = metas.iter().collect();
+    sorted_metas.sort_by_key(|m| m.z_index);
+    let mut attachments = Vec::new();
+    for m in sorted_metas {
+        let Some(ref path) = m.file_path else { continue };
+        let (owner_bone, bone_ids): (&str, Vec<String>) = match m.role {
+            PartRole::Torso => ("torso", vec!["torso".into()]),
+            PartRole::Head | PartRole::Eyes | PartRole::Mouth => ("head", vec!["head".into()]),
+            PartRole::ArmRight => ("arm_r_0", vec!["torso".into(), "arm_r_0".into(), "arm_r_1".into()]),
+            PartRole::ArmLeft => ("arm_l_0", vec!["torso".into(), "arm_l_0".into(), "arm_l_1".into()]),
+            PartRole::Tail => ("tail_0", vec!["torso".into(), "tail_0".into(), "tail_1".into()]),
+            PartRole::LegLeft => ("leg_l_thigh", vec!["torso".into(), "leg_l_thigh".into(), "leg_l_shin".into()]),
+            PartRole::LegRight => ("leg_r_thigh", vec!["torso".into(), "leg_r_thigh".into(), "leg_r_shin".into()]),
+        };
+        if !bones.iter().any(|b| b.id == owner_bone) { continue; }
+        attachments.push(BoneAttachment {
+            bone_id: owner_bone.into(), z_order: m.z_index, z_order_track: None,
+            visual: BoneAttachmentShape::TexturedMesh {
+                file_path: Some(path.clone()), rgba_b64: None, width: 0, height: 0,
+                bone_ids, x: 0.0, y: 0.0, scale_x: 1.0, scale_y: 1.0,
+                grid_cols: 14, grid_rows: 14, weight_falloff: 2.2, max_influences: 3,
+                custom_mesh: None, preserve_volume: true, frame_texture_paths: Vec::new(),
+            },
+        });
+    }
+
+    let rig = Rig2D {
+        bones, attachments,
+        ik_constraints: Vec::new(), fabrik_constraints: Vec::new(),
+        foot_locks: Vec::new(), pose_layers: Vec::new(), pose_library: Default::default(),
+    };
+
+    let mut tracks = Vec::new();
+    if let Some(bg_p) = bg_image_path {
+        tracks.push(Track {
+            id: "bg_scene".into(), name: "背景画作".into(), parent_id: None,
+            z_index: 0, depth: 0.0, parallax_factor: 0.85, screen_space: false,
+            blend_mode: BlendMode::SrcOver, exposure: ExposureMode::OnOnes,
+            transform: AnimTrack::constant(Transform2D::default()), visible: true,
+            in_frame: None, out_frame: None, motion_path: None, reveal_mask: None,
+            effects: LayerEffects::default(), oscillate: None, matte_track_id: None,
+            matte_inverted: false, matte_feather_px: 0.0, matte_mode: Default::default(),
+            time_remap: None, wind_warp: None,
+            content: TrackKind::BitmapRgba {
+                width: canvas_w, height: canvas_h, rgba_b64: String::new(),
+                file_path: Some(bg_p.to_string()), source_layer_id: None,
+            },
+        });
+    }
+
+    tracks.push(Track {
+        id: "hero_sequenced_rig".into(), name: "动作状态机软蒙皮角色".into(), parent_id: None,
+        z_index: 20, depth: 0.0, parallax_factor: 1.0, screen_space: false,
+        blend_mode: BlendMode::SrcOver, exposure: ExposureMode::OnTwos,
+        transform: AnimTrack::from_keyframes(Transform2D { tx: start_x, ty: character_y, sx: character_scale, sy: character_scale, ..Default::default() }, k_root_tf),
+        visible: true, in_frame: None, out_frame: None, motion_path: None, reveal_mask: None,
+        effects: LayerEffects::default(), oscillate: None, matte_track_id: None,
+        matte_inverted: false, matte_feather_px: 0.0, matte_mode: Default::default(),
+        time_remap: None, wind_warp: None,
+        content: TrackKind::Rigged { canvas_w: 360, canvas_h: 360, rig },
+    });
+
+    AnimationProject {
+        title: title.into(), width: canvas_w, height: canvas_h, fps, total_frames,
+        background_rgba: [248, 244, 236, 255], paper_lock: PaperLockMode::None,
+        paper_grain_strength: 0.0, camera: Camera2D::centered(canvas_w, canvas_h),
+        tracks, transitions: Vec::new(), markers: Vec::new(),
+        post_process: Default::default(), post_process_keyframes: Vec::new(),
+        variables: Default::default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1762,5 +2194,18 @@ mod tests {
         assert!(manifest.objects[1].z_index > manifest.objects[0].z_index);
         assert!(manifest.objects[1].parallax_factor > manifest.objects[0].parallax_factor);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn action_blend_sequencer_accumulates_continuous_world_x_across_segments() {
+        let segs = parse_action_sequence_spec("sneak:40,jump:32,run:40");
+        assert_eq!(segs.len(), 3);
+        let proj = build_sequenced_skinned_rig_project("SeqTest", 1280, 720, 24, None, &[], 200.0, 420.0, 1.0, &segs);
+        assert_eq!(proj.total_frames, 112);
+        let t0 = proj.tracks[0].transform.sample(0.0);
+        let t1 = proj.tracks[0].transform.sample(40.0);
+        let t2 = proj.tracks[0].transform.sample(112.0);
+        assert!(t1.tx > t0.tx + 50.0, "sneak should move forward smoothly");
+        assert!(t2.tx > t1.tx + 200.0, "jump+run should continue monotonically without reset");
     }
 }
