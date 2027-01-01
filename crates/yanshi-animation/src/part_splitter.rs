@@ -763,8 +763,8 @@ pub fn auto_split_character_parts(
                 let mut seen_mask = 1u16 << (lbl as u16);
                 let hb = (bleed / 2).max(1);
                 let rings: [(&[(isize, isize)], u16); 2] = [
-                    (&[(-hb, 0), (hb, 0), (0, -hb), (0, hb)], 224),
-                    (&[(-bleed, 0), (bleed, 0), (0, -bleed), (0, bleed)], 96),
+                    (&[(-hb, 0), (hb, 0), (0, -hb), (0, hb)], 255),
+                    (&[(-bleed, 0), (bleed, 0), (0, -bleed), (0, bleed)], 235),
                 ];
                 for &(offsets, alpha_scale) in &rings {
                     for &(ox, oy) in offsets {
@@ -772,10 +772,12 @@ pub fn auto_split_character_parts(
                         let ny = y as isize + oy;
                         if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
                             let nlbl = label[ny as usize * w + nx as usize];
-                            if nlbl != 0 && (seen_mask & (1u16 << (nlbl as u16))) == 0 {
+                            if nlbl != 0 && nlbl != L_TAIL && (seen_mask & (1u16 << (nlbl as u16))) == 0 {
                                 seen_mask |= 1u16 << (nlbl as u16);
                                 if let Some(nslot) = role_to_slot(nlbl) {
-                                    let a = ((clean[idx + 3] as u16 * alpha_scale) >> 8) as u8;
+                                    // Keep Torso & Leg/Arm interior joint caps solid opaque so limbs bend without tearing!
+                                    let eff_scale = if nlbl == L_TORSO || lbl == L_TORSO { 255 } else { alpha_scale };
+                                    let a = ((clean[idx + 3] as u16 * eff_scale) >> 8) as u8;
                                     if a > bufs[nslot][idx + 3] {
                                         bufs[nslot][idx] = clean[idx];
                                         bufs[nslot][idx + 1] = clean[idx + 1];
@@ -1777,7 +1779,7 @@ pub fn build_skinned_rig_project_with_action(
             visual: BoneAttachmentShape::TexturedMesh {
                 file_path: Some(path.clone()), rgba_b64: None, width: 0, height: 0,
                 bone_ids, x: 0.0, y: 0.0, scale_x: 1.0, scale_y: 1.0,
-                grid_cols: 14, grid_rows: 14, weight_falloff: 2.2, max_influences: 3,
+                grid_cols: 28, grid_rows: 28, weight_falloff: 2.8, max_influences: 3,
                 custom_mesh: None, preserve_volume: true, frame_texture_paths: Vec::new(),
             },
         });
@@ -2720,7 +2722,7 @@ pub fn build_sequenced_skinned_rig_project_ex(
             visual: BoneAttachmentShape::TexturedMesh {
                 file_path: Some(path.clone()), rgba_b64: None, width: 0, height: 0,
                 bone_ids, x: 0.0, y: 0.0, scale_x: 1.0, scale_y: 1.0,
-                grid_cols: 14, grid_rows: 14, weight_falloff: 2.2, max_influences: 3,
+                grid_cols: 28, grid_rows: 28, weight_falloff: 2.8, max_influences: 3,
                 custom_mesh: None, preserve_volume: true,
                 frame_texture_paths: if m.role == PartRole::Head {
                     if let Some(fac) = facial {
