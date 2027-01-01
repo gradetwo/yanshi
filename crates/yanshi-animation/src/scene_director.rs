@@ -104,6 +104,44 @@ pub struct ActorRigSpec {
     /// 是否生成地面接触阴影（默认 `true`；飞鸟/仙鹤/空中浮物设为 `false` 避免空中出现黑影！）。
     #[serde(default = "default_true")]
     pub cast_shadow: bool,
+    /// 可选自定义景深图层顺序（如远景飞鹤设为 `5` 置于近景人物 `20` 之后，防止远景物体叠到主角头上）。
+    #[serde(default)]
+    pub z_layer: Option<i32>,
+}
+
+/// 2D 地形起伏与透视景深缩放路径点（让角色沿拱桥、山路、楼梯真实起伏并随景深自动近大远小！）。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct GroundWaypoint {
+    pub x: f32,
+    pub y: f32,
+    /// 透视景深缩放倍率（默认 `1.0`；前景 `>1.0` 更大，远景 `<1.0` 更小）。
+    #[serde(default = "default_scale")]
+    pub scale_mul: f32,
+}
+
+/// 按水平坐标 `x` 平滑插值地形高度 `ground_y` 与透视景深缩放 `scale_mul`。
+pub fn sample_ground_profile(profile: &[GroundWaypoint], x: f32, fallback_y: f32) -> (f32, f32) {
+    if profile.is_empty() {
+        return (fallback_y, 1.0);
+    }
+    if x <= profile[0].x {
+        return (profile[0].y, profile[0].scale_mul);
+    }
+    let last = profile[profile.len() - 1];
+    if x >= last.x {
+        return (last.y, last.scale_mul);
+    }
+    for w in profile.windows(2) {
+        if x >= w[0].x && x <= w[1].x {
+            let u = ((x - w[0].x) / (w[1].x - w[0].x).max(1e-4)).clamp(0.0, 1.0);
+            let s = u * u * (3.0 - 2.0 * u);
+            return (
+                w[0].y + (w[1].y - w[0].y) * s,
+                w[0].scale_mul + (w[1].scale_mul - w[0].scale_mul) * s,
+            );
+        }
+    }
+    (last.y, last.scale_mul)
 }
 
 /// 单个动作专属的高帧数原画表规格（如 8 帧 2×4 完整左右腿交替奔跑周期）。
@@ -247,6 +285,9 @@ pub struct StudioSceneSpec {
     /// 可选舞台可行走水平安全区间 `[min_x, max_x]`（防止角色跑出画面或穿入背景道具如水泥管/书桌）。
     #[serde(default)]
     pub walkable_x_range: Option<[f32; 2]>,
+    /// 可选地形起伏与透视景深曲线（按 `x` 升序排列的 `[{x, y, scale_mul}]`；启用后所有接地角色与阴影自动贴合拱桥/山坡起伏并近大远小！）。
+    #[serde(default)]
+    pub ground_profile: Vec<GroundWaypoint>,
     pub actors: Vec<ActorRigSpec>,
 }
 
@@ -761,7 +802,7 @@ pub fn build_multi_actor_studio_project(
     };
 
     for (idx, actor) in spec.actors.iter().enumerate() {
-        let z_base = 10 + (idx as i32) * 15;
+        let z_base = actor.z_layer.unwrap_or(10 + (idx as i32) * 15);
         let segs: Vec<ActionSegment> = parse_action_sequence_spec(&actor.actions);
         let actor_dir = work_dir.join(format!("actor_{}_{}", idx, actor.id));
         std::fs::create_dir_all(&actor_dir).map_err(|e| format!("创建角色目录失败: {e}"))?;
@@ -945,8 +986,6 @@ pub fn build_multi_actor_studio_project(
             let mut tf_kfs = Vec::with_capacity(actor_total_f as usize + 1);
             let mut sh_kfs = Vec::with_capacity(actor_total_f as usize + 1);
             let mut cur_x = actor.start_x;
-            let foot_offset_y = calibrated_foot_y * actor.scale;
-            let base_y = actor.ground_y - foot_offset_y;
 
             let mut seg_starts = Vec::with_capacity(segs.len());
             let mut acc = 0u32;
@@ -1017,26 +1056,35 @@ pub fn build_multi_actor_studio_project(
                 };
                 if f > 0 { cur_x += vx * actor.scale; }
 
+                // Sample terrain elevation & perspective depth scale along ground_profile (for arched bridges/paths!)
+                let foot_center_x = cur_x + calibrated_cx * actor.scale;
+                let (dyn_gy, depth_mul) = if actor.cast_shadow && !spec.ground_profile.is_empty() {
+                    sample_ground_profile(&spec.ground_profile, foot_center_x, actor.ground_y)
+                } else {
+                    (actor.ground_y, 1.0)
+                };
+                let eff_scale = actor.scale * depth_mul;
+                let dyn_base_y = dyn_gy - calibrated_foot_y * eff_scale;
                 // Subtle organic breath/bounce scale (zero mesh distortion!)
                 let (sx_b, sy_b) = if seg.action == RigActionPreset::JumpAnticipate && u < 0.22 {
-                    (actor.scale * 1.04, actor.scale * 0.95)
+                    (eff_scale * 1.04, eff_scale * 0.95)
                 } else {
-                    (actor.scale, actor.scale)
+                    (eff_scale, eff_scale)
                 };
                 tf_kfs.push(Keyframe {
                     frame: f as f32,
                     value: Transform2D {
-                        tx: cur_x, ty: base_y + jump_y, sx: sx_b, sy: sy_b, ..Transform2D::default()
+                        tx: cur_x, ty: dyn_base_y + jump_y * depth_mul, sx: sx_b, sy: sy_b, ..Transform2D::default()
                     },
                     easing: Easing::Linear,
                 });
                 let air_t = (-jump_y / 110.0).clamp(0.0, 1.0);
-                let sh_sc = (1.0 - 0.42 * air_t) * actor.scale;
+                let sh_sc = (1.0 - 0.42 * air_t) * eff_scale;
                 sh_kfs.push(Keyframe {
                     frame: f as f32,
                     value: Transform2D {
-                        tx: cur_x + (cell_px as f32 * 0.5 - 80.0) * actor.scale,
-                        ty: actor.ground_y - 30.0 * sh_sc,
+                        tx: cur_x + calibrated_cx * eff_scale - 80.0,
+                        ty: dyn_gy - 30.0,
                         sx: sh_sc, sy: sh_sc * 0.75,
                         opacity: 1.0 - 0.45 * air_t,
                         pivot_x: 80.0, pivot_y: 30.0,
@@ -2322,7 +2370,7 @@ mod tests {
             focus_actor_id: None,
             color_harmony_strength: 0.10,
             cel_cadence: CelCadence::OnTwos,
-            walkable_x_range: None,
+            walkable_x_range: None, ground_profile: Vec::new(),
             actors: vec![ActorRigSpec {
                 id: "hero".into(),
                 image_path: String::new(),
@@ -2339,7 +2387,7 @@ mod tests {
                 cel_cols: 4,
                 cel_hold: 0,
                 action_cel_sheets: HashMap::new(),
-                cast_shadow: true,
+                cast_shadow: true, z_layer: None,
             }],
         };
         let evs = synthesize_scene_foley_wav(&spec, 72, None, &fw).expect("foley wav");
@@ -2380,7 +2428,7 @@ mod tests {
             focus_actor_id: None,
             color_harmony_strength: 0.10,
             cel_cadence: CelCadence::OnTwos,
-            walkable_x_range: None,
+            walkable_x_range: None, ground_profile: Vec::new(),
             actors: vec![],
         };
         let ep = TvEpisodeSpec {
@@ -2442,12 +2490,12 @@ mod tests {
             min_actor_spacing_px: 295.0, fx_dust_puffs: true, fx_speed_lines: true,
             fx_action_sparks: true, fx_sweat_drops: true, film_finish: FilmFinishPreset::AnimeCel,
             focus_actor_id: None, color_harmony_strength: 0.04, cel_cadence: CelCadence::Auto,
-            walkable_x_range: Some([20.0, 680.0]),
+            walkable_x_range: Some([20.0, 680.0]), ground_profile: Vec::new(),
             actors: vec![ActorRigSpec {
                 id: "hero".into(), image_path: String::new(), profile: CharacterProfile::CartoonMascot,
                 flip_x: false, start_x: 100.0, ground_y: 690.0, scale: 1.0, actions: "run:24".into(),
                 facial_acting: false, audio_wav_path: None, cel_sheet_path: None,
-                cel_rows: 4, cel_cols: 4, cel_hold: 0, action_cel_sheets: HashMap::new(), cast_shadow: true,
+                cel_rows: 4, cel_cols: 4, cel_hold: 0, action_cel_sheets: HashMap::new(), cast_shadow: true, z_layer: None,
             }],
         };
         let bad_ep = TvEpisodeSpec {
@@ -2470,5 +2518,21 @@ mod tests {
         }], ..bad_ep };
         let qc_ok = audit_tv_episode_qc(&ok_ep, &[24], 0, None);
         assert!(qc_ok.passed, "Clean ground_y=638 should pass Shift-Left QC: {:?}", qc_ok.warnings);
+    }
+
+    #[test]
+    fn ground_profile_interpolates_bridge_arch_elevation_and_perspective_depth_scale() {
+        let bridge = vec![
+            GroundWaypoint { x: 200.0, y: 610.0, scale_mul: 1.10 },
+            GroundWaypoint { x: 750.0, y: 470.0, scale_mul: 0.76 },
+            GroundWaypoint { x: 1000.0, y: 550.0, scale_mul: 0.84 },
+        ];
+        let (y_fg, s_fg) = sample_ground_profile(&bridge, 200.0, 600.0);
+        let (y_top, s_top) = sample_ground_profile(&bridge, 750.0, 600.0);
+        let (y_mid, s_mid) = sample_ground_profile(&bridge, 475.0, 600.0);
+        assert!((y_fg - 610.0).abs() < 0.1 && (s_fg - 1.10).abs() < 0.01);
+        assert!((y_top - 470.0).abs() < 0.1 && (s_top - 0.76).abs() < 0.01);
+        assert!(y_mid < y_fg && y_mid > y_top, "midpoint must climb smoothly along bridge arch: {y_mid}");
+        assert!(s_mid < s_fg && s_mid > s_top, "scale must shrink smoothly with perspective depth: {s_mid}");
     }
 }
