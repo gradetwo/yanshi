@@ -231,9 +231,12 @@ pub struct StudioSceneSpec {
     /// 电视摄影环境色融合强度（0.0=关闭，默认 0.10：自动采样背景环境光色温并柔和融入角色赛璐璐像素，保护深色墨线）。
     #[serde(default = "default_color_harmony")]
     pub color_harmony_strength: f32,
-    /// 角色拍数节奏（默认 `on_twos` 电视动画一拍二，同时摄影机与扬尘/速度线特效保持 `on_ones` 丝滑运动）。
+    /// 角色拍数节奏（默认 `auto`：高速冲刺/跳跃自动切一拍一，其余一拍二；摄影机与特效恒为一拍一）。
     #[serde(default)]
     pub cel_cadence: CelCadence,
+    /// 可选舞台可行走水平安全区间 `[min_x, max_x]`（防止角色跑出画面或穿入背景道具如水泥管/书桌）。
+    #[serde(default)]
+    pub walkable_x_range: Option<[f32; 2]>,
     pub actors: Vec<ActorRigSpec>,
 }
 
@@ -669,6 +672,63 @@ pub fn apply_env_color_harmony(rgba: &mut [u8], bg_rgb: [f32; 3], strength: f32)
     }
 }
 
+/// 测量 RGBA 图层的真实不透明前景包围盒 `[min_x, min_y, max_x, max_y]`（用于精确脚底对齐与特效锚点定位）。
+pub fn measure_opaque_bbox(rgba: &[u8], w: usize, h: usize) -> [usize; 4] {
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
+    for y in 0..h {
+        for x in 0..w {
+            if rgba[(y * w + x) * 4 + 3] >= 24 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x0 > x1 || y0 > y1 {
+        [0, 0, w.saturating_sub(1), h.saturating_sub(1)]
+    } else {
+        [x0, y0, x1, y1]
+    }
+}
+
+/// Shift-Left 原画表质检：自动检测 8+ 帧循环原画表的前后半周期雷同（防止 AI 生成表导致“同脚单腿跳”）。
+pub fn audit_cel_bank_duplicates(cels: &[(u32, u32, Vec<u8>)], label: &str) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let n = cels.len();
+    if n >= 8 && n % 2 == 0 {
+        let half = n / 2;
+        let mut dup_pairs = 0usize;
+        for i in 0..half {
+            let (w1, h1, ref b1) = cels[i];
+            let (w2, h2, ref b2) = cels[i + half];
+            if w1 == w2 && h1 == h2 && b1.len() == b2.len() && !b1.is_empty() {
+                let mut diff_sum = 0u64;
+                let mut active = 0u64;
+                for (p1, p2) in b1.chunks_exact(4).zip(b2.chunks_exact(4)) {
+                    if p1[3] >= 24 || p2[3] >= 24 {
+                        diff_sum += (p1[0] as i32 - p2[0] as i32).unsigned_abs() as u64
+                            + (p1[1] as i32 - p2[1] as i32).unsigned_abs() as u64
+                            + (p1[2] as i32 - p2[2] as i32).unsigned_abs() as u64;
+                        active += 3;
+                    }
+                }
+                let mad = if active > 0 { diff_sum as f32 / active as f32 } else { 0.0 };
+                if mad < 14.0 {
+                    dup_pairs += 1;
+                }
+            }
+        }
+        if dup_pairs >= half.saturating_sub(1).max(2) {
+            warnings.push(format!(
+                "[Shift-Left] 原画表 '{}' 前后半周期有 {dup_pairs}/{half} 对帧高度雷同（同脚单腿跳风险），已自动去重为前半周期纯关键帧序列",
+                label
+            ));
+        }
+    }
+    warnings
+}
+
 /// 将 `StudioSceneSpec` 一键编排为完整的 `AnimationProject`。
 pub fn build_multi_actor_studio_project(
     spec: &StudioSceneSpec,
@@ -682,6 +742,8 @@ pub fn build_multi_actor_studio_project(
     let mut master_tracks = Vec::new();
     let mut max_total_frames = 24u32;
     let mut lead_x_samples: Vec<(f32, f32)> = Vec::new();
+    // Measured per-actor visual bounds (fg_w, fg_h, head_top_y_in_canvas, center_x_in_canvas) in unscaled px
+    let mut actor_visual_dims: HashMap<String, (f32, f32, f32, f32)> = HashMap::new();
     let bg_ambient_rgb = if spec.color_harmony_strength > 0.001 {
         spec.bg_image_path.as_deref().and_then(|p| sample_scene_bg_ambient_rgb(Path::new(p)))
     } else {
@@ -697,7 +759,7 @@ pub fn build_multi_actor_studio_project(
         if actor.cel_sheet_path.is_some() || !actor.action_cel_sheets.is_empty() {
             // TRADITIONAL HAND-DRAWN CEL-SHEET MODE (N×M base sheet + dedicated per-action 8f/16f sheets + optical-flow On-Ones inbetweening!)
             let cell_px = 260usize;
-            let extract_bank = |s_path: &str, r: usize, c: usize, preserve_air: bool, inbetween: bool, tag: &str| -> Result<Vec<String>, String> {
+            let extract_bank = |s_path: &str, r: usize, c: usize, preserve_air: bool, inbetween: bool, tag: &str| -> Result<(Vec<String>, f32, f32, f32, f32), String> {
                 let loaded_sheet = load_image_rgba(s_path)
                     .map_err(|e| format!("读取角色 '{}' 原画表 '{}' 失败: {e}", actor.id, s_path))?;
                 let sw = loaded_sheet.width as usize;
@@ -756,27 +818,55 @@ pub fn build_multi_actor_studio_project(
                 } else {
                     cels.into_iter().map(|cl| (cl.width as u32, cl.height as u32, cl.rgba)).collect()
                 };
-                let mut paths = Vec::with_capacity(final_rgba_list.len());
-                for (ci, (cw, ch, rgba)) in final_rgba_list.into_iter().enumerate() {
+                // Shift-Left auto-dedup: if an 8-frame sheet's second half is a near-duplicate of the first half,
+                // trim to the crisp unique half-cycle so characters NEVER stutter/hop on the same leg!
+                let mut deduped = final_rgba_list;
+                if !inbetween {
+                    let dup_warns = audit_cel_bank_duplicates(&deduped, &format!("{}:{}", actor.id, tag));
+                    if !dup_warns.is_empty() && deduped.len() >= 8 {
+                        for w in &dup_warns { eprintln!("{w}"); }
+                        deduped.truncate(deduped.len() / 2);
+                    }
+                }
+                let mut max_foot_y = 0usize;
+                let mut min_head_y = cell_px;
+                let mut min_fg_x = cell_px;
+                let mut max_fg_x = 0usize;
+                let mut paths = Vec::with_capacity(deduped.len());
+                for (ci, (cw, ch, rgba)) in deduped.into_iter().enumerate() {
+                    let bb = measure_opaque_bbox(&rgba, cw as usize, ch as usize);
+                    min_fg_x = min_fg_x.min(bb[0]);
+                    min_head_y = min_head_y.min(bb[1]);
+                    max_fg_x = max_fg_x.max(bb[2]);
+                    max_foot_y = max_foot_y.max(bb[3]);
                     let cp = actor_dir.join(format!("cel_{tag}_{ci:02}.png"));
                     let png = yanshi_render::png::encode_png(cw, ch, &rgba)
                         .ok_or_else(|| format!("编码 cel_{tag}_{ci:02}.png 失败"))?;
                     std::fs::write(&cp, png).map_err(|e| format!("写入 cel_{tag}_{ci:02}.png 失败: {e}"))?;
                     paths.push(cp.to_string_lossy().to_string());
                 }
-                Ok(paths)
+                Ok((paths, max_foot_y.max(1) as f32, min_head_y.min(cell_px - 1) as f32, min_fg_x as f32, max_fg_x.max(1) as f32))
             };
 
             let rows = actor.cel_rows.max(1) as usize;
             let cols = actor.cel_cols.max(1) as usize;
+            let mut calibrated_foot_y = (cell_px as f32) - 8.0;
+            let mut calibrated_head_y = 24.0f32;
+            let mut calibrated_fg_w = 180.0f32;
+            let mut calibrated_cx = cell_px as f32 * 0.5;
             let cel_png_paths = if let Some(ref sp) = actor.cel_sheet_path {
-                extract_bank(sp, rows, cols, false, false, "base")?
+                let (paths, fy, hy, x0, x1) = extract_bank(sp, rows, cols, false, false, "base")?;
+                calibrated_foot_y = fy;
+                calibrated_head_y = hy;
+                calibrated_fg_w = (x1 - x0).max(60.0);
+                calibrated_cx = (x0 + x1) * 0.5;
+                paths
             } else {
                 Vec::new()
             };
-            let mut action_banks: HashMap<String, (Vec<String>, u32, bool)> = HashMap::new();
+            let mut action_banks: HashMap<String, (Vec<String>, u32, bool, f32)> = HashMap::new();
             for (act_key, bank) in &actor.action_cel_sheets {
-                let paths = extract_bank(
+                let (paths, fy, hy, x0, x1) = extract_bank(
                     &bank.path,
                     bank.rows.max(1) as usize,
                     bank.cols.max(1) as usize,
@@ -784,9 +874,17 @@ pub fn build_multi_actor_studio_project(
                     bank.inbetween_on_ones,
                     act_key,
                 )?;
+                if cel_png_paths.is_empty() || act_key.eq_ignore_ascii_case("run") {
+                    calibrated_foot_y = fy;
+                    calibrated_head_y = hy;
+                    calibrated_fg_w = (x1 - x0).max(60.0);
+                    calibrated_cx = (x0 + x1) * 0.5;
+                }
                 let eff_hold = if bank.inbetween_on_ones { 1 } else { bank.hold.max(1) };
-                action_banks.insert(act_key.to_ascii_lowercase(), (paths, eff_hold, bank.preserve_airborne_y));
+                action_banks.insert(act_key.to_ascii_lowercase(), (paths, eff_hold, bank.preserve_airborne_y, fy));
             }
+            let calibrated_fg_h = (calibrated_foot_y - calibrated_head_y).max(80.0);
+            actor_visual_dims.insert(actor.id.clone(), (calibrated_fg_w, calibrated_fg_h, calibrated_head_y, calibrated_cx));
 
             // Ensure BG track is added once (on idx == 0)
             if idx == 0 {
@@ -819,7 +917,7 @@ pub fn build_multi_actor_studio_project(
             let mut tf_kfs = Vec::with_capacity(actor_total_f as usize + 1);
             let mut sh_kfs = Vec::with_capacity(actor_total_f as usize + 1);
             let mut cur_x = actor.start_x;
-            let foot_offset_y = (cell_px as f32 - 8.0) * actor.scale;
+            let foot_offset_y = calibrated_foot_y * actor.scale;
             let base_y = actor.ground_y - foot_offset_y;
 
             let mut seg_starts = Vec::with_capacity(segs.len());
@@ -847,7 +945,7 @@ pub fn build_multi_actor_studio_project(
                     RigActionPreset::IdleWave => "idle",
                 };
                 let mut used_airborne_bank = false;
-                if let Some((b_paths, b_hold, b_air)) = action_banks.get(bank_key) {
+                if let Some((b_paths, b_hold, b_air, _b_fy)) = action_banks.get(bank_key) {
                     let bi = ((lf / (*b_hold).max(1)) as usize) % b_paths.len();
                     frame_paths.push(b_paths[bi].clone());
                     used_airborne_bank = *b_air;
@@ -1152,6 +1250,30 @@ pub fn build_multi_actor_studio_project(
         }
     }
 
+    // Shift-Left Walkable Stage Bounds Clamping: prevent ANY actor from walking off-screen or clipping into background props!
+    if let Some([wx_min, wx_max]) = spec.walkable_x_range {
+        for actor in &spec.actors {
+            let rig_id = format!("rig_{}", actor.id);
+            let sh_id = format!("shadow_{}", actor.id);
+            let mut deltas: Vec<f32> = Vec::new();
+            if let Some(tr) = master_tracks.iter_mut().find(|t| t.id == rig_id) {
+                for kf in &mut tr.transform.keyframes {
+                    let orig = kf.value.tx;
+                    let clamped = orig.clamp(wx_min, wx_max);
+                    deltas.push(clamped - orig);
+                    kf.value.tx = clamped;
+                }
+            }
+            if let Some(sh_tr) = master_tracks.iter_mut().find(|t| t.id == sh_id) {
+                for (i, kf) in sh_tr.transform.keyframes.iter_mut().enumerate() {
+                    if let Some(&dx) = deltas.get(i) {
+                        kf.value.tx += dx;
+                    }
+                }
+            }
+        }
+    }
+
     // Collect per-actor contact dust puffs (Run strides + Jump takeoff/landing) & landing camera impact frames!
     let mut landing_impact_frames: Vec<u32> = Vec::new();
     if spec.fx_dust_puffs {
@@ -1299,9 +1421,14 @@ pub fn build_multi_actor_studio_project(
                 Some(t) => t.clone(),
                 None => continue,
             };
-            let loaded = load_image_rgba(&actor.image_path).ok();
-            let aw = loaded.as_ref().map(|im| im.width as f32).unwrap_or(240.0) * actor.scale;
-            let ah = loaded.as_ref().map(|im| im.height as f32).unwrap_or(240.0) * actor.scale;
+            let (aw, ah, head_top_off, cx_off) = if let Some(&(fw, fh, hy, cx)) = actor_visual_dims.get(&actor.id) {
+                (fw * actor.scale, fh * actor.scale, hy * actor.scale, cx * actor.scale)
+            } else {
+                let loaded = load_image_rgba(&actor.image_path).ok();
+                let w0 = loaded.as_ref().map(|im| im.width as f32).unwrap_or(240.0) * actor.scale;
+                let h0 = loaded.as_ref().map(|im| im.height as f32).unwrap_or(240.0) * actor.scale;
+                (w0, h0, h0 * 0.12, w0 * 0.5)
+            };
             let segs = parse_action_sequence_spec(&actor.actions);
             let z_base = 10 + (idx as i32) * 15;
             let drift_dir = if actor.flip_x { 1.0f32 } else { -1.0f32 };
@@ -1473,8 +1600,8 @@ pub fn build_multi_actor_studio_project(
                     while f + 7 < cur_f + seg.duration_frames && f < max_total_frames {
                         let tf = rig_track.transform.sample(f as f32);
                         let end_f = (f + 8).min(max_total_frames);
-                        let sx_base = tf.tx + if actor.flip_x { aw * 0.72 } else { aw * 0.22 } - ww as f32 * 0.5;
-                        let sy_base = actor.ground_y - ah * 0.82 - wh as f32 * 0.5;
+                        let sx_base = tf.tx + cx_off + if actor.flip_x { aw * 0.36 } else { -aw * 0.38 } - ww as f32 * 0.5;
+                        let sy_base = tf.ty + head_top_off + ah * 0.12 - wh as f32 * 0.5;
                         let k0 = Transform2D {
                             tx: sx_base, ty: sy_base + 4.0,
                             sx: 0.45 * actor.scale, sy: 0.45 * actor.scale, opacity: 0.0,
@@ -1825,6 +1952,19 @@ pub fn audit_tv_episode_qc(
         .as_deref()
         .map(|s| s.matches("-->").count())
         .unwrap_or(0);
+    if subtitle_cue_count > 0 {
+        let sub_safe_floor = ep.height as f32 - 66.0;
+        for cut in &ep.cuts {
+            for actor in &cut.scene.actors {
+                if actor.ground_y > sub_safe_floor {
+                    warnings.push(format!(
+                        "[Shift-Left] 镜头 '{}' 角色 '{}' 接地线 ground_y={:.0} 进入字幕安全区 (>{:.0})，会与底部字幕重叠",
+                        cut.cut_id, actor.id, actor.ground_y, sub_safe_floor
+                    ));
+                }
+            }
+        }
+    }
 
     TvBroadcastQcReport {
         title: ep.title.clone(),
@@ -1954,16 +2094,16 @@ pub fn build_tv_episode_sequence(
         seq.global_subtitle = Some(GlobalSubtitleConfig {
             srt_path: None,
             srt_content: Some(srt.clone()),
-            font_size: 24.0,
-            secondary_font_size: 16.0,
+            font_size: 22.0,
+            secondary_font_size: 14.0,
             font_family: None,
             font_path: None,
-            color: [255, 252, 240, 255],
-            secondary_color: [232, 236, 244, 255],
-            stroke_color: [14, 14, 18, 255],
-            stroke_width: 3.5,
-            bg_box_color: Some([12, 14, 18, 130]),
-            bottom_margin_px: 14.0,
+            color: [255, 254, 246, 255],
+            secondary_color: [240, 244, 252, 255],
+            stroke_color: [12, 12, 16, 255],
+            stroke_width: 4.0,
+            bg_box_color: None,
+            bottom_margin_px: 10.0,
         });
     }
 
@@ -2053,6 +2193,7 @@ mod tests {
             focus_actor_id: None,
             color_harmony_strength: 0.10,
             cel_cadence: CelCadence::OnTwos,
+            walkable_x_range: None,
             actors: vec![ActorRigSpec {
                 id: "hero".into(),
                 image_path: String::new(),
@@ -2109,6 +2250,7 @@ mod tests {
             focus_actor_id: None,
             color_harmony_strength: 0.10,
             cel_cadence: CelCadence::OnTwos,
+            walkable_x_range: None,
             actors: vec![],
         };
         let ep = TvEpisodeSpec {
@@ -2143,5 +2285,56 @@ mod tests {
         let qc = audit_tv_episode_qc(&ep, &[48, 48], 10, None);
         assert!(qc.passed, "valid 2-cut TV episode should pass broadcast QC: {:?}", qc.warnings);
         assert_eq!(qc.subtitle_cue_count, 1);
+    }
+
+    #[test]
+    fn shift_left_gates_catch_duplicate_cel_half_cycle_and_subtitle_foot_collision() {
+        // 1) Duplicate 8-frame sheet (Row 2 == Row 1) must be flagged automatically!
+        let mut fake_cel = vec![0u8; 32 * 32 * 4];
+        for y in 8..24 {
+            for x in 8..24 {
+                let i = (y * 32 + x) * 4;
+                fake_cel[i..i + 4].copy_from_slice(&[60, 170, 235, 255]);
+            }
+        }
+        let dup_bank: Vec<(u32, u32, Vec<u8>)> = (0..8).map(|_| (32, 32, fake_cel.clone())).collect();
+        let dup_warns = audit_cel_bank_duplicates(&dup_bank, "test_run");
+        assert!(!dup_warns.is_empty(), "Shift-Left gate must catch near-duplicate half-cycle cels");
+
+        // 2) Actor ground_y=690 inside 720p subtitle zone must be flagged by broadcast QC!
+        let mut bad_scene = StudioSceneSpec {
+            title: "sub_test".into(), width: 1280, height: 720, fps: 24,
+            bg_image_path: None, fg_image_path: None, camera_mode: CameraDirectorMode::TwoShotAutoFrame,
+            min_actor_spacing_px: 295.0, fx_dust_puffs: true, fx_speed_lines: true,
+            fx_action_sparks: true, fx_sweat_drops: true, film_finish: FilmFinishPreset::AnimeCel,
+            focus_actor_id: None, color_harmony_strength: 0.04, cel_cadence: CelCadence::Auto,
+            walkable_x_range: Some([20.0, 680.0]),
+            actors: vec![ActorRigSpec {
+                id: "hero".into(), image_path: String::new(), profile: CharacterProfile::CartoonMascot,
+                flip_x: false, start_x: 100.0, ground_y: 690.0, scale: 1.0, actions: "run:24".into(),
+                facial_acting: false, audio_wav_path: None, cel_sheet_path: None,
+                cel_rows: 4, cel_cols: 4, cel_hold: 0, action_cel_sheets: HashMap::new(),
+            }],
+        };
+        let bad_ep = TvEpisodeSpec {
+            title: "BadSub".into(), width: 1280, height: 720, fps: 24,
+            subtitle_srt: Some("1\n00:00:00,000 --> 00:00:01,000\n测试\n".into()),
+            master_audio_wav: None,
+            cuts: vec![TvCutSpec {
+                cut_id: "c1".into(), name: "c1".into(), scene: bad_scene.clone(),
+                cross_dissolve_frames: 0, dialogue_wav: None, auto_foley: false,
+            }],
+        };
+        let qc_bad = audit_tv_episode_qc(&bad_ep, &[24], 0, None);
+        assert!(!qc_bad.passed, "Shift-Left QC must fail when actor feet collide with subtitle zone");
+
+        // 3) Moving ground_y to 638 clears the subtitle zone and passes QC!
+        bad_scene.actors[0].ground_y = 638.0;
+        let ok_ep = TvEpisodeSpec { cuts: vec![TvCutSpec {
+            cut_id: "c1".into(), name: "c1".into(), scene: bad_scene,
+            cross_dissolve_frames: 0, dialogue_wav: None, auto_foley: false,
+        }], ..bad_ep };
+        let qc_ok = audit_tv_episode_qc(&ok_ep, &[24], 0, None);
+        assert!(qc_ok.passed, "Clean ground_y=638 should pass Shift-Left QC: {:?}", qc_ok.warnings);
     }
 }
