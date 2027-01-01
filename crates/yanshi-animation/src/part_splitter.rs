@@ -370,7 +370,7 @@ pub fn auto_split_character_parts(
 
     // 2. Find neck_y by locating the narrowest contiguous horizontal run crossing spine_x in the neck band
     let (neck_band_lo, neck_band_hi, hip_ratio) = match cfg.profile {
-        CharacterProfile::CartoonMascot => (0.34f32, 0.52f32, 0.72f32),
+        CharacterProfile::CartoonMascot => (0.34f32, 0.60f32, 0.74f32),
         CharacterProfile::Biped => (0.18f32, 0.30f32, 0.55f32),
         CharacterProfile::Quadruped => (0.28f32, 0.45f32, 0.68f32),
     };
@@ -586,6 +586,7 @@ pub fn auto_split_character_parts(
             let is_thin_px = dt[ni] <= (max_dt / 3).max(5);
             let step_cost: u32 = match node.label {
                 L_HEAD if uy > neck_y => 40,
+                L_HEAD => 1, // Fill entire head (including wide mascot cheeks) fast above neck_y!
                 L_TORSO if uy < neck_y || uy > hip_y => 40,
                 L_LEG_L | L_LEG_R if uy < hip_y => 35,
                 L_LEG_L | L_LEG_R if is_thin_px && (ux as f32 - spine_x).abs() > torso_half_w * 1.15 => 18,
@@ -593,6 +594,7 @@ pub fn auto_split_character_parts(
                 L_TAIL if uy < neck_y + ((hip_y - neck_y) / 2) && (ux as f32 - spine_x).abs() < torso_half_w * 1.85 => 35,
                 L_TAIL if is_thin_px => 1, // Tail traces continuously through thin filament from tip to hip root!
                 L_TAIL => 25, // Don't bleed from tail into thick leg/torso!
+                L_ARM_L | L_ARM_R if uy < neck_y && !is_thin_px => 35, // Thin raised hands climb freely; thick head cheeks NEVER sliced!
                 L_ARM_L | L_ARM_R => 1,
                 _ => 2,
             };
@@ -731,7 +733,7 @@ pub fn auto_split_character_parts(
             // Soft interior-only seam-bleed: only interior pixels (dt >= 2, never exterior silhouette ink!)
             // bleed softly into adjacent joint parts with tapered alpha so joints stay crack-free without
             // sprouting protruding opaque tabs along outer silhouettes during extreme arm/leg rotations!
-            if bleed > 0 && dt[pi] >= 2 {
+            if bleed > 0 && dt[pi] >= 2 && lbl != L_TAIL {
                 let mut seen_mask = 1u16 << (lbl as u16);
                 let hb = (bleed / 2).max(1);
                 let rings: [(&[(isize, isize)], u16); 2] = [
@@ -1912,7 +1914,7 @@ pub fn generate_facial_swap_frames(
     // 1) Detect ACTUAL open eye sclera connected components inside central eye band (NO ear/whisker noise!)
     let face_x0 = hx0 + (hw * 0.28) as usize;
     let face_x1 = (hx0 + (hw * 0.80) as usize).min(hx1);
-    let eye_y0 = hy0 + (hh * 0.32) as usize;
+    let eye_y0 = hy0 + (hh * 0.14) as usize;
     let eye_y1 = (hy0 + (hh * 0.56) as usize).min(hy1);
 
     // Separate yellow sclera (cats/animals) from white sclera so yellow eyes NEVER merge with adjacent white muzzles!
@@ -1964,7 +1966,7 @@ pub fn generate_facial_swap_frames(
                 let ew = bx1 - bx0 + 1;
                 let eh = by1 - by0 + 1;
                 let touches_muzzle_bottom = check_muzzle_bleed && by1 >= eye_y1.saturating_sub(1);
-                if !touches_muzzle_bottom && cnt >= min_cnt && ew <= (hw * 0.24) as usize && eh <= (hh * 0.28) as usize && ew * 10 <= eh * 20 {
+                if !touches_muzzle_bottom && cnt >= min_cnt && ew <= (hw * 0.28) as usize && eh <= (hh * 0.34) as usize && ew * 10 <= eh * 20 {
                     boxes.push([bx0, by0, bx1, by1]);
                 }
             }
@@ -1981,9 +1983,33 @@ pub fn generate_facial_swap_frames(
     eye_boxes.sort_by_key(|b| b[1]);
     eye_boxes.truncate(2);
 
-    // 2) Synthesize clean blink frame: paint ONLY over each detected tight open-eye box!
+    // 2) Synthesize clean blink frame: paint ONLY over each detected tight open-eye box using LOCAL surrounding eyelid color!
     let mut blink_buf = base.clone();
     for &[ex0, ey0, ex1, ey1] in &eye_boxes {
+        // Sample local brow/forehead pixels 3..9px above this eye (excluding dark ink & white sclera)
+        let mut lr = 0u64;
+        let mut lg = 0u64;
+        let mut lb = 0u64;
+        let mut lcnt = 0u64;
+        for sy in ey0.saturating_sub(9)..ey0.saturating_sub(2) {
+            for sx in ex0..=ex1 {
+                let si = (sy * w + sx) * 4;
+                if base[si + 3] < 200 { continue; }
+                let (r, g, b) = (base[si], base[si + 1], base[si + 2]);
+                let min_c = r.min(g).min(b);
+                let max_c = r.max(g).max(b);
+                let is_dark_ink = max_c < 95;
+                let is_white_scl = min_c >= 215 && (max_c - min_c) <= 25;
+                if !is_dark_ink && !is_white_scl {
+                    lr += r as u64; lg += g as u64; lb += b as u64; lcnt += 1;
+                }
+            }
+        }
+        let lid_rgb = if lcnt >= 4 {
+            [(lr / lcnt) as u8, (lg / lcnt) as u8, (lb / lcnt) as u8]
+        } else {
+            skin_rgb
+        };
         let px0 = ex0.saturating_sub(2);
         let py0 = ey0.saturating_sub(2);
         let px1 = (ex1 + 2).min(w - 1);
@@ -2003,9 +2029,9 @@ pub fn generate_facial_swap_frames(
                     // Replace white/yellow sclera & dark pupil/eyelash inside tight eye ellipse with face fur color
                     let is_yellow = r >= 155 && g >= 145 && b <= 135 && (r as i32 - b as i32) >= 40;
                     if r.min(g).min(b) >= 180 || r.max(g).max(b) <= 85 || is_yellow {
-                        blink_buf[i] = skin_rgb[0];
-                        blink_buf[i + 1] = skin_rgb[1];
-                        blink_buf[i + 2] = skin_rgb[2];
+                        blink_buf[i] = lid_rgb[0];
+                        blink_buf[i + 1] = lid_rgb[1];
+                        blink_buf[i + 2] = lid_rgb[2];
                     }
                 }
                 // Crisp short closed-eyelid arc strictly across this eye's width!
@@ -2023,8 +2049,29 @@ pub fn generate_facial_swap_frames(
         .ok_or_else(|| "编码 head_blink.png 失败".to_string())?;
     std::fs::write(&blink_path, blink_png).map_err(|e| format!("写入 head_blink.png 失败: {e}"))?;
 
-    // 3) Locate actual mouth center cleanly below eyes/nose inside inner muzzle!
-    let (mcx, mcy) = if !eye_boxes.is_empty() {
+    // 3) First scan lower face for an existing open red/coral mouth centroid (prevents cheek-stamping on big smiling mouths!)
+    let mut red_sum_x = 0.0f64;
+    let mut red_sum_y = 0.0f64;
+    let mut red_cnt = 0usize;
+    let m_scan_y0 = hy0 + (hh * 0.52) as usize;
+    let m_scan_y1 = hy1.saturating_sub(2);
+    for y in m_scan_y0..=m_scan_y1 {
+        for x in face_x0..=face_x1 {
+            let i = (y * w + x) * 4;
+            if base[i + 3] < 200 { continue; }
+            let (r, g, b) = (base[i], base[i + 1], base[i + 2]);
+            if r >= 165 && r > g.saturating_add(45) && r > b.saturating_add(45) {
+                red_sum_x += x as f64;
+                red_sum_y += y as f64;
+                red_cnt += 1;
+            }
+        }
+    }
+    let has_large_open_mouth = red_cnt >= 40;
+    // Locate actual mouth center cleanly below eyes/nose inside inner muzzle!
+    let (mcx, mcy) = if has_large_open_mouth {
+        ((red_sum_x / red_cnt as f64) as f32, (red_sum_y / red_cnt as f64) as f32)
+    } else if !eye_boxes.is_empty() {
         let ex_avg = eye_boxes.iter().map(|b| (b[0] + b[2]) as f32 * 0.5).sum::<f32>() / eye_boxes.len() as f32;
         let ey_bot = eye_boxes.iter().map(|b| b[3] as f32).fold(0.0f32, f32::max);
         // If only 1 eye is open (e.g. winking right eye), shift slightly toward head center
