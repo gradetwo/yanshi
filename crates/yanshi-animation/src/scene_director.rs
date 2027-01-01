@@ -40,6 +40,10 @@ pub enum CameraDirectorMode {
     TwoShotAutoFrame,
     /// 电视动画特写反应镜头（1.48x 景别锁定 `focus_actor_id` 或主角色上半身/面部表情表演）。
     CloseUpActor,
+    /// 急摇甩镜（从第 1 个角色快速甩镜切至第 2 个角色，适合喜剧反应或武侠对峙揭示）。
+    WhipPan,
+    /// 戏剧性推镜（1.02x → 1.36x 平滑推进聚焦 `focus_actor_id`，适合高潮出招或秘密道具登场）。
+    DollyInDramatic,
 }
 
 /// 电视动画角色拍数（`on_twos`=电视标准一拍二 12fps，`on_ones`=高速追逐/作画回一拍一 24fps，`auto`=含冲刺动作自动切一拍一、其余一拍二；摄影机与特效恒为一拍一）。
@@ -97,6 +101,9 @@ pub struct ActorRigSpec {
     /// 按动作名绑定的专属高帧数原画表（如 `"run"` → 8 帧 2×4 全周期奔跑表，支持保留原画腾空起伏与一拍一光流中割补帧！）。
     #[serde(default)]
     pub action_cel_sheets: HashMap<String, ActionCelBankSpec>,
+    /// 是否生成地面接触阴影（默认 `true`；飞鸟/仙鹤/空中浮物设为 `false` 避免空中出现黑影！）。
+    #[serde(default = "default_true")]
+    pub cast_shadow: bool,
 }
 
 /// 单个动作专属的高帧数原画表规格（如 8 帧 2×4 完整左右腿交替奔跑周期）。
@@ -909,13 +916,16 @@ pub fn build_multi_actor_studio_project(
                 if let Some(ref bg_p) = spec.bg_image_path {
                     let bg_im = load_image_rgba(bg_p)
                         .map_err(|e| format!("读取背景画作失败: {e}"))?;
-                    let bsx = spec.width as f32 / bg_im.width.max(1) as f32;
-                    let bsy = spec.height as f32 / bg_im.height.max(1) as f32;
+                    let ov = if spec.camera_mode == CameraDirectorMode::StaticWide { 1.0f32 } else { 1.12f32 };
+                    let bsx = (spec.width as f32 / bg_im.width.max(1) as f32) * ov;
+                    let bsy = (spec.height as f32 / bg_im.height.max(1) as f32) * ov;
+                    let btx = -spec.width as f32 * (ov - 1.0) * 0.5;
+                    let bty = -spec.height as f32 * (ov - 1.0) * 0.5;
                     master_tracks.push(Track {
                         id: "bg_scene".into(), name: "背景画作".into(), parent_id: None,
                         z_index: 0, depth: 0.0, parallax_factor: 0.85, screen_space: false,
                         blend_mode: BlendMode::SrcOver, exposure: ExposureMode::OnOnes,
-                        transform: AnimTrack::constant(Transform2D { sx: bsx, sy: bsy, ..Transform2D::default() }),
+                        transform: AnimTrack::constant(Transform2D { tx: btx, ty: bty, sx: bsx, sy: bsy, ..Transform2D::default() }),
                         visible: true, in_frame: None, out_frame: None, motion_path: None,
                         reveal_mask: None, effects: LayerEffects::default(), oscillate: None,
                         matte_track_id: None, matte_inverted: false, matte_feather_px: 0.0,
@@ -1051,8 +1061,9 @@ pub fn build_multi_actor_studio_project(
                 }
             };
 
-            // Grounded 3-ring soft cast shadow
-            master_tracks.push(Track {
+            // Grounded 3-ring soft cast shadow (skipped automatically for flying actors with cast_shadow=false!)
+            if actor.cast_shadow {
+                master_tracks.push(Track {
                 id: format!("shadow_{}", actor.id),
                 name: format!("接地阴影:{}", actor.id),
                 parent_id: None, z_index: z_base, depth: 0.0, parallax_factor: 1.0,
@@ -1071,6 +1082,7 @@ pub fn build_multi_actor_studio_project(
                     ],
                 },
             });
+            }
 
             // Hand-drawn transparent cel sequence track (ZERO body shattering!)
             master_tracks.push(Track {
@@ -1211,6 +1223,7 @@ pub fn build_multi_actor_studio_project(
                 }
             };
             if tr.id == "hero_ground_shadow" {
+                if !actor.cast_shadow { continue; }
                 tr.id = format!("shadow_{}", actor.id);
                 tr.name = format!("接地阴影:{}", actor.id);
                 tr.z_index = z_base;
@@ -1833,6 +1846,64 @@ pub fn build_multi_actor_studio_project(
                 }
             }
         }
+        CameraDirectorMode::WhipPan => {
+            let x0 = spec.actors.first().map(|a| (a.start_x + 120.0 * a.scale).clamp(cx0 * 0.72, cx0 * 1.28)).unwrap_or(cx0 * 0.85);
+            let x1 = spec.actors.get(1).map(|a| (a.start_x + 120.0 * a.scale).clamp(cx0 * 0.72, cx0 * 1.28)).unwrap_or(cx0 * 1.15);
+            let mid = (max_total_frames as f32 * 0.38).max(4.0);
+            let end_pan = (mid + 12.0).min(max_total_frames as f32);
+            camera.x = AnimTrack::from_keyframes(
+                x0,
+                vec![
+                    Keyframe { frame: 0.0, value: x0, easing: Easing::Linear },
+                    Keyframe { frame: mid, value: x0, easing: Easing::EaseInOutCubic },
+                    Keyframe { frame: end_pan, value: x1, easing: Easing::EaseInOutCubic },
+                    Keyframe { frame: max_total_frames as f32, value: x1, easing: Easing::Linear },
+                ],
+            );
+            camera.zoom = AnimTrack::constant(1.16);
+        }
+        CameraDirectorMode::DollyInDramatic => {
+            let target_actor = spec
+                .focus_actor_id
+                .as_deref()
+                .and_then(|fid| spec.actors.iter().find(|a| a.id == fid))
+                .or_else(|| spec.actors.first());
+            let (tx_end, ty_end) = if let Some(a) = target_actor {
+                let rig_id = format!("rig_{}", a.id);
+                let end_tx = master_tracks
+                    .iter()
+                    .find(|t| t.id == rig_id)
+                    .map(|t| t.transform.sample(max_total_frames as f32).tx)
+                    .unwrap_or(a.start_x);
+                (
+                    (end_tx + 120.0 * a.scale).clamp(cx0 * 0.68, cx0 * 1.32),
+                    (a.ground_y - 120.0 * a.scale).clamp(cy0 * 0.72, cy0 * 1.25),
+                )
+            } else {
+                (cx0, cy0)
+            };
+            camera.x = AnimTrack::from_keyframes(
+                cx0,
+                vec![
+                    Keyframe { frame: 0.0, value: cx0, easing: Easing::EaseInOutCubic },
+                    Keyframe { frame: max_total_frames as f32, value: tx_end, easing: Easing::EaseInOutCubic },
+                ],
+            );
+            camera.y = AnimTrack::from_keyframes(
+                cy0,
+                vec![
+                    Keyframe { frame: 0.0, value: cy0, easing: Easing::EaseInOutCubic },
+                    Keyframe { frame: max_total_frames as f32, value: ty_end, easing: Easing::EaseInOutCubic },
+                ],
+            );
+            camera.zoom = AnimTrack::from_keyframes(
+                1.02,
+                vec![
+                    Keyframe { frame: 0.0, value: 1.02, easing: Easing::EaseInOutCubic },
+                    Keyframe { frame: max_total_frames as f32, value: 1.36, easing: Easing::EaseInOutCubic },
+                ],
+            );
+        }
     }
 
     Ok(AnimationProject {
@@ -1872,6 +1943,12 @@ pub struct TvCutSpec {
     /// 本镜头是否自动合成帧对齐拟音（默认开启）。
     #[serde(default = "default_true")]
     pub auto_foley: bool,
+    /// 可选镜头级主字幕（自动按本镜头真实起止帧精确生成 SRT 时间码，杜绝手工字幕不同步！）。
+    #[serde(default)]
+    pub cut_subtitle: Option<String>,
+    /// 可选镜头级英文副字幕（双语第二行）。
+    #[serde(default)]
+    pub cut_subtitle_en: Option<String>,
 }
 
 /// 电视动画多镜头成片剧集规格（`TvEpisodeSpec`）。
@@ -2107,8 +2184,42 @@ pub fn build_tv_episode_sequence(
         });
     }
 
+    // Shift-Left Cut-Locked Declarative Subtitles: if `subtitle_srt` is omitted, auto-generate
+    // exact frame-accurate SRT timestamps from each cut's `cut_subtitle` / `cut_subtitle_en`!
+    let auto_srt: Option<String> = if ep.subtitle_srt.is_some() {
+        ep.subtitle_srt.clone()
+    } else {
+        let mut srt_out = String::new();
+        let mut cue_idx = 1usize;
+        let mut cursor_f = 0u32;
+        let fps_f = ep.fps.max(1) as f32;
+        let fmt_tc = |sec: f32| -> String {
+            let ms_tot = (sec.max(0.0) * 1000.0).round() as u64;
+            let h = ms_tot / 3_600_000;
+            let m = (ms_tot % 3_600_000) / 60_000;
+            let s = (ms_tot % 60_000) / 1000;
+            let ms = ms_tot % 1000;
+            format!("{h:02}:{m:02}:{s:02},{ms:03}")
+        };
+        for (ci, cut) in ep.cuts.iter().enumerate() {
+            let dur_f = cut_frames.get(ci).copied().unwrap_or(24);
+            if let Some(ref main_txt) = cut.cut_subtitle {
+                let t0 = (cursor_f + 3) as f32 / fps_f;
+                let t1 = (cursor_f + dur_f.saturating_sub(3)).max(cursor_f + 6) as f32 / fps_f;
+                srt_out.push_str(&format!("{cue_idx}\n{} --> {}\n{main_txt}\n", fmt_tc(t0), fmt_tc(t1)));
+                if let Some(ref en_txt) = cut.cut_subtitle_en {
+                    srt_out.push_str(&format!("{en_txt}\n"));
+                }
+                srt_out.push('\n');
+                cue_idx += 1;
+            }
+            cursor_f += dur_f;
+        }
+        if srt_out.is_empty() { None } else { Some(srt_out) }
+    };
+
     // Broadcast Title-Safe global bilingual subtitles (SMPTE RP 2046 bottom safe margin)
-    if let Some(ref srt) = ep.subtitle_srt {
+    if let Some(ref srt) = auto_srt {
         seq.global_subtitle = Some(GlobalSubtitleConfig {
             srt_path: None,
             srt_content: Some(srt.clone()),
@@ -2228,6 +2339,7 @@ mod tests {
                 cel_cols: 4,
                 cel_hold: 0,
                 action_cel_sheets: HashMap::new(),
+                cast_shadow: true,
             }],
         };
         let evs = synthesize_scene_foley_wav(&spec, 72, None, &fw).expect("foley wav");
@@ -2286,6 +2398,8 @@ mod tests {
                     cross_dissolve_frames: 0,
                     dialogue_wav: None,
                     auto_foley: true,
+                    cut_subtitle: None,
+                    cut_subtitle_en: None,
                 },
                 TvCutSpec {
                     cut_id: "c2".into(),
@@ -2297,6 +2411,8 @@ mod tests {
                     cross_dissolve_frames: 0,
                     dialogue_wav: None,
                     auto_foley: true,
+                    cut_subtitle: None,
+                    cut_subtitle_en: None,
                 },
             ],
         };
@@ -2331,7 +2447,7 @@ mod tests {
                 id: "hero".into(), image_path: String::new(), profile: CharacterProfile::CartoonMascot,
                 flip_x: false, start_x: 100.0, ground_y: 690.0, scale: 1.0, actions: "run:24".into(),
                 facial_acting: false, audio_wav_path: None, cel_sheet_path: None,
-                cel_rows: 4, cel_cols: 4, cel_hold: 0, action_cel_sheets: HashMap::new(),
+                cel_rows: 4, cel_cols: 4, cel_hold: 0, action_cel_sheets: HashMap::new(), cast_shadow: true,
             }],
         };
         let bad_ep = TvEpisodeSpec {
@@ -2340,7 +2456,7 @@ mod tests {
             master_audio_wav: None,
             cuts: vec![TvCutSpec {
                 cut_id: "c1".into(), name: "c1".into(), scene: bad_scene.clone(),
-                cross_dissolve_frames: 0, dialogue_wav: None, auto_foley: false,
+                cross_dissolve_frames: 0, dialogue_wav: None, auto_foley: false, cut_subtitle: None, cut_subtitle_en: None,
             }],
         };
         let qc_bad = audit_tv_episode_qc(&bad_ep, &[24], 0, None);
@@ -2350,7 +2466,7 @@ mod tests {
         bad_scene.actors[0].ground_y = 638.0;
         let ok_ep = TvEpisodeSpec { cuts: vec![TvCutSpec {
             cut_id: "c1".into(), name: "c1".into(), scene: bad_scene,
-            cross_dissolve_frames: 0, dialogue_wav: None, auto_foley: false,
+            cross_dissolve_frames: 0, dialogue_wav: None, auto_foley: false, cut_subtitle: None, cut_subtitle_en: None,
         }], ..bad_ep };
         let qc_ok = audit_tv_episode_qc(&ok_ep, &[24], 0, None);
         assert!(qc_ok.passed, "Clean ground_y=638 should pass Shift-Left QC: {:?}", qc_ok.warnings);

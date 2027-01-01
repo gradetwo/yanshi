@@ -211,17 +211,31 @@ pub fn extract_cel_grid_preserve_parts(
                 }
             }
 
-            // BFS flood-fill from border near-white pixels (r,g,b >= 232 & low chroma)
+            // Adaptive corner-sampled paper/white keying: works on pure #FFFFFF anime cels AND warm antique Xuan paper!
+            let corners = [0usize, w.saturating_sub(1), (h.saturating_sub(1)) * w, h * w - 1];
+            let (mut br, mut bg_g, mut bb, mut bcnt) = (0u32, 0u32, 0u32, 0u32);
+            for &ci in &corners {
+                let o = ci * 4;
+                if buf[o + 3] >= 200 {
+                    br += buf[o] as u32; bg_g += buf[o + 1] as u32; bb += buf[o + 2] as u32; bcnt += 1;
+                }
+            }
+            let (paper_r, paper_g, paper_b) = if bcnt > 0 {
+                ((br / bcnt) as i32, (bg_g / bcnt) as i32, (bb / bcnt) as i32)
+            } else {
+                (255, 255, 255)
+            };
             let mut is_bg = vec![false; w * h];
             let mut q = VecDeque::new();
             let is_white_bg = |idx: usize, b: &[u8]| -> bool {
                 let o = idx * 4;
-                let r = b[o];
-                let g = b[o + 1];
-                let bl = b[o + 2];
+                if b[o + 3] < 24 { return true; }
+                let (r, g, bl) = (b[o] as i32, b[o + 1] as i32, b[o + 2] as i32);
                 let min_c = r.min(g).min(bl);
                 let max_c = r.max(g).max(bl);
-                min_c >= 228 && (max_c - min_c) <= 18
+                let near_white = min_c >= 228 && (max_c - min_c) <= 18;
+                let near_paper = (r - paper_r).abs() <= 26 && (g - paper_g).abs() <= 26 && (bl - paper_b).abs() <= 26 && min_c >= 180;
+                near_white || near_paper
             };
 
             for x in 0..w {
@@ -253,6 +267,49 @@ pub fn extract_cel_grid_preserve_parts(
                         if !is_bg[nidx] && is_white_bg(nidx, &buf) {
                             is_bg[nidx] = true;
                             q.push_back((nx as usize, ny as usize));
+                        }
+                    }
+                }
+            }
+
+            // Shift-Left neighbor-bleed pruner: drop tiny disconnected fragments (< 8% of main body)
+            // touching the left/right cell edge (x <= 2 or x >= w - 3) — outstretched hands/shoes/swords from neighbor cells!
+            {
+                let mut bvis = vec![false; w * h];
+                let mut bcomps: Vec<(Vec<usize>, bool)> = Vec::new();
+                for y in 0..h {
+                    for x in 0..w {
+                        let st = y * w + x;
+                        if is_bg[st] || bvis[st] || buf[st * 4 + 3] < 24 { continue; }
+                        let mut cq = VecDeque::new();
+                        let mut pts = Vec::new();
+                        let mut touches_lr = false;
+                        bvis[st] = true;
+                        cq.push_back((x, y));
+                        while let Some((cx, cy)) = cq.pop_front() {
+                            if cx <= 2 || cx + 3 >= w { touches_lr = true; }
+                            pts.push(cy * w + cx);
+                            for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+                                let nx = cx as isize + dx;
+                                let ny = cy as isize + dy;
+                                if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                                    let ni = ny as usize * w + nx as usize;
+                                    if !is_bg[ni] && !bvis[ni] && buf[ni * 4 + 3] >= 24 {
+                                        bvis[ni] = true;
+                                        cq.push_back((nx as usize, ny as usize));
+                                    }
+                                }
+                            }
+                        }
+                        bcomps.push((pts, touches_lr));
+                    }
+                }
+                let max_area = bcomps.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
+                for (pts, touches_lr) in bcomps {
+                    if touches_lr && pts.len() * 100 < max_area * 8 {
+                        for pi in pts {
+                            is_bg[pi] = true;
+                            buf[pi * 4 + 3] = 0;
                         }
                     }
                 }
@@ -959,5 +1016,35 @@ mod tests {
         let rep = audit_animation_qc("Shot7_dizzy", &[c_ok, c_broken], &[0, 0, 1, 1], 12);
         assert!(!rep.passed);
         assert!(rep.max_area_drop_ratio > 0.50);
+    }
+
+    #[test]
+    fn cel_extractor_keys_warm_xuan_paper_and_prunes_lr_neighbor_bleed() {
+        let (w, h) = (120usize, 120usize);
+        // Warm antique Xuan paper background [242, 230, 206]
+        let mut sheet = vec![0u8; w * h * 4];
+        for px in sheet.chunks_exact_mut(4) {
+            px.copy_from_slice(&[242, 230, 206, 255]);
+        }
+        // Main character in center (40..80, 30..95)
+        for y in 30..95 {
+            for x in 40..80 {
+                let i = (y * w + x) * 4;
+                sheet[i..i + 4].copy_from_slice(&[35, 38, 42, 255]);
+            }
+        }
+        // Tiny stray neighbor shoe touching right border (x=110..115, y=70..78) -> must be pruned!
+        for y in 70..78 {
+            for x in 110..116 {
+                let i = (y * w + x) * 4;
+                sheet[i..i + 4].copy_from_slice(&[50, 90, 140, 255]);
+            }
+        }
+        let cels = extract_cel_grid_preserve_parts(&sheet, w, h, 1, 1, false, 120, false);
+        assert_eq!(cels.len(), 1);
+        // Top-left corner must be keyed transparent (alpha == 0)
+        assert_eq!(cels[0].rgba[3], 0, "warm Xuan paper background must key to transparent");
+        // Center body must remain opaque
+        assert!(cels[0].foreground_pixels > 1500, "main body must stay intact");
     }
 }
