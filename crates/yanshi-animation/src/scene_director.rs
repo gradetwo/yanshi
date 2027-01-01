@@ -14,6 +14,7 @@ use crate::broadcast_cinema::{classify_phoneme_visemes_from_pcm, PhonemeViseme};
 use crate::camera::Camera2D;
 use crate::export::AudioClip;
 use crate::sequencer::{CrossTransition, CrossTransitionKind, GlobalSubtitleConfig, ShotClip, ShotSequence};
+use crate::traditional_studio::extract_cel_grid_preserve_parts;
 use crate::keyframe::{AnimTrack, Easing, Keyframe, Transform2D};
 use crate::text_and_fx::LayerEffects;
 use crate::media::load_image_rgba;
@@ -23,7 +24,7 @@ use crate::part_splitter::{
     PartSplitConfig, RigActionPreset,
 };
 use crate::timeline::{
-    AnimationProject, BlendMode, ExposureMode, PostProcess, PostProcessKeyframe, Track, TrackKind,
+    AnimationProject, BlendMode, ExposureMode, LoopMode, PostProcess, PostProcessKeyframe, Track, TrackKind, VectorShape,
 };
 
 /// 场景虚拟摄影机导演模式。
@@ -79,6 +80,22 @@ pub struct ActorRigSpec {
     pub facial_acting: bool,
     #[serde(default)]
     pub audio_wav_path: Option<String>,
+    /// 可选多姿态透明原画表路径（如 4x4=16 姿态赛璐璐精灵图；提供时直接采用传统逐帧原画替换模式，彻底零肢体破碎！）。
+    #[serde(default)]
+    pub cel_sheet_path: Option<String>,
+    /// 原画表行数（默认 4：第 0 行对白/展示、第 1 行行走、第 2 行冲刺、第 3 行跳跃）。
+    #[serde(default = "default_four")]
+    pub cel_rows: u32,
+    /// 原画表列数（默认 4）。
+    #[serde(default = "default_four")]
+    pub cel_cols: u32,
+    /// 单张原画停留帧数（0=自动：对白 6f、行走 4f、高速奔跑 2f）。
+    #[serde(default)]
+    pub cel_hold: u32,
+}
+
+fn default_four() -> u32 {
+    4
 }
 
 fn default_scale() -> f32 {
@@ -606,6 +623,224 @@ pub fn build_multi_actor_studio_project(
     };
 
     for (idx, actor) in spec.actors.iter().enumerate() {
+        let z_base = 10 + (idx as i32) * 15;
+        let segs: Vec<ActionSegment> = parse_action_sequence_spec(&actor.actions);
+        let actor_dir = work_dir.join(format!("actor_{}_{}", idx, actor.id));
+        std::fs::create_dir_all(&actor_dir).map_err(|e| format!("创建角色目录失败: {e}"))?;
+
+        if let Some(ref sheet_path) = actor.cel_sheet_path {
+            // TRADITIONAL HAND-DRAWN CEL-SHEET MODE (N×M multi-pose sprite sheet -> ZERO body shattering!)
+            let loaded_sheet = load_image_rgba(sheet_path)
+                .map_err(|e| format!("读取角色 '{}' 原画表失败: {e}", actor.id))?;
+            let sw = loaded_sheet.width as usize;
+            let sh = loaded_sheet.height as usize;
+            let mut sheet_rgba = loaded_sheet.pixels.clone();
+            // Clean any faint watermark in bottom-right corner back to pure white
+            for y in (sh * 92 / 100)..sh {
+                for x in (sw * 92 / 100)..sw {
+                    let i = (y * sw + x) * 4;
+                    sheet_rgba[i] = 255; sheet_rgba[i + 1] = 255; sheet_rgba[i + 2] = 255; sheet_rgba[i + 3] = 255;
+                }
+            }
+            let rows = actor.cel_rows.max(1) as usize;
+            let cols = actor.cel_cols.max(1) as usize;
+            let cell_px = 260usize;
+            let mut cels = extract_cel_grid_preserve_parts(
+                &sheet_rgba, sw, sh, rows, cols, actor.flip_x, cell_px, false,
+            );
+            if cels.is_empty() {
+                return Err(format!("角色 '{}' 原画表提取失败: {}", actor.id, sheet_path));
+            }
+            let mut cel_png_paths = Vec::with_capacity(cels.len());
+            for (ci, cel) in cels.iter_mut().enumerate() {
+                if let Some(bg_rgb) = bg_ambient_rgb {
+                    apply_env_color_harmony(&mut cel.rgba, bg_rgb, spec.color_harmony_strength);
+                }
+                let cp = actor_dir.join(format!("cel_{ci:02}.png"));
+                let png = yanshi_render::png::encode_png(cel.width as u32, cel.height as u32, &cel.rgba)
+                    .ok_or_else(|| format!("编码 cel_{ci:02}.png 失败"))?;
+                std::fs::write(&cp, png).map_err(|e| format!("写入 cel_{ci:02}.png 失败: {e}"))?;
+                cel_png_paths.push(cp.to_string_lossy().to_string());
+            }
+
+            // Ensure BG track is added once (on idx == 0)
+            if idx == 0 {
+                if let Some(ref bg_p) = spec.bg_image_path {
+                    let bg_im = load_image_rgba(bg_p)
+                        .map_err(|e| format!("读取背景画作失败: {e}"))?;
+                    let bsx = spec.width as f32 / bg_im.width.max(1) as f32;
+                    let bsy = spec.height as f32 / bg_im.height.max(1) as f32;
+                    master_tracks.push(Track {
+                        id: "bg_scene".into(), name: "背景画作".into(), parent_id: None,
+                        z_index: 0, depth: 0.0, parallax_factor: 0.85, screen_space: false,
+                        blend_mode: BlendMode::SrcOver, exposure: ExposureMode::OnOnes,
+                        transform: AnimTrack::constant(Transform2D { sx: bsx, sy: bsy, ..Transform2D::default() }),
+                        visible: true, in_frame: None, out_frame: None, motion_path: None,
+                        reveal_mask: None, effects: LayerEffects::default(), oscillate: None,
+                        matte_track_id: None, matte_inverted: false, matte_feather_px: 0.0,
+                        matte_mode: Default::default(), time_remap: None, wind_warp: None,
+                        content: TrackKind::BitmapRgba {
+                            width: bg_im.width, height: bg_im.height, rgba_b64: String::new(),
+                            file_path: Some(bg_p.clone()), source_layer_id: None,
+                        },
+                    });
+                }
+            }
+
+            let actor_total_f: u32 = segs.iter().map(|s| s.duration_frames.max(4)).sum();
+            max_total_frames = max_total_frames.max(actor_total_f);
+
+            let mut frame_paths = Vec::with_capacity(actor_total_f as usize + 1);
+            let mut tf_kfs = Vec::with_capacity(actor_total_f as usize + 1);
+            let mut sh_kfs = Vec::with_capacity(actor_total_f as usize + 1);
+            let mut cur_x = actor.start_x;
+            let foot_offset_y = (cell_px as f32 - 8.0) * actor.scale;
+            let base_y = actor.ground_y - foot_offset_y;
+
+            let mut seg_starts = Vec::with_capacity(segs.len());
+            let mut acc = 0u32;
+            for s in &segs { seg_starts.push(acc); acc += s.duration_frames.max(4); }
+
+            let dir_sign = if actor.flip_x { -1.0f32 } else { 1.0f32 };
+            for f in 0..=actor_total_f {
+                let mut si = segs.len() - 1;
+                for (k, &st) in seg_starts.iter().enumerate() {
+                    if f >= st && f < st + segs[k].duration_frames.max(4) { si = k; break; }
+                }
+                let seg = segs[si];
+                let lf = f.saturating_sub(seg_starts[si]);
+                let dur = seg.duration_frames.max(4);
+                let u = (lf as f32 / dur as f32).clamp(0.0, 1.0);
+
+                // Select exact intact cel from the 4x4 row matching the current action!
+                let row = match seg.action {
+                    RigActionPreset::TalkExpressive | RigActionPreset::IdleWave => 0,
+                    RigActionPreset::WalkCycle | RigActionPreset::SneakTiptoe => 1.min(rows - 1),
+                    RigActionPreset::RunSprint => 2.min(rows - 1),
+                    RigActionPreset::JumpAnticipate => 3.min(rows - 1),
+                };
+                let col = if seg.action == RigActionPreset::JumpAnticipate {
+                    if u < 0.22 { 0 } else if u < 0.45 { 1.min(cols - 1) } else if u < 0.78 { 2.min(cols - 1) } else { 3.min(cols - 1) }
+                } else {
+                    let hold = if actor.cel_hold > 0 {
+                        actor.cel_hold
+                    } else {
+                        match seg.action {
+                            RigActionPreset::RunSprint => 3,
+                            RigActionPreset::WalkCycle | RigActionPreset::SneakTiptoe => 4,
+                            _ => 8,
+                        }
+                    };
+                    ((lf / hold.max(1)) as usize) % cols
+                };
+                let cell_idx = (row * cols + col).min(cel_png_paths.len() - 1);
+                frame_paths.push(cel_png_paths[cell_idx].clone());
+
+                let (vx, jump_y) = match seg.action {
+                    RigActionPreset::WalkCycle => (3.8 * dir_sign, 0.0),
+                    RigActionPreset::SneakTiptoe => (2.2 * dir_sign, 0.0),
+                    RigActionPreset::RunSprint => (6.6 * dir_sign, -4.0 * ((lf as f32 * 0.45).sin().abs())),
+                    RigActionPreset::JumpAnticipate => {
+                        let jy = if u >= 0.22 && u <= 0.78 {
+                            let arc = (((u - 0.22) / 0.56) * std::f32::consts::PI).sin();
+                            -98.0 * arc
+                        } else { 0.0 };
+                        (1.8 * dir_sign, jy)
+                    }
+                    _ => (0.0, 0.0),
+                };
+                if f > 0 { cur_x += vx * actor.scale; }
+
+                // Subtle organic breath/bounce scale (zero mesh distortion!)
+                let (sx_b, sy_b) = if seg.action == RigActionPreset::JumpAnticipate && u < 0.22 {
+                    (actor.scale * 1.04, actor.scale * 0.95)
+                } else {
+                    (actor.scale, actor.scale)
+                };
+                tf_kfs.push(Keyframe {
+                    frame: f as f32,
+                    value: Transform2D {
+                        tx: cur_x, ty: base_y + jump_y, sx: sx_b, sy: sy_b, ..Transform2D::default()
+                    },
+                    easing: Easing::Linear,
+                });
+                let air_t = (-jump_y / 110.0).clamp(0.0, 1.0);
+                let sh_sc = (1.0 - 0.42 * air_t) * actor.scale;
+                sh_kfs.push(Keyframe {
+                    frame: f as f32,
+                    value: Transform2D {
+                        tx: cur_x + (cell_px as f32 * 0.5 - 80.0) * actor.scale,
+                        ty: actor.ground_y - 30.0 * sh_sc,
+                        sx: sh_sc, sy: sh_sc * 0.75,
+                        opacity: 1.0 - 0.45 * air_t,
+                        pivot_x: 80.0, pivot_y: 30.0,
+                        ..Transform2D::default()
+                    },
+                    easing: Easing::Linear,
+                });
+                if idx == 0 && f % 6 == 0 {
+                    lead_x_samples.push((f as f32, cur_x + (cell_px as f32 * actor.scale * 0.5)));
+                }
+            }
+
+            let resolved_exposure = match spec.cel_cadence {
+                CelCadence::OnTwos => ExposureMode::OnTwos,
+                CelCadence::OnOnes => ExposureMode::OnOnes,
+                CelCadence::Auto => {
+                    if segs.iter().any(|s| matches!(s.action, RigActionPreset::RunSprint | RigActionPreset::JumpAnticipate)) {
+                        ExposureMode::OnOnes
+                    } else {
+                        ExposureMode::OnTwos
+                    }
+                }
+            };
+
+            // Grounded 3-ring soft cast shadow
+            master_tracks.push(Track {
+                id: format!("shadow_{}", actor.id),
+                name: format!("接地阴影:{}", actor.id),
+                parent_id: None, z_index: z_base, depth: 0.0, parallax_factor: 1.0,
+                screen_space: false, blend_mode: BlendMode::SrcOver, exposure: resolved_exposure,
+                transform: AnimTrack::from_keyframes(sh_kfs[0].value, sh_kfs),
+                visible: true, in_frame: None, out_frame: None, motion_path: None,
+                reveal_mask: None, effects: LayerEffects::default(), oscillate: None,
+                matte_track_id: None, matte_inverted: false, matte_feather_px: 0.0,
+                matte_mode: Default::default(), time_remap: None, wind_warp: None,
+                content: TrackKind::StaticShapes {
+                    canvas_w: 160, canvas_h: 60,
+                    shapes: vec![
+                        VectorShape::Ellipse { cx: 80.0, cy: 30.0, rx: 58.0, ry: 15.0, fill: [24, 20, 18, 28], stroke: None, stroke_width: 0.0, rot_deg: 0.0 },
+                        VectorShape::Ellipse { cx: 80.0, cy: 30.0, rx: 42.0, ry: 10.5, fill: [20, 16, 14, 48], stroke: None, stroke_width: 0.0, rot_deg: 0.0 },
+                        VectorShape::Ellipse { cx: 80.0, cy: 30.0, rx: 25.0, ry: 6.2, fill: [16, 12, 10, 66], stroke: None, stroke_width: 0.0, rot_deg: 0.0 },
+                    ],
+                },
+            });
+
+            // Hand-drawn transparent cel sequence track (ZERO body shattering!)
+            master_tracks.push(Track {
+                id: format!("rig_{}", actor.id),
+                name: format!("原画序列角色:{}", actor.id),
+                parent_id: None, z_index: z_base + 5, depth: 0.0, parallax_factor: 1.0,
+                screen_space: false, blend_mode: BlendMode::SrcOver, exposure: resolved_exposure,
+                transform: AnimTrack::from_keyframes(tf_kfs[0].value, tf_kfs),
+                visible: true, in_frame: None, out_frame: None, motion_path: None,
+                reveal_mask: None, effects: LayerEffects::default(), oscillate: None,
+                matte_track_id: None, matte_inverted: false, matte_feather_px: 0.0,
+                matte_mode: Default::default(), time_remap: None, wind_warp: None,
+                content: TrackKind::BitmapSequence {
+                    canvas_w: cell_px as u32,
+                    canvas_h: cell_px as u32,
+                    frames_dir: None,
+                    frame_paths,
+                    hold: 1,
+                    loop_mode: LoopMode::HoldLast,
+                    start_frame_offset: 0,
+                    time_remap: None,
+                },
+            });
+            continue;
+        }
+
         let loaded = load_image_rgba(&actor.image_path)
             .map_err(|e| format!("读取角色 '{}' 原画失败: {e}", actor.id))?;
         let w = loaded.width as usize;
@@ -637,7 +872,6 @@ pub fn build_multi_actor_studio_project(
                 ..Default::default()
             },
         );
-        let actor_dir = work_dir.join(format!("actor_{}_{}", idx, actor.id));
         let (metas, _) = save_split_parts_to_dir(&rgba, &split, &actor_dir)?;
         let facial_lib = if actor.facial_acting {
             generate_facial_swap_frames(&metas, &actor_dir)?
@@ -651,7 +885,6 @@ pub fn build_multi_actor_studio_project(
             None
         };
 
-        let segs: Vec<ActionSegment> = parse_action_sequence_spec(&actor.actions);
         let char_y = actor.ground_y - (h as f32 * actor.scale);
         let mut sub_proj = build_sequenced_skinned_rig_project_ex(
             &actor.id,
@@ -702,7 +935,6 @@ pub fn build_multi_actor_studio_project(
             }
         }
 
-        let z_base = 10 + (idx as i32) * 15;
         for mut tr in sub_proj.tracks {
             if tr.id == "bg_scene" {
                 master_tracks.push(tr);
@@ -1643,6 +1875,10 @@ mod tests {
                 actions: "sneak:24,jump:24,run:24".into(),
                 facial_acting: false,
                 audio_wav_path: None,
+                cel_sheet_path: None,
+                cel_rows: 4,
+                cel_cols: 4,
+                cel_hold: 0,
             }],
         };
         let evs = synthesize_scene_foley_wav(&spec, 72, None, &fw).expect("foley wav");

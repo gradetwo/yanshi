@@ -2226,7 +2226,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("fx_speed_lines", Boolean, false, "是否在高速冲刺段自动生成手绘速度线（默认 true）"),
             param!("fx_action_sparks", Boolean, false, "是否在受惊起跳瞬间于头顶自动生成手绘惊叹星芒（默认 true）"),
             param!("film_finish", String, false, "成片胶片/赛璐璐调色预设：technicolor1940s（默认）/ ink_wash_scroll / anime_cel / none"),
-            param!("actors", Array, true, "角色数组 [{id, image_path, profile?, flip_x?, start_x, ground_y, scale?, actions?, facial_acting?, audio_wav_path?}]"),
+            param!("actors", Array, true, "角色数组 [{id, image_path?, cel_sheet_path?, cel_rows?, cel_cols?, cel_hold?, profile?, flip_x?, start_x, ground_y, scale?, actions?, facial_acting?, audio_wav_path?}]"),
         ]),
     tool!("direct_tv_episode", Core, false, "电视动画多镜头剧集导演：一键编排多景别分镜（全景/双人自动构图/特写反应）、环境色融合、一拍二节奏、跨镜连续拟音+对白混音、安全框双语字幕与播出级 QC 报告", &[
             param!("doc_id", String, false, "目标动画工程文档 ID"),
