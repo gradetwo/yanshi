@@ -919,8 +919,8 @@ pub fn build_multi_actor_studio_project(
                     let ov = if spec.camera_mode == CameraDirectorMode::StaticWide { 1.0f32 } else { 1.12f32 };
                     let bsx = (spec.width as f32 / bg_im.width.max(1) as f32) * ov;
                     let bsy = (spec.height as f32 / bg_im.height.max(1) as f32) * ov;
-                    let btx = -spec.width as f32 * (ov - 1.0) * 0.5;
-                    let bty = -spec.height as f32 * (ov - 1.0) * 0.5;
+                    let btx = -(spec.width as f32) * (ov - 1.0) * 0.5;
+                    let bty = -(spec.height as f32) * (ov - 1.0) * 0.5;
                     master_tracks.push(Track {
                         id: "bg_scene".into(), name: "背景画作".into(), parent_id: None,
                         z_index: 0, depth: 0.0, parallax_factor: 0.85, screen_space: false,
