@@ -39,17 +39,18 @@ pub enum CameraDirectorMode {
     CloseUpActor,
 }
 
-/// 电视动画角色拍数（一拍二=电视标准 12fps 抽帧手感，一拍一=影院全帧流畅；摄影机与特效恒为一拍一）。
+/// 电视动画角色拍数（`on_twos`=电视标准一拍二 12fps，`on_ones`=高速追逐/作画回一拍一 24fps，`auto`=含冲刺动作自动切一拍一、其余一拍二；摄影机与特效恒为一拍一）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CelCadence {
     OnTwos,
     OnOnes,
+    Auto,
 }
 
 impl Default for CelCadence {
     fn default() -> Self {
-        Self::OnTwos
+        Self::Auto
     }
 }
 
@@ -707,18 +708,30 @@ pub fn build_multi_actor_studio_project(
                 master_tracks.push(tr);
                 continue;
             }
+            let resolved_exposure = match spec.cel_cadence {
+                CelCadence::OnTwos => ExposureMode::OnTwos,
+                CelCadence::OnOnes => ExposureMode::OnOnes,
+                CelCadence::Auto => {
+                    let has_fast_action = segs
+                        .iter()
+                        .any(|s| matches!(s.action, RigActionPreset::RunSprint | RigActionPreset::JumpAnticipate));
+                    if has_fast_action {
+                        ExposureMode::OnOnes
+                    } else {
+                        ExposureMode::OnTwos
+                    }
+                }
+            };
             if tr.id == "hero_ground_shadow" {
                 tr.id = format!("shadow_{}", actor.id);
                 tr.name = format!("接地阴影:{}", actor.id);
                 tr.z_index = z_base;
+                tr.exposure = resolved_exposure;
             } else {
                 tr.id = format!("rig_{}", actor.id);
                 tr.name = format!("角色:{}", actor.id);
                 tr.z_index = z_base + 5;
-                tr.exposure = match spec.cel_cadence {
-                    CelCadence::OnTwos => ExposureMode::OnTwos,
-                    CelCadence::OnOnes => ExposureMode::OnOnes,
-                };
+                tr.exposure = resolved_exposure;
                 if idx == 0 {
                     for f in (0..=sub_proj.total_frames).step_by(6) {
                         let tf = tr.transform.sample(f as f32);

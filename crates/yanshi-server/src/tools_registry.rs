@@ -2220,7 +2220,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("camera_mode", String, false, "摄影机导演模式：static_wide / follow_lead（默认）/ two_shot_zoom / two_shot_auto_frame / close_up_actor"),
             param!("focus_actor_id", String, false, "特写模式（close_up_actor）锁定的目标角色 ID"),
             param!("color_harmony_strength", Number, false, "背景环境色融合强度（0.0~0.35，默认 0.10，保护深色墨线）"),
-            param!("cel_cadence", String, false, "电视拍数节奏：on_twos（默认一拍二）/ on_ones（一拍一）"),
+            param!("cel_cadence", String, false, "电视拍数节奏：auto（默认，高速追逐/跳跃自动切一拍一，其余一拍二）/ on_twos / on_ones"),
             param!("min_actor_spacing_px", Number, false, "多角色最小防重叠间距（像素，默认 295.0）"),
             param!("fx_dust_puffs", Boolean, false, "是否在奔跑脚步与跳跃起落帧自动生成手绘赛璐璐扬尘（默认 true）"),
             param!("fx_speed_lines", Boolean, false, "是否在高速冲刺段自动生成手绘速度线（默认 true）"),
