@@ -414,10 +414,35 @@ pub fn auto_split_character_parts(
         (a, b, b - a + 1)
     };
 
-    let mut neck_y = (ny_lo + ny_hi) / 2;
+    // Locate widest head row first so neck_y is ALWAYS strictly below the head's equator/cheeks!
+    let head_scan_lo = min_y + (char_h * 0.10) as usize;
+    let head_scan_hi = min_y + (char_h * if cfg.profile == CharacterProfile::Biped { 0.24 } else { 0.40 }) as usize;
+    let mut head_widest_y = head_scan_lo;
+    let mut head_max_w = 0usize;
+    for y in head_scan_lo..=head_scan_hi.min(max_y) {
+        let (_, _, sw) = central_span_at(y);
+        if sw > head_max_w {
+            head_max_w = sw;
+            head_widest_y = y;
+        }
+    }
+    let head_half_w = (head_max_w as f32 * 0.5).max(12.0);
+    let eff_ny_lo = ny_lo.max(head_widest_y + (char_h * if cfg.profile == CharacterProfile::Biped { 0.06 } else { 0.16 }) as usize).min(ny_hi);
+
+    let neck_dt_min = (max_dt / 4).max(3);
+    let mut neck_y = (eff_ny_lo + ny_hi) / 2;
     let mut best_neck_w = usize::MAX;
-    for y in ny_lo..=ny_hi {
-        let (_, _, span_w) = central_span_at(y);
+    for y in eff_ny_lo..=ny_hi {
+        // Measure thick-core horizontal width crossing spine_x (ignores thin raised arms attached at shoulders!)
+        let mut thick_w = 0usize;
+        if dt[y * w + sx_int] >= neck_dt_min {
+            let mut a = sx_int;
+            let mut b = sx_int;
+            while a > min_x && dt[y * w + (a - 1)] >= neck_dt_min { a -= 1; }
+            while b < max_x && dt[y * w + (b + 1)] >= neck_dt_min { b += 1; }
+            thick_w = b - a + 1;
+        }
+        let span_w = if thick_w > 4 { thick_w } else { central_span_at(y).2 };
         if span_w > 4 && span_w < best_neck_w {
             best_neck_w = span_w;
             neck_y = y;
@@ -525,35 +550,36 @@ pub fn auto_split_character_parts(
         }
     }
 
-    // Seed Left & Right Arms at shoulder outer edges (can grow freely UPWARD into raised waving hands!)
+    let allow_tail = cfg.profile != CharacterProfile::Biped;
+    // Seed Left & Right Arms at shoulder outer edges (strictly below neck_y + 2 so cheeks are NEVER seeded!)
     let shoulder_y = neck_y + ((hip_y - neck_y) as f32 * 0.25) as usize;
-    let arm_y_hi = hip_y.saturating_sub(4);
-    for y in (neck_y + 2)..=arm_y_hi {
+    let arm_y_hi = hip_y.saturating_sub(2);
+    for y in (neck_y + 3)..=arm_y_hi {
         for x in min_x..=max_x {
             let dx = x as f32 - spine_x;
-            // Thin low protrusion far from spine (strictly below shoulder/arm zone) = Tail, NOT Arm!
-            let is_thin_tail = dt[y * w + x] <= (max_dt / 4).max(4)
-                && y > neck_y + ((hip_y - neck_y) * 3 / 5)
-                && dx.abs() > torso_half_w * 1.35;
-            if is_thin_tail {
-                push_seed(x, y, L_TAIL, 0, &mut heap, &mut best_cost, &mut label);
-            } else if dx < -torso_half_w * 0.95 && dx > -torso_half_w * 1.55 && y <= neck_y + ((hip_y - neck_y) * 3 / 5) {
+            if dx < -torso_half_w * 0.95 && dx > -torso_half_w * 1.65 && y <= neck_y + ((hip_y - neck_y) * 3 / 4) {
                 push_seed(x, y, L_ARM_L, 0, &mut heap, &mut best_cost, &mut label);
-            } else if dx > torso_half_w * 0.95 && dx < torso_half_w * 1.55 && y <= neck_y + ((hip_y - neck_y) * 3 / 5) {
+            } else if dx > torso_half_w * 0.95 && dx < torso_half_w * 1.65 && y <= neck_y + ((hip_y - neck_y) * 3 / 4) {
                 push_seed(x, y, L_ARM_R, 0, &mut heap, &mut best_cost, &mut label);
             }
         }
     }
 
-    // Seed Left & Right Legs below hip_y (excluding thin tail filaments!)
+    // Seed Left & Right Legs below hip_y (excluding hanging arms/hands outside hip width AND excluding thin tails!)
+    let hand_hang_y = hip_y + ((max_y - hip_y) * 2 / 5);
     for y in (hip_y + 3)..=max_y {
         for x in min_x..=max_x {
             let dx = x as f32 - spine_x;
-            let is_thin_tail = dt[y * w + x] <= (max_dt / 3).max(5)
-                && dx.abs() > torso_half_w * 1.55
+            let is_thin_tail = allow_tail
+                && y >= hip_y + 6
+                && dt[y * w + x] <= (max_dt / 3).max(5)
+                && dx.abs() > torso_half_w * 1.72
                 && y < hip_y + ((max_y - hip_y) * 2 / 3);
             if is_thin_tail {
                 push_seed(x, y, L_TAIL, 0, &mut heap, &mut best_cost, &mut label);
+            } else if cfg.profile == CharacterProfile::Biped && y < hand_hang_y && dx.abs() > torso_half_w * 1.12 {
+                // Leave hanging human hands/forearms unseeded here so L_ARM_L/L_ARM_R trace cleanly down into them!
+                continue;
             } else {
                 let lbl = if x <= leg_split_x { L_LEG_L } else { L_LEG_R };
                 push_seed(x, y, lbl, 0, &mut heap, &mut best_cost, &mut label);
@@ -594,7 +620,7 @@ pub fn auto_split_character_parts(
                 L_TAIL if uy < neck_y + ((hip_y - neck_y) / 2) && (ux as f32 - spine_x).abs() < torso_half_w * 1.85 => 35,
                 L_TAIL if is_thin_px => 1, // Tail traces continuously through thin filament from tip to hip root!
                 L_TAIL => 25, // Don't bleed from tail into thick leg/torso!
-                L_ARM_L | L_ARM_R if uy < neck_y && !is_thin_px => 35, // Thin raised hands climb freely; thick head cheeks NEVER sliced!
+                L_ARM_L | L_ARM_R if uy <= neck_y && ((ux as f32 - head_cx).abs() < head_half_w * 1.02 || !is_thin_px) => 48, // Protect entire head/cheeks; only thin raised hands outside head climb freely!
                 L_ARM_L | L_ARM_R => 1,
                 _ => 2,
             };
@@ -2010,25 +2036,26 @@ pub fn generate_facial_swap_frames(
         } else {
             skin_rgb
         };
-        let px0 = ex0.saturating_sub(2);
-        let py0 = ey0.saturating_sub(2);
-        let px1 = (ex1 + 2).min(w - 1);
-        let py1 = (ey1 + 2).min(h - 1);
+        let px0 = ex0.saturating_sub(1);
+        let py0 = ey0.saturating_sub(1);
+        let px1 = (ex1 + 1).min(w - 1);
+        let py1 = ey1.min(h - 1);
         let ecx = (ex0 + ex1) as f32 * 0.5;
         let ecy = (ey0 + ey1) as f32 * 0.5;
-        let rx = ((px1 - px0) as f32 * 0.55).max(3.0);
-        let ry = ((py1 - py0) as f32 * 0.55).max(3.0);
+        let rx = ((px1 - px0) as f32 * 0.52).max(3.0);
+        let ry = ((py1 - py0) as f32 * 0.52).max(3.0);
         for y in py0..=py1 {
             for x in px0..=px1 {
                 let i = (y * w + x) * 4;
                 if blink_buf[i + 3] < 40 { continue; }
                 let nx = (x as f32 - ecx) / rx;
                 let ny = (y as f32 - ecy) / ry;
-                if nx * nx + ny * ny <= 1.25 {
+                if nx * nx + ny * ny <= 1.05 {
                     let (r, g, b) = (blink_buf[i], blink_buf[i + 1], blink_buf[i + 2]);
-                    // Replace white/yellow sclera & dark pupil/eyelash inside tight eye ellipse with face fur color
+                    // NEVER overwrite saturated red/pink nose pixels!
+                    let is_red_nose = r >= 160 && r > g.saturating_add(40) && r > b.saturating_add(40);
                     let is_yellow = r >= 155 && g >= 145 && b <= 135 && (r as i32 - b as i32) >= 40;
-                    if r.min(g).min(b) >= 180 || r.max(g).max(b) <= 85 || is_yellow {
+                    if !is_red_nose && (r.min(g).min(b) >= 175 || r.max(g).max(b) <= 90 || is_yellow) {
                         blink_buf[i] = lid_rgb[0];
                         blink_buf[i + 1] = lid_rgb[1];
                         blink_buf[i + 2] = lid_rgb[2];
