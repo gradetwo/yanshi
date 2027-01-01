@@ -154,11 +154,42 @@ pub fn extract_cel_grid_preserve_parts(
     let mut global_max_foot_y = 0usize;
 
     for r in 0..rows {
+        let y0 = r * ch + pad_crop;
+        let h = ch.saturating_sub(pad_crop * 2);
+        // Shift-Left adaptive white-valley column splits: find the emptiest white gutter within ±10%
+        // of each nominal column boundary so outstretched hands/shoes NEVER get sliced into neighbor cells!
+        let mut col_xs = vec![0usize; cols + 1];
+        col_xs[cols] = sheet_w;
+        let search_rad = (cw / 10).max(4);
+        for c in 1..cols {
+            let nom = c * cw;
+            let lo = nom.saturating_sub(search_rad).max(col_xs[c - 1] + 8);
+            let hi = (nom + search_rad).min(sheet_w.saturating_sub(8));
+            let mut best_x = nom;
+            let mut best_fg = usize::MAX;
+            for sx in lo..=hi {
+                let mut fg_cnt = 0usize;
+                for sy in y0..(y0 + h) {
+                    let si = (sy * sheet_w + sx) * 4;
+                    let (pr, pg, pb, pa) = (sheet_rgba[si], sheet_rgba[si + 1], sheet_rgba[si + 2], sheet_rgba[si + 3]);
+                    let min_c = pr.min(pg).min(pb);
+                    let max_c = pr.max(pg).max(pb);
+                    if pa > 24 && !(min_c >= 228 && (max_c - min_c) <= 18) {
+                        fg_cnt += 1;
+                    }
+                }
+                // Prefer exact 0-fg gutter closest to nominal
+                if fg_cnt < best_fg || (fg_cnt == best_fg && sx.abs_diff(nom) < best_x.abs_diff(nom)) {
+                    best_fg = fg_cnt;
+                    best_x = sx;
+                }
+            }
+            col_xs[c] = best_x;
+        }
         for c in 0..cols {
-            let x0 = c * cw + pad_crop;
-            let y0 = r * ch + pad_crop;
-            let w = cw.saturating_sub(pad_crop * 2);
-            let h = ch.saturating_sub(pad_crop * 2);
+            let x0 = col_xs[c] + if c == 0 { pad_crop } else { 1 };
+            let x1 = col_xs[c + 1].saturating_sub(if c + 1 == cols { pad_crop } else { 1 });
+            let w = x1.saturating_sub(x0).max(4);
             let mut buf = vec![0u8; w * h * 4];
 
             for y in 0..h {

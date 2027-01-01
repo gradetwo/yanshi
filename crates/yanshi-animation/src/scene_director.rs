@@ -103,6 +103,9 @@ pub struct ActorRigSpec {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ActionCelBankSpec {
     pub path: String,
+    /// 可选附加原画表路径列表（将多张 1×4 / 2×4 高清原画条无缝拼接为 8 帧 / 12 帧 / 16 帧超长动作库！）。
+    #[serde(default)]
+    pub extra_paths: Vec<String>,
     #[serde(default = "default_two")]
     pub rows: u32,
     #[serde(default = "default_four")]
@@ -866,14 +869,29 @@ pub fn build_multi_actor_studio_project(
             };
             let mut action_banks: HashMap<String, (Vec<String>, u32, bool, f32)> = HashMap::new();
             for (act_key, bank) in &actor.action_cel_sheets {
-                let (paths, fy, hy, x0, x1) = extract_bank(
+                let (mut paths, mut fy, mut hy, mut x0, mut x1) = extract_bank(
                     &bank.path,
                     bank.rows.max(1) as usize,
                     bank.cols.max(1) as usize,
                     bank.preserve_airborne_y,
                     bank.inbetween_on_ones,
-                    act_key,
+                    &format!("{act_key}_s0"),
                 )?;
+                for (ei, ep) in bank.extra_paths.iter().enumerate() {
+                    let (epaths, efy, ehy, ex0, ex1) = extract_bank(
+                        ep,
+                        bank.rows.max(1) as usize,
+                        bank.cols.max(1) as usize,
+                        bank.preserve_airborne_y,
+                        bank.inbetween_on_ones,
+                        &format!("{act_key}_s{}", ei + 1),
+                    )?;
+                    paths.extend(epaths);
+                    fy = fy.max(efy);
+                    hy = hy.min(ehy);
+                    x0 = x0.min(ex0);
+                    x1 = x1.max(ex1);
+                }
                 if cel_png_paths.is_empty() || act_key.eq_ignore_ascii_case("run") {
                     calibrated_foot_y = fy;
                     calibrated_head_y = hy;
