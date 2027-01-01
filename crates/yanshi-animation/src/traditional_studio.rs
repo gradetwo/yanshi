@@ -153,15 +153,47 @@ pub fn extract_cel_grid_preserve_parts(
     let mut raw_cells = Vec::with_capacity(rows * cols);
     let mut global_max_foot_y = 0usize;
 
+    // Sample sheet corner paper RGB so adaptive row & column white-valley splits work on pure white AND warm Xuan paper!
+    let (sp_r, sp_g, sp_b) = (sheet_rgba[0] as i32, sheet_rgba[1] as i32, sheet_rgba[2] as i32);
+    // Shift-Left adaptive white-valley ROW splits for dense 4x4 / 3x4 sheets so raised weapons/feet never clip across rows!
+    let mut row_ys = vec![0usize; rows + 1];
+    row_ys[rows] = sheet_h;
+    let row_search_rad = (ch / 10).max(4);
+    for r in 1..rows {
+        let nom = r * ch;
+        let lo = nom.saturating_sub(row_search_rad).max(row_ys[r - 1] + 8);
+        let hi = (nom + row_search_rad).min(sheet_h.saturating_sub(8));
+        let mut best_y = nom;
+        let mut best_fg = usize::MAX;
+        for sy in lo..=hi {
+            let mut fg_cnt = 0usize;
+            for sx in 0..sheet_w {
+                let si = (sy * sheet_w + sx) * 4;
+                let (pr, pg, pb, pa) = (sheet_rgba[si] as i32, sheet_rgba[si + 1] as i32, sheet_rgba[si + 2] as i32, sheet_rgba[si + 3]);
+                let min_c = pr.min(pg).min(pb);
+                let max_c = pr.max(pg).max(pb);
+                let near_white = min_c >= 228 && (max_c - min_c) <= 18;
+                let near_paper = (pr - sp_r).abs() <= 26 && (pg - sp_g).abs() <= 26 && (pb - sp_b).abs() <= 26 && min_c >= 180;
+                if pa > 24 && !near_white && !near_paper {
+                    fg_cnt += 1;
+                }
+            }
+            if fg_cnt < best_fg || (fg_cnt == best_fg && sy.abs_diff(nom) < best_y.abs_diff(nom)) {
+                best_fg = fg_cnt;
+                best_y = sy;
+            }
+        }
+        row_ys[r] = if best_fg <= 12 { best_y } else { nom };
+    }
+
     for r in 0..rows {
-        let y0 = r * ch + pad_crop;
-        let h = ch.saturating_sub(pad_crop * 2);
+        let y0 = row_ys[r] + if r == 0 { pad_crop } else { 1 };
+        let y1 = row_ys[r + 1].saturating_sub(if r + 1 == rows { pad_crop } else { 1 });
+        let h = y1.saturating_sub(y0).max(4);
         // Shift-Left adaptive white-valley column splits: find the emptiest white gutter within ±10%
         // of each nominal column boundary so outstretched hands/shoes NEVER get sliced into neighbor cells!
         let mut col_xs = vec![0usize; cols + 1];
         col_xs[cols] = sheet_w;
-        // Sample sheet corner paper RGB so adaptive valley split works on warm Xuan paper too
-        let (sp_r, sp_g, sp_b) = (sheet_rgba[0] as i32, sheet_rgba[1] as i32, sheet_rgba[2] as i32);
         let search_rad = (cw / 10).max(4);
         for c in 1..cols {
             let nom = c * cw;
@@ -435,16 +467,24 @@ pub fn extract_cel_grid_preserve_parts(
         }
     }
 
-    // Second pass: register into uniform cell_size x cell_size canvas
+    // Second pass: register into uniform cell_size x cell_size canvas using a SINGLE sheet-wide
+    // uniform scale so outstretched weapons/limbs NEVER cause the character's head/body to shrink!
     let foot_margin = (cell_size / 16).max(12);
+    let max_span = (cell_size - foot_margin * 2).max(16) as f32;
+    let global_max_span = raw_cells
+        .iter()
+        .filter(|rc| rc.fg_count > 0 && rc.max_x >= rc.min_x && rc.max_y >= rc.min_y)
+        .map(|rc| (rc.max_x - rc.min_x + 1).max(rc.max_y - rc.min_y + 1))
+        .max()
+        .unwrap_or(1) as f32;
+    let global_fit_scale = (max_span / global_max_span).min(1.0);
     let mut registered = Vec::with_capacity(raw_cells.len());
     for rc in raw_cells {
         let mut canvas = vec![0u8; cell_size * cell_size * 4];
         if rc.fg_count > 0 && rc.max_x >= rc.min_x && rc.max_y >= rc.min_y {
             let sub_w = rc.max_x - rc.min_x + 1;
             let sub_h = rc.max_y - rc.min_y + 1;
-            let max_span = (cell_size - foot_margin * 2).max(16) as f32;
-            let fit_scale = (max_span / sub_w.max(sub_h) as f32).min(1.0);
+            let fit_scale = global_fit_scale;
             let dst_w = ((sub_w as f32 * fit_scale).round() as usize).max(1);
             let dst_h = ((sub_h as f32 * fit_scale).round() as usize).max(1);
 

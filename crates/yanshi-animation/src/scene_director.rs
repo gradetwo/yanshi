@@ -2361,6 +2361,36 @@ pub fn audit_tv_episode_qc(
         }
     }
 
+    // Shift-Left Action Cadence & Pose-Density Gate: catch slideshow-like fight/run cuts (hold>6 or <4 poses)!
+    for cut in &ep.cuts {
+        for actor in &cut.scene.actors {
+            let is_action_cut = actor.actions.contains("run") || actor.actions.contains("jump");
+            if !is_action_cut { continue; }
+            for (act_name, bank) in &actor.action_cel_sheets {
+                if !(act_name.eq_ignore_ascii_case("run") || act_name.eq_ignore_ascii_case("jump")) {
+                    continue;
+                }
+                if bank.hold > 6 {
+                    warnings.push(format!(
+                        "动作原画卡顿预警: 镜头 {} 角色 {} 动作 {} 单帧停留 hold={}f（<4 张/秒），建议增补原画姿态并将 hold 降至 2~4f（一拍二/一拍三）",
+                        cut.cut_id, actor.id, act_name, bank.hold
+                    ));
+                }
+                let effective_poses = if !bank.cel_indices.is_empty() {
+                    bank.cel_indices.len()
+                } else {
+                    (bank.rows.max(1) * bank.cols.max(1)) as usize * (1 + bank.extra_paths.len())
+                };
+                if effective_poses < 4 {
+                    warnings.push(format!(
+                        "动作姿态过少预警: 镜头 {} 角色 {} 动作 {} 仅配置 {} 张姿态（<4 张），易产生幻灯片跳变感",
+                        cut.cut_id, actor.id, act_name, effective_poses
+                    ));
+                }
+            }
+        }
+    }
+
     TvBroadcastQcReport {
         title: ep.title.clone(),
         passed: warnings.is_empty(),
