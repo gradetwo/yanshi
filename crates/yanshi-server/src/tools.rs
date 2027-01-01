@@ -1987,6 +1987,7 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "extract_painting_animation_assets" => write_extract_painting_animation_assets(ctx, args),
         "run_traditional_studio_qc" => read_run_traditional_studio_qc(ctx, args),
         "direct_animation_scene" => write_direct_animation_scene(ctx, args),
+        "direct_tv_episode" => write_direct_tv_episode(ctx, args),
         "try_stroke" => write_try_stroke(ctx, args),
         "try_batch" => write_try_batch(ctx, args),
         "commit_batch" => write_commit_batch(ctx, args),

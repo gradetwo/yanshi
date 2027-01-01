@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::broadcast_cinema::{classify_phoneme_visemes_from_pcm, PhonemeViseme};
 use crate::camera::Camera2D;
+use crate::export::AudioClip;
+use crate::sequencer::{CrossTransition, CrossTransitionKind, GlobalSubtitleConfig, ShotClip, ShotSequence};
 use crate::keyframe::{AnimTrack, Easing, Keyframe, Transform2D};
 use crate::text_and_fx::LayerEffects;
 use crate::media::load_image_rgba;
@@ -33,6 +35,22 @@ pub enum CameraDirectorMode {
     TwoShotZoom,
     /// 多角色动态自动构图：实时计算全部角色的包围中心与跨度，平滑摇移并自动微调景别让双人/多人始终处于三分法黄金安全框内。
     TwoShotAutoFrame,
+    /// 电视动画特写反应镜头（1.48x 景别锁定 `focus_actor_id` 或主角色上半身/面部表情表演）。
+    CloseUpActor,
+}
+
+/// 电视动画角色拍数（一拍二=电视标准 12fps 抽帧手感，一拍一=影院全帧流畅；摄影机与特效恒为一拍一）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CelCadence {
+    OnTwos,
+    OnOnes,
+}
+
+impl Default for CelCadence {
+    fn default() -> Self {
+        Self::OnTwos
+    }
 }
 
 impl Default for CameraDirectorMode {
@@ -158,7 +176,20 @@ pub struct StudioSceneSpec {
     /// 电影级成片调色与胶片颗粒预设（默认 `technicolor1940s`）。
     #[serde(default)]
     pub film_finish: FilmFinishPreset,
+    /// 特写模式（`close_up_actor`）锁定的目标角色 ID（留空则默认锁定第 1 个角色）。
+    #[serde(default)]
+    pub focus_actor_id: Option<String>,
+    /// 电视摄影环境色融合强度（0.0=关闭，默认 0.10：自动采样背景环境光色温并柔和融入角色赛璐璐像素，保护深色墨线）。
+    #[serde(default = "default_color_harmony")]
+    pub color_harmony_strength: f32,
+    /// 角色拍数节奏（默认 `on_twos` 电视动画一拍二，同时摄影机与扬尘/速度线特效保持 `on_ones` 丝滑运动）。
+    #[serde(default)]
+    pub cel_cadence: CelCadence,
     pub actors: Vec<ActorRigSpec>,
+}
+
+fn default_color_harmony() -> f32 {
+    0.10
 }
 
 fn default_title() -> String {
@@ -501,6 +532,59 @@ pub fn synthesize_scene_foley_wav(
     Ok(event_count)
 }
 
+/// 电视摄影环境色融合：采样背景平均环境色温，将 `strength` 比例的环境光柔和融入角色非墨线像素，消除“贴纸感”。
+pub fn sample_scene_bg_ambient_rgb(bg_path: &Path) -> Option<[f32; 3]> {
+    let img = load_image_rgba(bg_path.to_string_lossy().as_ref()).ok()?;
+    let (mut sr, mut sg, mut sb, mut cnt) = (0.0f64, 0.0f64, 0.0f64, 0u64);
+    for px in img.pixels.chunks_exact(4).step_by(16) {
+        if px[3] < 200 {
+            continue;
+        }
+        let luma = 0.299 * px[0] as f64 + 0.587 * px[1] as f64 + 0.114 * px[2] as f64;
+        if luma > 25.0 && luma < 240.0 {
+            sr += px[0] as f64;
+            sg += px[1] as f64;
+            sb += px[2] as f64;
+            cnt += 1;
+        }
+    }
+    if cnt == 0 {
+        return None;
+    }
+    Some([(sr / cnt as f64) as f32, (sg / cnt as f64) as f32, (sb / cnt as f64) as f32])
+}
+
+pub fn apply_env_color_harmony(rgba: &mut [u8], bg_rgb: [f32; 3], strength: f32) {
+    let k = strength.clamp(0.0, 0.35);
+    if k <= 0.001 {
+        return;
+    }
+    // Normalize ambient tint around neutral 1.0 so luminance doesn't collapse while warmth/coolness matches scene!
+    let mean = ((bg_rgb[0] + bg_rgb[1] + bg_rgb[2]) / 3.0).max(1.0);
+    let tint = [
+        (bg_rgb[0] / mean).clamp(0.82, 1.18),
+        (bg_rgb[1] / mean).clamp(0.82, 1.18),
+        (bg_rgb[2] / mean).clamp(0.82, 1.18),
+    ];
+    for px in rgba.chunks_exact_mut(4) {
+        if px[3] < 20 {
+            continue;
+        }
+        let luma = 0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32;
+        if luma < 48.0 {
+            // Preserve crisp dark hand-drawn ink outlines!
+            continue;
+        }
+        for c in 0..3 {
+            let orig = px[c] as f32;
+            let mult = (orig * tint[c]).min(255.0);
+            let soft_amb = orig * 0.88 + bg_rgb[c] * 0.12;
+            let target = mult * 0.65 + soft_amb * 0.35;
+            px[c] = (orig * (1.0 - k) + target * k).clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
 /// 将 `StudioSceneSpec` 一键编排为完整的 `AnimationProject`。
 pub fn build_multi_actor_studio_project(
     spec: &StudioSceneSpec,
@@ -514,6 +598,11 @@ pub fn build_multi_actor_studio_project(
     let mut master_tracks = Vec::new();
     let mut max_total_frames = 24u32;
     let mut lead_x_samples: Vec<(f32, f32)> = Vec::new();
+    let bg_ambient_rgb = if spec.color_harmony_strength > 0.001 {
+        spec.bg_image_path.as_deref().and_then(|p| sample_scene_bg_ambient_rgb(Path::new(p)))
+    } else {
+        None
+    };
 
     for (idx, actor) in spec.actors.iter().enumerate() {
         let loaded = load_image_rgba(&actor.image_path)
@@ -534,6 +623,9 @@ pub fn build_multi_actor_studio_project(
             }
         }
 
+        if let Some(bg_rgb) = bg_ambient_rgb {
+            apply_env_color_harmony(&mut rgba, bg_rgb, spec.color_harmony_strength);
+        }
         let split = auto_split_character_parts(
             &rgba,
             w,
@@ -623,6 +715,10 @@ pub fn build_multi_actor_studio_project(
                 tr.id = format!("rig_{}", actor.id);
                 tr.name = format!("角色:{}", actor.id);
                 tr.z_index = z_base + 5;
+                tr.exposure = match spec.cel_cadence {
+                    CelCadence::OnTwos => ExposureMode::OnTwos,
+                    CelCadence::OnOnes => ExposureMode::OnOnes,
+                };
                 if idx == 0 {
                     for f in (0..=sub_proj.total_frames).step_by(6) {
                         let tf = tr.transform.sample(f as f32);
@@ -1123,6 +1219,42 @@ pub fn build_multi_actor_studio_project(
                 camera.zoom = AnimTrack::from_keyframes(1.08, z_kfs);
             }
         }
+        CameraDirectorMode::CloseUpActor => {
+            let target_actor = spec
+                .focus_actor_id
+                .as_deref()
+                .and_then(|fid| spec.actors.iter().find(|a| a.id == fid))
+                .or_else(|| spec.actors.first());
+            if let Some(actor) = target_actor {
+                let rig_id = format!("rig_{}", actor.id);
+                if let Some(tr) = master_tracks.iter().find(|t| t.id == rig_id) {
+                    let loaded_dim = load_image_rgba(&actor.image_path)
+                        .map(|im| (im.width as f32 * actor.scale, im.height as f32 * actor.scale))
+                        .unwrap_or((220.0 * actor.scale, 240.0 * actor.scale));
+                    let mut x_kfs = Vec::new();
+                    let mut y_kfs = Vec::new();
+                    let mut z_kfs = Vec::new();
+                    for f in (0..=max_total_frames).step_by(4) {
+                        let tf = tr.transform.sample(f as f32);
+                        let ax = (tf.tx + loaded_dim.0 * 0.5).clamp(cx0 * 0.55, cx0 * 1.45);
+                        let ay = (tf.ty + loaded_dim.1 * 0.42).clamp(cy0 * 0.58, cy0 * 1.38);
+                        let u = (f as f32 / max_total_frames.max(1) as f32).clamp(0.0, 1.0);
+                        x_kfs.push(Keyframe { frame: f as f32, value: ax, easing: Easing::Linear });
+                        y_kfs.push(Keyframe { frame: f as f32, value: ay, easing: Easing::Linear });
+                        z_kfs.push(Keyframe {
+                            frame: f as f32,
+                            value: 1.44 + 0.08 * (u * std::f32::consts::PI).sin(),
+                            easing: Easing::Linear,
+                        });
+                    }
+                    if !x_kfs.is_empty() {
+                        camera.x = AnimTrack::from_keyframes(x_kfs[0].value, x_kfs);
+                        camera.y = AnimTrack::from_keyframes(y_kfs[0].value, y_kfs);
+                        camera.zoom = AnimTrack::from_keyframes(1.44, z_kfs);
+                    }
+                }
+            }
+        }
     }
 
     Ok(AnimationProject {
@@ -1142,6 +1274,271 @@ pub fn build_multi_actor_studio_project(
         post_process_keyframes: pp_keyframes,
         variables: Default::default(),
     })
+}
+
+
+/// 电视动画分镜单镜头规格（对应真实 TV 动画分镜表中的一个 Cut）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TvCutSpec {
+    pub cut_id: String,
+    #[serde(default)]
+    pub name: String,
+    /// 本镜头多角色场景导演配置（含独立景别、角色动作、表情、环境色融合与成片调色）。
+    pub scene: StudioSceneSpec,
+    /// 与下一镜头之间的叠化帧数（`0` = 电视标准硬切 Hard Cut，`>0` = 叠化 CrossDissolve）。
+    #[serde(default)]
+    pub cross_dissolve_frames: u32,
+    /// 本镜头可选对白 WAV 路径。
+    #[serde(default)]
+    pub dialogue_wav: Option<String>,
+    /// 本镜头是否自动合成帧对齐拟音（默认开启）。
+    #[serde(default = "default_true")]
+    pub auto_foley: bool,
+}
+
+/// 电视动画多镜头成片剧集规格（`TvEpisodeSpec`）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TvEpisodeSpec {
+    #[serde(default = "default_title")]
+    pub title: String,
+    #[serde(default = "default_w")]
+    pub width: u32,
+    #[serde(default = "default_h")]
+    pub height: u32,
+    #[serde(default = "default_fps")]
+    pub fps: u32,
+    /// 可选全局双语/中文字幕 SRT 内容（自动渲染于 SMPTE Title-Safe 底部安全框内）。
+    #[serde(default)]
+    pub subtitle_srt: Option<String>,
+    /// 可选全局连续背景音乐/总音轨 WAV 路径。
+    #[serde(default)]
+    pub master_audio_wav: Option<String>,
+    pub cuts: Vec<TvCutSpec>,
+}
+
+/// 电视动画播出级质检报告（`TvBroadcastQcReport`）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TvBroadcastQcReport {
+    pub title: String,
+    pub passed: bool,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub cut_count: usize,
+    pub total_frames: u32,
+    pub duration_sec: f32,
+    pub min_cut_frames: u32,
+    pub foley_event_count: usize,
+    pub audio_peak: f32,
+    pub audio_rms_dbfs: f32,
+    pub subtitle_cue_count: usize,
+    pub warnings: Vec<String>,
+}
+
+/// 对电视动画多镜头剧集与总混音 WAV 执行播出级质检（剪辑节奏、最小镜头时长、跳切检测、音量削波与字幕可读性）。
+pub fn audit_tv_episode_qc(
+    ep: &TvEpisodeSpec,
+    cut_frames: &[u32],
+    foley_event_count: usize,
+    master_wav: Option<&Path>,
+) -> TvBroadcastQcReport {
+    let mut warnings = Vec::new();
+    let total_frames: u32 = cut_frames.iter().sum();
+    let fps = ep.fps.max(1);
+    let duration_sec = total_frames as f32 / fps as f32;
+    let min_cut_frames = cut_frames.iter().copied().min().unwrap_or(0);
+
+    if ep.width < 1280 || ep.height < 720 {
+        warnings.push(format!("分辨率 {}x{} 低于 HD 720p 电视播出标准", ep.width, ep.height));
+    }
+    if min_cut_frames < 18 {
+        warnings.push(format!("存在过短镜头 ({min_cut_frames} 帧 < 0.75s)，易造成闪切疲劳"));
+    }
+    for w in ep.cuts.windows(2) {
+        if w[0].scene.camera_mode == w[1].scene.camera_mode
+            && w[0].scene.camera_mode == CameraDirectorMode::StaticWide
+            && w[0].cross_dissolve_frames == 0
+        {
+            warnings.push(format!(
+                "镜头 '{}' → '{}' 连续使用固定全景硬切，建议切换景别或使用叠化以避免跳切",
+                w[0].cut_id, w[1].cut_id
+            ));
+        }
+    }
+
+    let (mut peak, mut rms_dbfs) = (0.0f32, -96.0f32);
+    if let Some(wp) = master_wav {
+        if let Ok((pcm, _)) = read_wav_mono_f32(wp) {
+            if !pcm.is_empty() {
+                let mut sum_sq = 0.0f64;
+                for &s in &pcm {
+                    let a = s.abs();
+                    if a > peak {
+                        peak = a;
+                    }
+                    sum_sq += (s as f64) * (s as f64);
+                }
+                let rms = (sum_sq / pcm.len() as f64).sqrt().max(1e-6);
+                rms_dbfs = (20.0 * rms.log10()) as f32;
+                if peak > 0.99 {
+                    warnings.push(format!("总音轨峰值 {peak:.3} 接近削波 (0 dBFS)"));
+                }
+            }
+        }
+    }
+
+    let subtitle_cue_count = ep
+        .subtitle_srt
+        .as_deref()
+        .map(|s| s.matches("-->").count())
+        .unwrap_or(0);
+
+    TvBroadcastQcReport {
+        title: ep.title.clone(),
+        passed: warnings.is_empty(),
+        width: ep.width,
+        height: ep.height,
+        fps,
+        cut_count: ep.cuts.len(),
+        total_frames,
+        duration_sec,
+        min_cut_frames,
+        foley_event_count,
+        audio_peak: peak,
+        audio_rms_dbfs: rms_dbfs,
+        subtitle_cue_count,
+        warnings,
+    }
+}
+
+/// 将 `TvEpisodeSpec` 一键编排为完整的电视动画多镜头 `ShotSequence` + 跨镜总混音 WAV + 播出级质检报告。
+pub fn build_tv_episode_sequence(
+    ep: &TvEpisodeSpec,
+    work_dir: &Path,
+) -> Result<(ShotSequence, TvBroadcastQcReport), String> {
+    if ep.cuts.is_empty() {
+        return Err("TvEpisodeSpec 至少需要 1 个镜头 (cut)".into());
+    }
+    std::fs::create_dir_all(work_dir).map_err(|e| format!("创建剧集工作目录失败: {e}"))?;
+
+    let sr = 24_000u32;
+    let mut seq = ShotSequence::new(&ep.title, ep.width, ep.height, ep.fps);
+    let mut cut_frames = Vec::with_capacity(ep.cuts.len());
+    let mut master_pcm: Vec<f32> = Vec::new();
+    let mut total_foley_events = 0usize;
+
+    for (idx, cut) in ep.cuts.iter().enumerate() {
+        let mut sc = cut.scene.clone();
+        sc.width = ep.width;
+        sc.height = ep.height;
+        sc.fps = ep.fps;
+        let cut_dir = work_dir.join(format!("cut_{:02}_{}", idx + 1, cut.cut_id));
+        let proj = build_multi_actor_studio_project(&sc, &cut_dir)?;
+        let n_frames = proj.total_frames;
+        cut_frames.push(n_frames);
+
+        // Synthesize or load per-cut audio and append continuously into episode master PCM
+        let cut_wav = cut_dir.join("cut_mix.wav");
+        let dlg_p = cut.dialogue_wav.as_deref().map(Path::new);
+        if cut.auto_foley {
+            let evs = synthesize_scene_foley_wav(&sc, n_frames, dlg_p, &cut_wav)?;
+            total_foley_events += evs;
+            let (pcm, _) = read_wav_mono_f32(&cut_wav)?;
+            master_pcm.extend_from_slice(&pcm);
+        } else if let Some(dp) = dlg_p {
+            let (pcm, dsr) = read_wav_mono_f32(dp)?;
+            let target_len = ((n_frames as f32 / ep.fps.max(1) as f32) * sr as f32).ceil() as usize;
+            let ratio = dsr as f32 / sr as f32;
+            for i in 0..target_len {
+                let si = (i as f32 * ratio) as usize;
+                master_pcm.push(pcm.get(si).copied().unwrap_or(0.0));
+            }
+        } else {
+            let target_len = ((n_frames as f32 / ep.fps.max(1) as f32) * sr as f32).ceil() as usize;
+            master_pcm.resize(master_pcm.len() + target_len, 0.0);
+        }
+
+        let mut clip = ShotClip::new(&cut.cut_id, proj);
+        if !cut.name.is_empty() {
+            clip.name = cut.name.clone();
+        }
+        if cut.cross_dissolve_frames > 0 && idx + 1 < ep.cuts.len() {
+            clip.cross_transition_out = Some(CrossTransition {
+                frames: cut.cross_dissolve_frames,
+                kind: CrossTransitionKind::CrossDissolve,
+                softness_px: 0.0,
+            });
+        }
+        seq = seq.with_shot(clip);
+    }
+
+    // Mix optional continuous master_audio_wav (e.g. background score) underneath episode master PCM
+    if let Some(ref m_wav) = ep.master_audio_wav {
+        if let Ok((bgm, bsr)) = read_wav_mono_f32(Path::new(m_wav)) {
+            let ratio = bsr as f32 / sr as f32;
+            for (i, s) in master_pcm.iter_mut().enumerate() {
+                let bi = (i as f32 * ratio) as usize;
+                let b = bgm.get(bi).copied().unwrap_or(0.0);
+                *s = (*s + b * 0.35).clamp(-0.98, 0.98);
+            }
+        }
+    }
+
+    // Encode episode master 16-bit mono WAV
+    let master_wav_path = work_dir.join("episode_master_mix.wav");
+    if !master_pcm.is_empty() {
+        let mut pcm_bytes = Vec::with_capacity(master_pcm.len() * 2);
+        for s in &master_pcm {
+            pcm_bytes.extend_from_slice(&((*s * 32767.0) as i16).to_le_bytes());
+        }
+        let dlen = pcm_bytes.len() as u32;
+        let mut wav = Vec::with_capacity(44 + pcm_bytes.len());
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + dlen).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&sr.to_le_bytes());
+        wav.extend_from_slice(&(sr * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&dlen.to_le_bytes());
+        wav.extend_from_slice(&pcm_bytes);
+        std::fs::write(&master_wav_path, &wav).map_err(|e| format!("写入剧集总音轨失败: {e}"))?;
+        seq = seq.with_audio(AudioClip {
+            path: master_wav_path.to_string_lossy().to_string(),
+            start_sec: 0.0,
+            volume: 1.0,
+            loop_audio: false,
+            ..Default::default()
+        });
+    }
+
+    // Broadcast Title-Safe global bilingual subtitles (SMPTE RP 2046 bottom safe margin)
+    if let Some(ref srt) = ep.subtitle_srt {
+        seq.global_subtitle = Some(GlobalSubtitleConfig {
+            srt_path: None,
+            srt_content: Some(srt.clone()),
+            font_size: 30.0,
+            secondary_font_size: 21.0,
+            font_family: None,
+            font_path: None,
+            color: [255, 252, 240, 255],
+            secondary_color: [232, 236, 244, 255],
+            stroke_color: [14, 14, 18, 255],
+            stroke_width: 3.5,
+            bg_box_color: Some([12, 14, 18, 130]),
+            bottom_margin_px: 44.0,
+        });
+    }
+
+    let qc = audit_tv_episode_qc(ep, &cut_frames, total_foley_events, Some(&master_wav_path));
+    if let Ok(qc_json) = serde_json::to_string_pretty(&qc) {
+        let _ = std::fs::write(work_dir.join("broadcast_qc_report.json"), qc_json);
+    }
+    Ok((seq, qc))
 }
 
 #[cfg(test)]
@@ -1219,6 +1616,9 @@ mod tests {
             fx_speed_lines: true,
             fx_action_sparks: true,
             film_finish: FilmFinishPreset::Technicolor1940s,
+            focus_actor_id: None,
+            color_harmony_strength: 0.10,
+            cel_cadence: CelCadence::OnTwos,
             actors: vec![ActorRigSpec {
                 id: "hero".into(),
                 image_path: String::new(),
@@ -1240,5 +1640,68 @@ mod tests {
         let _ = std::fs::remove_file(&sp);
         let _ = std::fs::remove_file(&sk);
         let _ = std::fs::remove_file(&fw);
+    }
+
+    #[test]
+    fn env_color_harmony_and_tv_broadcast_qc_work() {
+        // Warm sunlit background should gently warm white cel pixels while keeping dark ink untouched
+        let mut cel = vec![
+            240, 240, 240, 255, // white fur
+            20, 20, 20, 255,    // black ink outline
+        ];
+        apply_env_color_harmony(&mut cel, [235.0, 195.0, 135.0], 0.15);
+        assert!(cel[0] > cel[2], "white fur must warm toward sunlit background");
+        assert_eq!(&cel[4..8], &[20, 20, 20, 255], "dark ink outline must stay crisp");
+
+        let dummy_scene = StudioSceneSpec {
+            title: "cut".into(),
+            width: 1280,
+            height: 720,
+            fps: 24,
+            bg_image_path: None,
+            fg_image_path: None,
+            camera_mode: CameraDirectorMode::TwoShotAutoFrame,
+            min_actor_spacing_px: 295.0,
+            fx_dust_puffs: true,
+            fx_speed_lines: true,
+            fx_action_sparks: true,
+            film_finish: FilmFinishPreset::Technicolor1940s,
+            focus_actor_id: None,
+            color_harmony_strength: 0.10,
+            cel_cadence: CelCadence::OnTwos,
+            actors: vec![],
+        };
+        let ep = TvEpisodeSpec {
+            title: "TV_QC_Test".into(),
+            width: 1280,
+            height: 720,
+            fps: 24,
+            subtitle_srt: Some("1\n00:00:00,000 --> 00:00:01,500\n测试台词\n".into()),
+            master_audio_wav: None,
+            cuts: vec![
+                TvCutSpec {
+                    cut_id: "c1".into(),
+                    name: "Wide".into(),
+                    scene: dummy_scene.clone(),
+                    cross_dissolve_frames: 0,
+                    dialogue_wav: None,
+                    auto_foley: true,
+                },
+                TvCutSpec {
+                    cut_id: "c2".into(),
+                    name: "CU".into(),
+                    scene: StudioSceneSpec {
+                        camera_mode: CameraDirectorMode::CloseUpActor,
+                        ..dummy_scene
+                    },
+                    cross_dissolve_frames: 0,
+                    dialogue_wav: None,
+                    auto_foley: true,
+                },
+            ],
+        };
+        let qc = audit_tv_episode_qc(&ep, &[48, 48], 10, None);
+        assert!(qc.passed, "valid 2-cut TV episode should pass broadcast QC: {:?}", qc.warnings);
+        assert_eq!(qc.subtitle_cue_count, 1);
     }
 }

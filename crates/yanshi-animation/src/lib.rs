@@ -61,8 +61,10 @@ pub use heuristic_creative::{
 };
 pub use scene_director::{
     build_multi_actor_studio_project, extract_wav_visemes, read_wav_mono_f32,
+    apply_env_color_harmony, audit_tv_episode_qc, build_tv_episode_sequence, sample_scene_bg_ambient_rgb,
     synthesize_scene_foley_wav, write_cel_action_spark_png, write_cel_dust_puff_png,
-    write_cel_speed_lines_png, ActorRigSpec, FilmFinishPreset,
+    write_cel_speed_lines_png, ActorRigSpec, CelCadence, FilmFinishPreset, TvBroadcastQcReport,
+    TvCutSpec, TvEpisodeSpec,
     CameraDirectorMode, StudioSceneSpec,
 };
 pub use part_splitter::{

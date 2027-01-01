@@ -6406,6 +6406,48 @@ pub(super) fn write_direct_animation_scene(
     }))
 }
 
+/// 11. `direct_tv_episode`：电视动画多镜头剧集导演编排（一键串联多景别镜头、环境色融合、一拍二节奏、
+/// 跨镜连续拟音+对白混音、SMPTE 标题安全框双语字幕与播出级质检报告，并可选直接渲染 MP4）。
+pub(super) fn write_direct_tv_episode(
+    ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
+    let args_obj = args
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
+    let doc_key = animation_doc_key(ctx, args_obj);
+    let ep: yanshi_animation::TvEpisodeSpec = serde_json::from_value(args.clone())
+        .map_err(|e| err_detail!(InvalidArgument, format!("TvEpisodeSpec 参数解析失败: {e}")))?;
+    let work_dir = std::env::temp_dir().join(format!("yanshi_tv_ep_{doc_key}"));
+    let (seq, qc) = yanshi_animation::build_tv_episode_sequence(&ep, &work_dir)
+        .map_err(|e| err_detail!(InvalidArgument, e))?;
+    let seq_json_path = work_dir.join("episode_sequence.json");
+    if let Ok(raw) = serde_json::to_string_pretty(&seq) {
+        let _ = std::fs::write(&seq_json_path, raw);
+    }
+    let mut rendered_mp4: Option<String> = None;
+    if let Some(out_p) = args_obj.get("output_mp4").and_then(|v| v.as_str()) {
+        let opts = yanshi_animation::ExportOptions {
+            format: yanshi_animation::ExportFormat::Mp4H264,
+            crf: 18,
+            scale: 1.0,
+            ..Default::default()
+        };
+        let cache_dir = work_dir.join("shot_cache");
+        yanshi_animation::export_shot_sequence(&seq, std::path::Path::new(out_p), opts, Some(&cache_dir))
+            .map_err(|e| err_detail!(InvalidArgument, format!("导出剧集 MP4 失败: {e}")))?;
+        rendered_mp4 = Some(out_p.to_string());
+    }
+    Ok(json!({
+        "doc_id": doc_key,
+        "title": ep.title,
+        "work_dir": work_dir.to_string_lossy(),
+        "sequence_json": seq_json_path.to_string_lossy(),
+        "output_mp4": rendered_mp4,
+        "broadcast_qc": qc,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::document::{DocumentSettings, NewDocument};

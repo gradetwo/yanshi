@@ -57,6 +57,7 @@ fn falling_snow(z: i32, count: u32, seed: u64) -> Track {
 fn build_shot1_diorama_establish() -> AnimationProject {
     let mut cam = Camera2D::centered(W, H);
     cam.zoom = AnimTrack {
+        extrapolation: Default::default(),
         default_value: 1.02,
         keyframes: vec![
             Keyframe::new(0.0, 1.02, Easing::EaseInOutCubic),
@@ -132,6 +133,7 @@ fn build_shot1_diorama_establish() -> AnimationProject {
 fn build_shot2_fox_keeper_blink() -> AnimationProject {
     let mut cam = Camera2D::centered(W, H);
     cam.zoom = AnimTrack {
+        extrapolation: Default::default(),
         default_value: 1.03,
         keyframes: vec![
             Keyframe::new(0.0, 1.02, Easing::EaseInOutCubic),
@@ -200,6 +202,7 @@ fn build_shot2_fox_keeper_blink() -> AnimationProject {
 fn build_shot3_snowy_finale() -> AnimationProject {
     let mut cam = Camera2D::centered(W, H);
     cam.zoom = AnimTrack {
+        extrapolation: Default::default(),
         default_value: 1.12,
         keyframes: vec![
             Keyframe::new(0.0, 1.14, Easing::EaseOutCubic),

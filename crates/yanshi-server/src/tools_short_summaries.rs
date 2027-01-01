@@ -264,4 +264,5 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("extract_painting_animation_assets", "一键将 Yanshi 画作/图层自动分件为头/眼/口/躯干/四肢/尾巴独立动画图层并装配骨骼工程。"),
     ("run_traditional_studio_qc", "只读运行传统动画律表与原画表缺肢/定格自动质检关卡。"),
     ("direct_animation_scene", "多角色互动导演编排：多原画角色自动分件+软蒙皮+真实WAV对口型+动态摄影机。"),
+    ("direct_tv_episode", "电视动画多镜头剧集导演：多景别分镜+环境色融合+跨镜拟音混音+双语字幕+播出质检。"),
 ];

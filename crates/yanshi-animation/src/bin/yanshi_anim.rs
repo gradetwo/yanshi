@@ -30,7 +30,8 @@ fn usage() {
          \x20 yanshi-anim split-parts <角色或画作.png> <输出目录> [--profile cartoon|biped|quadruped] [--bleed 6] [--bg <背景.png>] [--render-demo <out.mp4>] [--json]\n\
          \x20 yanshi-anim studio-qc <原画表.png> --rows <r> --cols <c> [--json]\n\
          \x20 yanshi-anim extract-scene <场景画作.png> <输出目录> [--bg-tol 32] [--min-px 250] [--json]\n\
-         \x20 yanshi-anim direct-scene <多角色场景.json> <输出.mp4> [--work-dir <目录>] [--audio <音轨.wav>] [--auto-foley]\n\n\
+         \x20 yanshi-anim direct-scene <多角色场景.json> <输出.mp4> [--work-dir <目录>] [--audio <音轨.wav>] [--auto-foley]\n\
+         \x20 yanshi-anim direct-episode <电视剧集分镜.json> <输出.mp4> [--work-dir <目录>]\n\n\
          选项:\n\
          \x20 --width <px>        画布宽（16..=7680，默认 640）\n\
          \x20 --height <px>       画布高（16..=4320，默认 360）\n\
@@ -258,6 +259,73 @@ fn main() -> ExitCode {
             }
         }
         return ExitCode::SUCCESS;
+    }
+
+    if args.get(1).map(|s| s.as_str()) == Some("direct-episode") {
+        if args.len() < 4 {
+            eprintln!("用法: yanshi-anim direct-episode <电视剧集分镜.json> <输出.mp4> [--work-dir <目录>]");
+            return ExitCode::from(2);
+        }
+        let ep_path = &args[2];
+        let out_mp4 = PathBuf::from(&args[3]);
+        let mut work_dir = std::env::temp_dir().join("yanshi_direct_episode_work");
+        let mut j = 4;
+        while j < args.len() {
+            if args[j] == "--work-dir" {
+                if let Some(v) = args.get(j + 1) { work_dir = PathBuf::from(v); }
+                j += 2;
+            } else {
+                j += 1;
+            }
+        }
+        let raw_json = match std::fs::read_to_string(ep_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("[direct-episode] 读取剧集 JSON 失败: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let ep: yanshi_animation::TvEpisodeSpec = match serde_json::from_str(&raw_json) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("[direct-episode] 解析 TvEpisodeSpec 失败: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let (seq, qc) = match yanshi_animation::build_tv_episode_sequence(&ep, &work_dir) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[direct-episode] 编排多镜头剧集失败: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        println!(
+            "[direct-episode] 播出质检: passed={} | 镜头数={} | 总帧数={} ({:.2}s) | 拟音事件={} | 字幕条数={} | 音频峰值={:.2} ({:.1} dBFS)",
+            qc.passed, qc.cut_count, qc.total_frames, qc.duration_sec, qc.foley_event_count, qc.subtitle_cue_count, qc.audio_peak, qc.audio_rms_dbfs
+        );
+        for w in &qc.warnings {
+            eprintln!("[direct-episode][QC 警告] {w}");
+        }
+        let opts = ExportOptions {
+            format: ExportFormat::Mp4H264,
+            crf: 18,
+            scale: 1.0,
+            ..Default::default()
+        };
+        let cache_dir = work_dir.join("shot_cache");
+        match yanshi_animation::export_shot_sequence(&seq, &out_mp4, opts, Some(&cache_dir)) {
+            Ok(rep) => {
+                println!(
+                    "[direct-episode] 剧集成片渲染完成: {} ({}x{} @{}fps, {} 帧, {} 个镜头)",
+                    out_mp4.display(), rep.width, rep.height, rep.fps, rep.total_frames, rep.total_shots
+                );
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("[direct-episode] 导出剧集 MP4 失败: {e}");
+                return ExitCode::from(2);
+            }
+        }
     }
 
     if args.get(1).map(|s| s.as_str()) == Some("direct-scene") {

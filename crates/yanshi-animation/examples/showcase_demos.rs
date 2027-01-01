@@ -241,6 +241,7 @@ fn build_demo1(asset_dir: &Path) -> AnimationProject {
     let mut proj = make_project("Demo1_Anime_Domain_VFX", W, H, FPS, total, [8, 12, 24, 255]);
     proj.camera = Camera2D {
         x: AnimTrack {
+            extrapolation: Default::default(),
             default_value: W as f32 * 0.5,
             keyframes: vec![
                 Keyframe { frame: 0.0, value: W as f32 * 0.5 - 24.0, easing: Easing::EaseInOutCubic },
@@ -250,6 +251,7 @@ fn build_demo1(asset_dir: &Path) -> AnimationProject {
         },
         y: AnimTrack::constant(H as f32 * 0.5),
         zoom: AnimTrack {
+            extrapolation: Default::default(),
             default_value: 1.0,
             keyframes: vec![
                 Keyframe { frame: 0.0, value: 1.0, easing: Easing::EaseInOutCubic },
@@ -296,6 +298,7 @@ fn build_demo1(asset_dir: &Path) -> AnimationProject {
         },
     );
     t_city.transform = AnimTrack {
+        extrapolation: Default::default(),
         default_value: Transform2D { tx: 280.0, ty: 120.0, sx: 1.25, sy: 1.15, ..Default::default() },
         keyframes: vec![
             Keyframe {
@@ -428,6 +431,7 @@ fn build_demo1(asset_dir: &Path) -> AnimationProject {
         },
     );
     t_dash.transform = AnimTrack {
+        extrapolation: Default::default(),
         default_value: Transform2D { tx: -260.0, ty: 290.0, ..Default::default() },
         keyframes: vec![
             Keyframe { frame: 6.0, value: Transform2D { tx: -260.0, ty: 320.0, rot_deg: -12.0, ..Default::default() }, easing: Easing::EaseInQuad },
@@ -485,6 +489,7 @@ fn build_demo1(asset_dir: &Path) -> AnimationProject {
     );
     t_title.in_frame = Some(36);
     t_title.transform = AnimTrack {
+        extrapolation: Default::default(),
         default_value: Transform2D { sx: 1.6, sy: 1.6, opacity: 0.0, pivot_x: W as f32 * 0.5, pivot_y: 235.0, ..Default::default() },
         keyframes: vec![
             Keyframe {
@@ -640,6 +645,7 @@ fn build_demo2(asset_dir: &Path) -> AnimationProject {
         );
         let dir = if idx % 2 == 0 { 1.0 } else { -1.0 };
         orb.transform = AnimTrack {
+            extrapolation: Default::default(),
             default_value: Transform2D::default(),
             keyframes: vec![
                 Keyframe { frame: 0.0, value: Transform2D { tx: -30.0 * dir, ..Default::default() }, easing: Easing::EaseInOutCubic },
@@ -810,6 +816,7 @@ fn build_demo2(asset_dir: &Path) -> AnimationProject {
                 local_y: 350.0,
                 length: 120.0,
                 angle_deg: AnimTrack {
+                    extrapolation: Default::default(),
                     default_value: -90.0,
                     keyframes: vec![
                         Keyframe { frame: 0.0, value: -96.0, easing: Easing::EaseInOutCubic },
@@ -827,6 +834,7 @@ fn build_demo2(asset_dir: &Path) -> AnimationProject {
                 local_y: 12.0,
                 length: 140.0,
                 angle_deg: AnimTrack {
+                    extrapolation: Default::default(),
                     default_value: 25.0,
                     keyframes: vec![
                         Keyframe { frame: 0.0, value: 45.0, easing: Easing::EaseInOutCubic },
@@ -1069,6 +1077,7 @@ fn build_demo3(asset_dir: &Path, ref_video_path: &Path) -> ShotSequence {
     // Shot 2: Disk BitmapSequence (cel explosion) + CustomSprite embers + emerald grading
     let mut s2 = make_project("Shot2_DiskSequence_Cel", W, H, FPS, shot_frames, [10, 26, 24, 255]);
     s2.camera.zoom = AnimTrack {
+        extrapolation: Default::default(),
         default_value: 1.0,
         keyframes: vec![
             Keyframe { frame: 0.0, value: 0.95, easing: Easing::EaseOutQuad },
@@ -1256,6 +1265,11 @@ fn build_demo3(asset_dir: &Path, ref_video_path: &Path) -> ShotSequence {
                 name: "VideoClip Overlay".to_owned(),
                 project: Some(s1),
                 project_path: None,
+                cross_transition_out: None,
+                trim_in: None,
+                trim_out: None,
+                speed_scale: 1.0,
+                reverse: false,
                 transition_out: Some(TransitionClip {
                     start_frame: 0.0,
                     end_frame: 8.0,
@@ -1268,6 +1282,11 @@ fn build_demo3(asset_dir: &Path, ref_video_path: &Path) -> ShotSequence {
                 name: "BitmapSequence Cel".to_owned(),
                 project: Some(s2),
                 project_path: None,
+                cross_transition_out: None,
+                trim_in: None,
+                trim_out: None,
+                speed_scale: 1.0,
+                reverse: false,
                 transition_out: Some(TransitionClip {
                     start_frame: 0.0,
                     end_frame: 6.0,
@@ -1280,9 +1299,15 @@ fn build_demo3(asset_dir: &Path, ref_video_path: &Path) -> ShotSequence {
                 name: "Volumetric Finale".to_owned(),
                 project: Some(s3),
                 project_path: None,
+                cross_transition_out: None,
+                trim_in: None,
+                trim_out: None,
+                speed_scale: 1.0,
+                reverse: false,
                 transition_out: None,
             },
         ],
+        audio_tracks: Vec::new(),
         global_subtitle: Some(GlobalSubtitleConfig {
             srt_path: None,
             srt_content: Some(
