@@ -197,6 +197,8 @@ pub enum FilmFinishPreset {
     AnimeCel,
     /// 高反差纯黑白水墨武侠质感（极低饱和 + 锐利墨韵对比 + 暗角与宣纸颗粒）。
     SumiInkMonochrome,
+    /// 1960s-70s 经典连环画/小人书老版印刷质感（暖米黄旧纸、锐利白描线稿对比、旧纸颗粒 + 自动双线黑框画幅）。
+    LianhuanhuaPrint,
 }
 
 impl Default for FilmFinishPreset {
@@ -245,6 +247,16 @@ impl FilmFinishPreset {
                 saturation: 0.04,
                 warmth: 0.02,
                 grain_strength: 0.028,
+                filmic_tone_map: true,
+                ..PostProcess::default()
+            },
+            Self::LianhuanhuaPrint => PostProcess {
+                vignette_strength: 0.14,
+                vignette_softness: 0.68,
+                contrast: 1.12,
+                saturation: 0.20,
+                warmth: 0.08,
+                grain_strength: 0.032,
                 filmic_tone_map: true,
                 ..PostProcess::default()
             },
@@ -543,6 +555,42 @@ pub fn write_cel_ink_splash_png(path: &Path) -> Result<(u32, u32), String> {
         .ok_or_else(|| "编码 fx_ink_splash.png 失败".to_string())?;
     std::fs::write(path, png).map_err(|e| format!("写入 fx_ink_splash.png 失败: {e}"))?;
     Ok((w as u32, h as u32))
+}
+
+/// 程序化生成经典老式连环画/小人书双线黑框透明画幅遮罩（screen_space 固定覆盖，含宣纸米黄外边距与内外双黑线框）。
+pub fn write_lianhuanhua_frame_png(path: &Path, width: u32, height: u32) -> Result<(u32, u32), String> {
+    let (w, h) = (width as usize, height as usize);
+    let mut buf = vec![0u8; w * h * 4];
+    let margin = 14usize;
+    let outer_thick = 3usize;
+    let inner_gap = 4usize;
+    let inner_thick = 1usize;
+    let inner_start = margin + outer_thick + inner_gap;
+    let inner_end = inner_start + inner_thick;
+    // Warm vintage newsprint cream outer border + crisp charcoal-black double line frame
+    let (pr, pg, pb) = (242u8, 234u8, 214u8);
+    let (ir, ig, ib) = (26u8, 24u8, 22u8);
+    for y in 0..h {
+        let dy = y.min(h.saturating_sub(1 + y));
+        for x in 0..w {
+            let dx = x.min(w.saturating_sub(1 + x));
+            let d = dx.min(dy);
+            let i = (y * w + x) * 4;
+            if d < margin {
+                buf[i] = pr; buf[i + 1] = pg; buf[i + 2] = pb; buf[i + 3] = 255;
+            } else if d < margin + outer_thick {
+                buf[i] = ir; buf[i + 1] = ig; buf[i + 2] = ib; buf[i + 3] = 255;
+            } else if d < inner_start {
+                buf[i] = pr; buf[i + 1] = pg; buf[i + 2] = pb; buf[i + 3] = 235;
+            } else if d < inner_end {
+                buf[i] = ir; buf[i + 1] = ig; buf[i + 2] = ib; buf[i + 3] = 245;
+            }
+        }
+    }
+    let png = yanshi_render::png::encode_png(width, height, &buf)
+        .ok_or_else(|| "编码 lianhuanhua_frame.png 失败".to_string())?;
+    std::fs::write(path, png).map_err(|e| format!("写入 lianhuanhua_frame.png 失败: {e}"))?;
+    Ok((width, height))
 }
 
 /// 程序化生成经典手绘漫画受惊/起跳星芒射线贴图（64x64 RGBA PNG，5 道暖金放射短线+细墨描边）。
@@ -1880,6 +1928,44 @@ pub fn build_multi_actor_studio_project(
         }
     }
 
+    // Auto-attach fixed screen-space vintage double-line picture-book frame for LianhuanhuaPrint!
+    if spec.film_finish == FilmFinishPreset::LianhuanhuaPrint {
+        let frame_path = work_dir.join("fx_lianhuanhua_frame.png");
+        let (fw, fh) = write_lianhuanhua_frame_png(&frame_path, spec.width, spec.height)?;
+        master_tracks.push(Track {
+            id: "fx_lianhuanhua_frame".into(),
+            name: "连环画双线黑框画幅".into(),
+            parent_id: None,
+            z_index: 250,
+            depth: 1.0,
+            parallax_factor: 0.0,
+            screen_space: true,
+            blend_mode: BlendMode::SrcOver,
+            exposure: ExposureMode::OnOnes,
+            transform: AnimTrack::constant(Transform2D::default()),
+            visible: true,
+            in_frame: None,
+            out_frame: None,
+            motion_path: None,
+            reveal_mask: None,
+            effects: LayerEffects::default(),
+            oscillate: None,
+            matte_track_id: None,
+            matte_inverted: false,
+            matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
+            wind_warp: None,
+            content: TrackKind::BitmapRgba {
+                width: fw,
+                height: fh,
+                rgba_b64: String::new(),
+                file_path: Some(frame_path.to_string_lossy().to_string()),
+                source_layer_id: None,
+            },
+        });
+    }
+
     // Optional multiplane foreground parallax layer (1.32x parallax above all characters)
     if let Some(ref fg_path) = spec.fg_image_path {
         let fg_img = load_image_rgba(fg_path)
@@ -1934,9 +2020,9 @@ pub fn build_multi_actor_studio_project(
         for lf in landing_impact_frames {
             let pre_f = lf.saturating_sub(1) as f32;
             let impact_pp = PostProcess {
-                shake_amplitude: if spec.film_finish == FilmFinishPreset::SumiInkMonochrome { 6.5 } else { 4.2 },
+                shake_amplitude: if matches!(spec.film_finish, FilmFinishPreset::SumiInkMonochrome | FilmFinishPreset::LianhuanhuaPrint) { 6.2 } else { 4.2 },
                 shake_frequency: 18.0,
-                exposure_flash: if spec.film_finish == FilmFinishPreset::SumiInkMonochrome { 0.28 } else { 0.0 },
+                exposure_flash: if spec.film_finish == FilmFinishPreset::SumiInkMonochrome { 0.28 } else if spec.film_finish == FilmFinishPreset::LianhuanhuaPrint { 0.18 } else { 0.0 },
                 ..base_pp
             };
             pp_keyframes.push(PostProcessKeyframe {

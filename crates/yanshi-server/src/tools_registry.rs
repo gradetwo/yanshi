@@ -2229,7 +2229,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("fx_ink_splashes", Boolean, false, "是否在武侠交锋/冲刺帧自动生成水墨飞溅与飞白泼墨特效（默认 false）"),
             param!("walkable_x_range", Array, false, "可选舞台可行走水平安全区间 [min_x, max_x]，防止角色穿入背景道具"),
             param!("ground_profile", Array, false, "可选地形起伏与透视景深缩放曲线 [{x, y, scale_mul}]，让角色与阴影自动沿拱桥/山坡起伏并近大远小"),
-            param!("film_finish", String, false, "成片胶片/赛璐璐调色预设：technicolor1940s（默认）/ ink_wash_scroll / sumi_ink_monochrome / anime_cel / none"),
+            param!("film_finish", String, false, "成片胶片/赛璐璐调色预设：technicolor1940s（默认）/ ink_wash_scroll / sumi_ink_monochrome / lianhuanhua_print / anime_cel / none"),
             param!("actors", Array, true, "角色数组 [{id, image_path?, cel_sheet_path?, cel_rows?, cel_cols?, cel_hold?, profile?, flip_x?, start_x, ground_y, scale?, actions?, facial_acting?, audio_wav_path?}]"),
         ]),
     tool!("direct_tv_episode", Core, false, "电视动画多镜头剧集导演：一键编排多景别分镜（全景/双人自动构图/特写反应）、环境色融合、一拍二节奏、跨镜连续拟音+对白混音、安全框双语字幕与播出级 QC 报告", &[
