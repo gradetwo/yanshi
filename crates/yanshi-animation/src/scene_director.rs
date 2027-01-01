@@ -164,6 +164,9 @@ pub struct ActionCelBankSpec {
     /// 是否在原画关键帧之间用光流/形态学中割自动补出中间帧（8 张原画 → 16 帧 24fps 一拍一丝滑作画！）。
     #[serde(default)]
     pub inbetween_on_ones: bool,
+    /// 可选原画帧索引子集（0-based，如 `[0, 1]` 仅取起手与冲刺，`[3]` 仅定格收剑终势；空则使用整张原画表）。
+    #[serde(default)]
+    pub cel_indices: Vec<usize>,
 }
 
 fn default_two() -> u32 {
@@ -192,6 +195,8 @@ pub enum FilmFinishPreset {
     Technicolor1940s,
     InkWashScroll,
     AnimeCel,
+    /// 高反差纯黑白水墨武侠质感（极低饱和 + 锐利墨韵对比 + 暗角与宣纸颗粒）。
+    SumiInkMonochrome,
 }
 
 impl Default for FilmFinishPreset {
@@ -231,6 +236,16 @@ impl FilmFinishPreset {
                 bloom_strength: 0.12,
                 bloom_threshold: 0.78,
                 bloom_radius: 6,
+                ..PostProcess::default()
+            },
+            Self::SumiInkMonochrome => PostProcess {
+                vignette_strength: 0.22,
+                vignette_softness: 0.62,
+                contrast: 1.15,
+                saturation: 0.04,
+                warmth: 0.02,
+                grain_strength: 0.028,
+                filmic_tone_map: true,
                 ..PostProcess::default()
             },
         }
@@ -939,6 +954,16 @@ pub fn build_multi_actor_studio_project(
                     hy = hy.min(ehy);
                     x0 = x0.min(ex0);
                     x1 = x1.max(ex1);
+                }
+                if !bank.cel_indices.is_empty() {
+                    let selected: Vec<String> = bank
+                        .cel_indices
+                        .iter()
+                        .filter_map(|&idx| paths.get(idx).cloned())
+                        .collect();
+                    if !selected.is_empty() {
+                        paths = selected;
+                    }
                 }
                 if cel_png_paths.is_empty() || act_key.eq_ignore_ascii_case("run") {
                     calibrated_foot_y = fy;
@@ -1778,8 +1803,9 @@ pub fn build_multi_actor_studio_project(
         for lf in landing_impact_frames {
             let pre_f = lf.saturating_sub(1) as f32;
             let impact_pp = PostProcess {
-                shake_amplitude: 4.2,
+                shake_amplitude: if spec.film_finish == FilmFinishPreset::SumiInkMonochrome { 6.5 } else { 4.2 },
                 shake_frequency: 18.0,
+                exposure_flash: if spec.film_finish == FilmFinishPreset::SumiInkMonochrome { 0.28 } else { 0.0 },
                 ..base_pp
             };
             pp_keyframes.push(PostProcessKeyframe {
@@ -2090,11 +2116,20 @@ pub fn audit_tv_episode_qc(
         }
     }
 
-    let subtitle_cue_count = ep
+    let explicit_sub_cues = ep
         .subtitle_srt
         .as_deref()
         .map(|s| s.matches("-->").count())
         .unwrap_or(0);
+    let cut_sub_cues = ep
+        .cuts
+        .iter()
+        .filter(|c| {
+            c.cut_subtitle.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false)
+                || c.cut_subtitle_en.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false)
+        })
+        .count();
+    let subtitle_cue_count = if explicit_sub_cues > 0 { explicit_sub_cues } else { cut_sub_cues };
     if subtitle_cue_count > 0 {
         let sub_safe_floor = ep.height as f32 - 66.0;
         for cut in &ep.cuts {

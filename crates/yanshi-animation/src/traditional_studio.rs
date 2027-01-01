@@ -160,6 +160,8 @@ pub fn extract_cel_grid_preserve_parts(
         // of each nominal column boundary so outstretched hands/shoes NEVER get sliced into neighbor cells!
         let mut col_xs = vec![0usize; cols + 1];
         col_xs[cols] = sheet_w;
+        // Sample sheet corner paper RGB so adaptive valley split works on warm Xuan paper too
+        let (sp_r, sp_g, sp_b) = (sheet_rgba[0] as i32, sheet_rgba[1] as i32, sheet_rgba[2] as i32);
         let search_rad = (cw / 10).max(4);
         for c in 1..cols {
             let nom = c * cw;
@@ -171,10 +173,12 @@ pub fn extract_cel_grid_preserve_parts(
                 let mut fg_cnt = 0usize;
                 for sy in y0..(y0 + h) {
                     let si = (sy * sheet_w + sx) * 4;
-                    let (pr, pg, pb, pa) = (sheet_rgba[si], sheet_rgba[si + 1], sheet_rgba[si + 2], sheet_rgba[si + 3]);
+                    let (pr, pg, pb, pa) = (sheet_rgba[si] as i32, sheet_rgba[si + 1] as i32, sheet_rgba[si + 2] as i32, sheet_rgba[si + 3]);
                     let min_c = pr.min(pg).min(pb);
                     let max_c = pr.max(pg).max(pb);
-                    if pa > 24 && !(min_c >= 228 && (max_c - min_c) <= 18) {
+                    let near_white = min_c >= 228 && (max_c - min_c) <= 18;
+                    let near_paper = (pr - sp_r).abs() <= 26 && (pg - sp_g).abs() <= 26 && (pb - sp_b).abs() <= 26 && min_c >= 180;
+                    if pa > 24 && !near_white && !near_paper {
                         fg_cnt += 1;
                     }
                 }
@@ -184,7 +188,8 @@ pub fn extract_cel_grid_preserve_parts(
                     best_x = sx;
                 }
             }
-            col_xs[c] = best_x;
+            // Only shift off nominal if a genuine clean gutter (<= 10 fg px) was found; otherwise stay at nominal so border-bleed pruner clips cleanly.
+            col_xs[c] = if best_fg <= 10 { best_x } else { nom };
         }
         for c in 0..cols {
             let x0 = col_xs[c] + if c == 0 { pad_crop } else { 1 };
@@ -276,7 +281,7 @@ pub fn extract_cel_grid_preserve_parts(
             // touching the left/right cell edge (x <= 2 or x >= w - 3) — outstretched hands/shoes/swords from neighbor cells!
             {
                 let mut bvis = vec![false; w * h];
-                let mut bcomps: Vec<(Vec<usize>, bool)> = Vec::new();
+                let mut bcomps: Vec<(Vec<usize>, bool, usize, usize)> = Vec::new();
                 for y in 0..h {
                     for x in 0..w {
                         let st = y * w + x;
@@ -284,10 +289,14 @@ pub fn extract_cel_grid_preserve_parts(
                         let mut cq = VecDeque::new();
                         let mut pts = Vec::new();
                         let mut touches_lr = false;
+                        let mut c_min_x = x;
+                        let mut c_max_x = x;
                         bvis[st] = true;
                         cq.push_back((x, y));
                         while let Some((cx, cy)) = cq.pop_front() {
-                            if cx <= 2 || cx + 3 >= w { touches_lr = true; }
+                            if cx <= 4 || cx + 5 >= w { touches_lr = true; }
+                            if cx < c_min_x { c_min_x = cx; }
+                            if cx > c_max_x { c_max_x = cx; }
                             pts.push(cy * w + cx);
                             for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
                                 let nx = cx as isize + dx;
@@ -301,12 +310,17 @@ pub fn extract_cel_grid_preserve_parts(
                                 }
                             }
                         }
-                        bcomps.push((pts, touches_lr));
+                        bcomps.push((pts, touches_lr, c_min_x, c_max_x));
                     }
                 }
-                let max_area = bcomps.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
-                for (pts, touches_lr) in bcomps {
-                    if touches_lr && pts.len() * 100 < max_area * 8 {
+                let max_area = bcomps.iter().map(|(c, _, _, _)| c.len()).max().unwrap_or(0);
+                let margin_l = w * 12 / 100;
+                let margin_r = w * 88 / 100;
+                for (pts, touches_lr, c_min_x, c_max_x) in bcomps {
+                    let in_outer_margin = c_max_x < margin_l || c_min_x > margin_r;
+                    if (touches_lr && pts.len() * 100 < max_area * 18)
+                        || (in_outer_margin && pts.len() * 100 < max_area * 10)
+                    {
                         for pi in pts {
                             is_bg[pi] = true;
                             buf[pi * 4 + 3] = 0;
