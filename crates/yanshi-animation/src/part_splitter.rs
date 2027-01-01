@@ -2191,6 +2191,65 @@ impl ActionPoseSample {
     }
 }
 
+/// 周期性平滑插值器（用于 Richard Williams 经典四拍步态：Contact → Down → Passing → Push-off → High-Knee Swing）。
+fn sample_cyclic_keys(keys: &[(f32, f32)], phase_01: f32) -> f32 {
+    let p = phase_01.rem_euclid(1.0);
+    for w in keys.windows(2) {
+        let (t0, v0) = w[0];
+        let (t1, v1) = w[1];
+        if p >= t0 && p <= t1 {
+            let u = ((p - t0) / (t1 - t0).max(1e-5)).clamp(0.0, 1.0);
+            let s = u * u * (3.0 - 2.0 * u);
+            return v0 + (v1 - v0) * s;
+        }
+    }
+    keys[0].1
+}
+
+/// 生物力学单腿四拍步态求值器：返回 `(世界系大腿绝对角 deg, 膝盖后屈相对角 deg)`。
+/// 面向右侧（+X）坐标系：`< 90°` 为向前迈腿，`> 90°` 为向后蹬地，`knee > 0` 为小腿向后自然屈膝。
+fn eval_biomechanical_gait_leg(action: RigActionPreset, phase_01: f32) -> (f32, f32) {
+    match action {
+        RigActionPreset::WalkCycle => {
+            // Contact(0.00) -> Down(0.14) -> Passing(0.32) -> Push-off(0.50) -> Back-Lift(0.68) -> High-Swing(0.86) -> Contact(1.00)
+            const TH: [(f32, f32); 7] = [
+                (0.00, 62.0), (0.14, 74.0), (0.32, 92.0), (0.50, 118.0),
+                (0.68, 102.0), (0.86, 56.0), (1.00, 62.0),
+            ];
+            const KN: [(f32, f32); 7] = [
+                (0.00, 6.0), (0.14, 22.0), (0.32, 8.0), (0.50, 14.0),
+                (0.68, 62.0), (0.86, 40.0), (1.00, 6.0),
+            ];
+            (sample_cyclic_keys(&TH, phase_01), sample_cyclic_keys(&KN, phase_01))
+        }
+        RigActionPreset::SneakTiptoe => {
+            // 经典卡通踮脚高抬腿潜行：自然高抬膝(54°/+58°) → 试探轻落脚尖 → 屈膝缓移重心（DQS 零撕裂安全域）
+            const TH: [(f32, f32); 7] = [
+                (0.00, 62.0), (0.18, 76.0), (0.36, 94.0), (0.52, 114.0),
+                (0.68, 98.0), (0.84, 54.0), (1.00, 62.0),
+            ];
+            const KN: [(f32, f32); 7] = [
+                (0.00, 14.0), (0.18, 26.0), (0.36, 16.0), (0.52, 20.0),
+                (0.68, 56.0), (0.84, 58.0), (1.00, 14.0),
+            ];
+            (sample_cyclic_keys(&TH, phase_01), sample_cyclic_keys(&KN, phase_01))
+        }
+        RigActionPreset::RunSprint => {
+            // 电视动画高速冲刺跑：大幅前跨(56°) → 强力后蹬(124°) → 后脚跟高折踢臀(+64°) → 提膝前甩（DQS 零撕裂安全域）
+            const TH: [(f32, f32); 7] = [
+                (0.00, 58.0), (0.15, 76.0), (0.32, 100.0), (0.48, 124.0),
+                (0.66, 108.0), (0.84, 56.0), (1.00, 58.0),
+            ];
+            const KN: [(f32, f32); 7] = [
+                (0.00, 10.0), (0.15, 28.0), (0.32, 16.0), (0.48, 14.0),
+                (0.66, 64.0), (0.84, 46.0), (1.00, 10.0),
+            ];
+            (sample_cyclic_keys(&TH, phase_01), sample_cyclic_keys(&KN, phase_01))
+        }
+        _ => (90.0, 0.0),
+    }
+}
+
 fn eval_action_pose(
     action: RigActionPreset,
     local_f: f32,
@@ -2202,17 +2261,25 @@ fn eval_action_pose(
     let u = (local_f / seg_dur.max(1.0)).clamp(0.0, 1.0);
     let (
         torso_lean, torso_sway, freq_hz, bob_amp, head_amp,
-        ar1, ar2, al1, al2, th_amp, kn_amp, vx,
+        ar1, ar2, al1, al2, vx,
     ) = match action {
-        RigActionPreset::IdleWave => (0.0f32, 2.5f32, 0.7f32, 4.0f32, 6.5f32, 14.0f32, 22.0f32, -8.0f32, -10.0f32, 4.0f32, 4.0f32, 0.0f32),
-        RigActionPreset::WalkCycle => (6.0, 3.5, 1.1, 9.0, 5.0, 22.0, 16.0, 22.0, 16.0, 28.0, 34.0, 3.6),
-        RigActionPreset::SneakTiptoe => (10.0, 3.5, 0.8, 6.0, 6.0, 14.0, 16.0, 14.0, 16.0, 22.0, 24.0, 2.2),
-        RigActionPreset::RunSprint => (14.0, 4.5, 1.7, 8.0, 5.5, 28.0, 22.0, 28.0, 22.0, 26.0, 28.0, 6.8),
-        RigActionPreset::JumpAnticipate => (0.0, 3.0, 0.6, 0.0, 9.0, 26.0, 20.0, -26.0, -20.0, 22.0, 38.0, 2.2),
-        RigActionPreset::TalkExpressive => (1.5, 3.0, 1.1, 4.5, 9.5, 20.0, 26.0, -14.0, -18.0, 3.0, 3.0, 0.0),
+        RigActionPreset::IdleWave => (0.0f32, 2.5f32, 0.7f32, 4.0f32, 6.5f32, 14.0f32, 22.0f32, -8.0f32, -10.0f32, 0.0f32),
+        RigActionPreset::WalkCycle => (7.0, 3.0, 1.05, 8.5, 4.0, 32.0, 26.0, 32.0, 26.0, 4.2),
+        RigActionPreset::SneakTiptoe => (12.0, 4.5, 0.75, 7.0, 5.5, 22.0, 24.0, 22.0, 24.0, 2.4),
+        RigActionPreset::RunSprint => (16.0, 5.0, 1.65, 11.0, 5.0, 46.0, 34.0, 46.0, 34.0, 7.6),
+        RigActionPreset::JumpAnticipate => (0.0, 3.0, 0.6, 0.0, 9.0, 26.0, 20.0, -26.0, -20.0, 2.2),
+        RigActionPreset::TalkExpressive => (1.5, 3.0, 1.1, 4.5, 9.5, 20.0, 26.0, -14.0, -18.0, 0.0),
     };
 
-    let ph = (local_f / 24.0) * std::f32::consts::TAU * freq_hz;
+    let phase_01 = ((local_f / 24.0) * freq_hz).rem_euclid(1.0);
+    let ph = phase_01 * std::f32::consts::TAU;
+    let is_loco = matches!(
+        action,
+        RigActionPreset::WalkCycle | RigActionPreset::SneakTiptoe | RigActionPreset::RunSprint
+    );
+
+    // 2x-frequency stride bob: lowest at Down(0.14, 0.64), highest at Passing/Up(0.36, 0.86)
+    let stride_wave = ((phase_01 - 0.14) * 2.0 * std::f32::consts::TAU).cos();
     let (torso_oy, torso_sx, torso_sy, world_jump_y) = if action == RigActionPreset::JumpAnticipate {
         if u < 0.24 {
             let s = ((u / 0.24) * std::f32::consts::FRAC_PI_2).sin();
@@ -2225,12 +2292,19 @@ fn eval_action_pose(
             let d = (1.0 - t) * (t * std::f32::consts::PI).sin();
             (14.0 * d, 1.0 + 0.12 * d, 1.0 - 0.14 * d, 0.0)
         }
-    } else if matches!(action, RigActionPreset::WalkCycle | RigActionPreset::SneakTiptoe | RigActionPreset::RunSprint) {
-        let p2 = (ph * 2.0).sin();
-        (-bob_amp * p2.abs(), 1.0 - 0.025 * p2, 1.0 + 0.030 * p2, 0.0)
+    } else if is_loco {
+        // Positive stride_wave = Down pose (slight squash); negative = Passing/Up (slight stretch)
+        (bob_amp * stride_wave, 1.0 + 0.032 * stride_wave, 1.0 - 0.036 * stride_wave, 0.0)
     } else {
         let s = ph.sin();
         (-bob_amp * s, 1.0 - 0.018 * s, 1.0 + 0.022 * s, 0.0)
+    };
+
+    let torso_ang = if is_loco {
+        // Torso pitches slightly forward on push-off and lifts slightly on passing
+        torso_lean + torso_sway * ((phase_01 * 2.0 * std::f32::consts::TAU).sin())
+    } else {
+        torso_lean + torso_sway * ph.sin()
     };
 
     let (leg_l_th, leg_l_sh, leg_r_th, leg_r_sh) = if action == RigActionPreset::JumpAnticipate {
@@ -2245,32 +2319,38 @@ fn eval_action_pose(
             let d = (1.0 - t) * (t * std::f32::consts::PI).sin();
             (90.0 - 20.0 * d, 36.0 * d, 90.0 - 20.0 * d, 36.0 * d)
         }
+    } else if is_loco {
+        let (l_th, l_sh) = eval_biomechanical_gait_leg(action, phase_01);
+        let (r_th, r_sh) = eval_biomechanical_gait_leg(action, (phase_01 + 0.5).rem_euclid(1.0));
+        // 100% compensate parent torso_ang so leaning forward NEVER drags legs backward!
+        (l_th - torso_ang, l_sh, r_th - torso_ang, r_sh)
     } else {
-        let ph_r = ph + std::f32::consts::PI;
-        (
-            90.0 - torso_lean * 0.4 - th_amp * ph.sin(),
-            kn_amp * (ph + 0.65).cos().max(0.0),
-            90.0 - torso_lean * 0.4 - th_amp * ph_r.sin(),
-            kn_amp * (ph_r + 0.65).cos().max(0.0),
-        )
+        let s = ph.sin();
+        (90.0 - 3.0 * s, 3.0 * s.max(0.0), 90.0 + 3.0 * s, 3.0 * (-s).max(0.0))
     };
 
+    // Counter-swing arms cleanly opposite to legs with delayed elbow follow-through!
+    let arm_swing_l = (ph + std::f32::consts::FRAC_PI_2).cos(); // +1 when right leg forward, -1 when left leg forward
+    let arm_swing_r = -arm_swing_l;
+    let arm_comp = if is_loco { -torso_ang * 0.55 } else { 0.0 };
+
     ActionPoseSample {
-        torso_ang: torso_lean + torso_sway * ph.sin(),
+        torso_ang,
         torso_oy,
         torso_sx,
         torso_sy,
-        head_ang: -90.0 - torso_lean * 0.55 + head_amp * (ph + 0.35).sin(),
-        arm_r_0: arm_r_base + ar1 * (ph + std::f32::consts::PI).sin(),
-        arm_r_1: ar2 * (ph + std::f32::consts::PI - 0.85).sin(),
-        arm_l_0: arm_l_base + al1 * ph.sin(),
-        arm_l_1: al2 * (ph - 0.85).sin(),
+        // Horizon-stabilized head with natural 2x step nod lag
+        head_ang: -90.0 - torso_ang * 0.85 + head_amp * ((phase_01 * 2.0 - 0.22) * std::f32::consts::TAU).sin(),
+        arm_r_0: arm_r_base + arm_comp + ar1 * arm_swing_r,
+        arm_r_1: ar2 * ((ph - 0.65).sin()).max(-0.35),
+        arm_l_0: arm_l_base + arm_comp + al1 * arm_swing_l,
+        arm_l_1: al2 * ((ph + std::f32::consts::PI - 0.65).sin()).max(-0.35),
         leg_l_th,
         leg_l_sh,
         leg_r_th,
         leg_r_sh,
-        tail_0: tail_base + 14.0 * (ph + 0.4).sin(),
-        tail_1: 22.0 * (ph - 0.45).sin(),
+        tail_0: tail_base + 16.0 * (ph + 0.4).sin(),
+        tail_1: 26.0 * (ph - 0.45).sin(),
         vx_per_frame: vx,
         world_jump_y,
     }
@@ -2417,26 +2497,29 @@ pub fn build_sequenced_skinned_rig_project_ex(
             pose = prev_end.lerp(pose, smooth);
         }
 
-        // Offset leg angles relative to each leg's actual painted rest angle
-        pose.leg_l_th = ll_rest + (pose.leg_l_th - 90.0);
-        pose.leg_r_th = lr_rest + (pose.leg_r_th - 90.0);
-
-        // TRUE GROUND-PLANE FOOT-LOCK KINEMATICS:
-        // Compute exact (foot_x, foot_y) of BOTH legs and pin the lowest (stance) foot strictly to rest_floor_y!
-        let th_l = pose.leg_l_th.to_radians();
-        let sh_l = (pose.leg_l_th + pose.leg_l_sh).to_radians();
-        let fl_x = ll_lx + ll_s1 * th_l.cos() + ll_s2 * sh_l.cos();
-        let fl_y = ll_ly + ll_s1 * th_l.sin() + ll_s2 * sh_l.sin();
-
-        let th_r = pose.leg_r_th.to_radians();
-        let sh_r = (pose.leg_r_th + pose.leg_r_sh).to_radians();
-        let fr_x = lr_lx + lr_s1 * th_r.cos() + lr_s2 * sh_r.cos();
-        let fr_y = lr_ly + lr_s1 * th_r.sin() + lr_s2 * sh_r.sin();
-
         let is_loco = matches!(
             seg.action,
             RigActionPreset::WalkCycle | RigActionPreset::SneakTiptoe | RigActionPreset::RunSprint
         );
+        // For stationary actions (Idle/Talk/Jump), offset gently around painted rest angles;
+        // For locomotion (Walk/Sneak/Run), drive BOTH thighs symmetrically in true anatomical world space
+        // so front & back legs genuinely CROSS and PASS each other instead of shuffling in a frozen split!
+        if !is_loco {
+            pose.leg_l_th = ll_rest + (pose.leg_l_th - 90.0);
+            pose.leg_r_th = lr_rest + (pose.leg_r_th - 90.0);
+        }
+
+        // TRUE GROUND-PLANE FOOT-LOCK KINEMATICS (accounting for parent torso_ang!):
+        // Compute exact world-space (foot_x, foot_y) of BOTH legs and pin the lowest (stance) foot strictly to rest_floor_y!
+        let th_l = (pose.torso_ang + pose.leg_l_th).to_radians();
+        let sh_l = (pose.torso_ang + pose.leg_l_th + pose.leg_l_sh).to_radians();
+        let fl_x = ll_lx + ll_s1 * th_l.cos() + ll_s2 * sh_l.cos();
+        let fl_y = ll_ly + ll_s1 * th_l.sin() + ll_s2 * sh_l.sin();
+
+        let th_r = (pose.torso_ang + pose.leg_r_th).to_radians();
+        let sh_r = (pose.torso_ang + pose.leg_r_th + pose.leg_r_sh).to_radians();
+        let fr_x = lr_lx + lr_s1 * th_r.cos() + lr_s2 * sh_r.cos();
+        let fr_y = lr_ly + lr_s1 * th_r.sin() + lr_s2 * sh_r.sin();
         if is_loco {
             // Pin lowest foot strictly to floorboard (hip naturally drops when legs spread -> ZERO floating!)
             let lowest_foot_y = fl_y.max(fr_y);
@@ -2829,5 +2912,22 @@ mod tests {
         // Verify slender back ankle pixel (48, 170) is 100% conserved in leg_l (not sliced off!)
         let leg_l = res.parts.iter().find(|p| p.role == PartRole::LegLeft).expect("leg_l");
         assert!(leg_l.rgba[(170 * w + 48) * 4 + 3] > 200, "slender back ankle must NOT be sliced off");
+    }
+
+    #[test]
+    fn biomechanical_gait_legs_genuinely_pass_each_other_with_knee_flexion() {
+        for preset in [RigActionPreset::WalkCycle, RigActionPreset::SneakTiptoe, RigActionPreset::RunSprint] {
+            let mut min_th = f32::MAX;
+            let mut max_th = f32::MIN;
+            let mut max_kn = 0.0f32;
+            for step in 0..48 {
+                let (th, kn) = eval_biomechanical_gait_leg(preset, step as f32 / 48.0);
+                min_th = min_th.min(th);
+                max_th = max_th.max(th);
+                max_kn = max_kn.max(kn);
+            }
+            assert!(min_th < 65.0 && max_th > 112.0, "{preset:?} legs must genuinely pass each other: {min_th}..{max_th}");
+            assert!(max_kn >= 55.0, "{preset:?} swing knee must fold >=55 deg: {max_kn}");
+        }
     }
 }

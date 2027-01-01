@@ -1521,8 +1521,8 @@ pub fn build_tv_episode_sequence(
         seq.global_subtitle = Some(GlobalSubtitleConfig {
             srt_path: None,
             srt_content: Some(srt.clone()),
-            font_size: 30.0,
-            secondary_font_size: 21.0,
+            font_size: 24.0,
+            secondary_font_size: 16.0,
             font_family: None,
             font_path: None,
             color: [255, 252, 240, 255],
@@ -1530,7 +1530,7 @@ pub fn build_tv_episode_sequence(
             stroke_color: [14, 14, 18, 255],
             stroke_width: 3.5,
             bg_box_color: Some([12, 14, 18, 130]),
-            bottom_margin_px: 44.0,
+            bottom_margin_px: 14.0,
         });
     }
 
