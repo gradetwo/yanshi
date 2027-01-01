@@ -2226,6 +2226,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("fx_speed_lines", Boolean, false, "是否在高速冲刺段自动生成手绘速度线（默认 true）"),
             param!("fx_action_sparks", Boolean, false, "是否在受惊起跳瞬间于头顶自动生成手绘惊叹星芒（默认 true）"),
             param!("fx_sweat_drops", Boolean, false, "是否在高速狂奔时自动生成日漫飞溅汗珠（默认 true）"),
+            param!("fx_ink_splashes", Boolean, false, "是否在武侠交锋/冲刺帧自动生成水墨飞溅与飞白泼墨特效（默认 false）"),
             param!("walkable_x_range", Array, false, "可选舞台可行走水平安全区间 [min_x, max_x]，防止角色穿入背景道具"),
             param!("ground_profile", Array, false, "可选地形起伏与透视景深缩放曲线 [{x, y, scale_mul}]，让角色与阴影自动沿拱桥/山坡起伏并近大远小"),
             param!("film_finish", String, false, "成片胶片/赛璐璐调色预设：technicolor1940s（默认）/ ink_wash_scroll / sumi_ink_monochrome / anime_cel / none"),

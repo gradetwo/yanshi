@@ -285,6 +285,9 @@ pub struct StudioSceneSpec {
     /// 是否在高速狂奔时自动生成经典日漫飞溅汗珠特效（默认开启）。
     #[serde(default = "default_true")]
     pub fx_sweat_drops: bool,
+    /// 是否在武侠交锋/冲刺/腾空交击帧自动生成程序化水墨飞溅与飞白泼墨特效（默认关闭，水墨武侠强烈推荐开启）。
+    #[serde(default)]
+    pub fx_ink_splashes: bool,
     /// 电影级成片调色与胶片颗粒预设（默认 `technicolor1940s`）。
     #[serde(default)]
     pub film_finish: FilmFinishPreset,
@@ -468,6 +471,77 @@ pub fn write_cel_speed_lines_png(path: &Path) -> Result<(u32, u32), String> {
     let png = yanshi_render::png::encode_png(w as u32, h as u32, &buf)
         .ok_or_else(|| "编码 fx_speed_lines.png 失败".to_string())?;
     std::fs::write(path, png).map_err(|e| format!("写入 fx_speed_lines.png 失败: {e}"))?;
+    Ok((w as u32, h as u32))
+}
+
+/// 程序化生成水墨武侠飞溅泼墨与飞白笔触特效贴图（128x128 RGBA PNG，浓淡墨滴与放射状飞白刃气）。
+pub fn write_cel_ink_splash_png(path: &Path) -> Result<(u32, u32), String> {
+    let (w, h) = (128usize, 128usize);
+    let mut buf = vec![0u8; w * h * 4];
+    let (cx, cy) = (64.0f32, 64.0f32);
+    let rays: [(f32, f32, f32); 7] = [
+        (-155.0, 52.0, 3.2),
+        (-112.0, 44.0, 2.4),
+        (-68.0, 56.0, 3.6),
+        (-22.0, 48.0, 2.6),
+        (28.0, 54.0, 3.0),
+        (82.0, 42.0, 2.2),
+        (145.0, 50.0, 2.8),
+    ];
+    let drops: [(f32, f32, f32); 14] = [
+        (-38.0, -26.0, 4.2), (-22.0, -44.0, 2.8), (16.0, -46.0, 3.6),
+        (42.0, -28.0, 4.6), (48.0, 8.0, 3.2), (34.0, 36.0, 4.0),
+        (-12.0, 44.0, 3.0), (-44.0, 22.0, 3.8), (-52.0, -4.0, 2.6),
+        (8.0, -18.0, 5.2), (-16.0, 14.0, 4.5), (24.0, -10.0, 3.4),
+        (-28.0, -8.0, 3.0), (14.0, 24.0, 3.5),
+    ];
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x as f32 - cx;
+            let dy = y as f32 - cy;
+            let mut alpha = 0.0f32;
+            let mut ink_val = 18.0f32;
+            for &(deg, len, half_w) in &rays {
+                let rad = deg.to_radians();
+                let (ux, uy) = (rad.cos(), rad.sin());
+                let along = dx * ux + dy * uy;
+                let perp = (-dx * uy + dy * ux).abs();
+                if along > 8.0 && along < len {
+                    let t = (along - 8.0) / (len - 8.0);
+                    let w_here = half_w * (1.0 - t * 0.78).max(0.2);
+                    if perp < w_here {
+                        let bristle = ((perp * 3.1 + along * 0.45).sin() * 0.5 + 0.5) * 0.45 + 0.55;
+                        let a = (1.0 - perp / w_here).powf(0.6) * (1.0 - t * 0.5) * bristle;
+                        if a > alpha {
+                            alpha = a;
+                            ink_val = 14.0 + t * 38.0;
+                        }
+                    }
+                }
+            }
+            for &(ox, oy, r) in &drops {
+                let dist = ((dx - ox).powi(2) + (dy - oy).powi(2)).sqrt();
+                if dist < r {
+                    let a = (1.0 - (dist / r).powi(2)).clamp(0.0, 1.0) * 0.92;
+                    if a > alpha {
+                        alpha = a;
+                        ink_val = 16.0 + (dist / r) * 24.0;
+                    }
+                }
+            }
+            if alpha > 0.04 {
+                let i = (y * w + x) * 4;
+                let v = ink_val.clamp(10.0, 68.0) as u8;
+                buf[i] = v;
+                buf[i + 1] = v;
+                buf[i + 2] = v;
+                buf[i + 3] = (alpha.clamp(0.0, 0.92) * 255.0) as u8;
+            }
+        }
+    }
+    let png = yanshi_render::png::encode_png(w as u32, h as u32, &buf)
+        .ok_or_else(|| "编码 fx_ink_splash.png 失败".to_string())?;
+    std::fs::write(path, png).map_err(|e| format!("写入 fx_ink_splash.png 失败: {e}"))?;
     Ok((w as u32, h as u32))
 }
 
@@ -1507,7 +1581,7 @@ pub fn build_multi_actor_studio_project(
     }
 
     // Hand-drawn speed lines during RunSprint & comic shock sparks on JumpAnticipate takeoff!
-    if spec.fx_speed_lines || spec.fx_action_sparks || spec.fx_sweat_drops {
+    if spec.fx_speed_lines || spec.fx_action_sparks || spec.fx_sweat_drops || spec.fx_ink_splashes {
         let speed_path = work_dir.join("fx_speed_lines.png");
         let spark_path = work_dir.join("fx_action_spark.png");
         let (sw, sh) = if spec.fx_speed_lines { write_cel_speed_lines_png(&speed_path)? } else { (128, 48) };
@@ -1517,6 +1591,9 @@ pub fn build_multi_actor_studio_project(
         let sweat_path = work_dir.join("fx_sweat_drops.png");
         let (ww, wh) = if spec.fx_sweat_drops { write_cel_sweat_drops_png(&sweat_path)? } else { (48, 48) };
         let sweat_path_str = sweat_path.to_string_lossy().to_string();
+        let ink_splash_path = work_dir.join("fx_ink_splash.png");
+        let (iw, ih) = if spec.fx_ink_splashes { write_cel_ink_splash_png(&ink_splash_path)? } else { (128, 128) };
+        let ink_splash_path_str = ink_splash_path.to_string_lossy().to_string();
         let mut fx_counter = 0usize;
 
         for (idx, actor) in spec.actors.iter().enumerate() {
@@ -1742,6 +1819,60 @@ pub fn build_multi_actor_studio_project(
                         });
                         fx_counter += 1;
                         f += 16;
+                    }
+                }
+                if spec.fx_ink_splashes && (seg.action == RigActionPreset::JumpAnticipate || seg.action == RigActionPreset::RunSprint) {
+                    let burst_frames: Vec<u32> = if seg.action == RigActionPreset::JumpAnticipate {
+                        vec![cur_f + (seg.duration_frames / 3).max(4), cur_f + (seg.duration_frames * 2 / 3).max(12)]
+                    } else {
+                        vec![cur_f + (seg.duration_frames / 2).max(8)]
+                    };
+                    for bf in burst_frames {
+                        if bf + 6 < max_total_frames {
+                            let tf = rig_track.transform.sample(bf as f32);
+                            let end_f = (bf + 10).min(max_total_frames);
+                            let dir_x = if actor.flip_x { -1.0f32 } else { 1.0f32 };
+                            let bx = tf.tx + aw * (0.50 + 0.22 * dir_x) - iw as f32 * 0.5;
+                            let by = tf.ty + ah * 0.34 - ih as f32 * 0.5;
+                            let k0 = Transform2D {
+                                tx: bx, ty: by,
+                                sx: 0.45 * actor.scale, sy: 0.45 * actor.scale,
+                                rot_deg: if idx % 2 == 0 { -14.0 } else { 18.0 }, opacity: 0.0,
+                                pivot_x: iw as f32 * 0.5, pivot_y: ih as f32 * 0.5, ..Transform2D::default()
+                            };
+                            let k1 = Transform2D {
+                                tx: bx + dir_x * 16.0, ty: by - 8.0,
+                                sx: 1.18 * actor.scale, sy: 1.18 * actor.scale,
+                                rot_deg: if idx % 2 == 0 { 6.0 } else { -8.0 }, opacity: 0.90,
+                                pivot_x: k0.pivot_x, pivot_y: k0.pivot_y, ..Transform2D::default()
+                            };
+                            let k2 = Transform2D {
+                                tx: bx + dir_x * 32.0, ty: by - 16.0,
+                                sx: 1.48 * actor.scale, sy: 1.48 * actor.scale,
+                                rot_deg: if idx % 2 == 0 { 16.0 } else { -18.0 }, opacity: 0.0,
+                                pivot_x: k0.pivot_x, pivot_y: k0.pivot_y, ..Transform2D::default()
+                            };
+                            master_tracks.push(Track {
+                                id: format!("fx_ink_splash_{}_{}", actor.id, fx_counter),
+                                name: format!("泼墨飞溅:{}:{}", actor.id, fx_counter),
+                                parent_id: None, z_index: z_base + 12, depth: 0.0, parallax_factor: 1.0,
+                                screen_space: false, blend_mode: BlendMode::SrcOver, exposure: ExposureMode::OnOnes,
+                                transform: AnimTrack::from_keyframes(k0, vec![
+                                    Keyframe { frame: bf as f32, value: k0, easing: Easing::EaseOutQuad },
+                                    Keyframe { frame: (bf + 3).min(end_f) as f32, value: k1, easing: Easing::EaseOutQuad },
+                                    Keyframe { frame: end_f as f32, value: k2, easing: Easing::EaseInQuad },
+                                ]),
+                                visible: true, in_frame: Some(bf), out_frame: Some(end_f),
+                                motion_path: None, reveal_mask: None, effects: LayerEffects::default(),
+                                oscillate: None, matte_track_id: None, matte_inverted: false,
+                                matte_feather_px: 0.0, matte_mode: Default::default(), time_remap: None, wind_warp: None,
+                                content: TrackKind::BitmapRgba {
+                                    width: iw, height: ih, rgba_b64: String::new(),
+                                    file_path: Some(ink_splash_path_str.clone()), source_layer_id: None,
+                                },
+                            });
+                            fx_counter += 1;
+                        }
                     }
                 }
                 cur_f += seg.duration_frames;
@@ -2401,6 +2532,7 @@ mod tests {
             fx_speed_lines: true,
             fx_action_sparks: true,
             fx_sweat_drops: true,
+            fx_ink_splashes: false,
             film_finish: FilmFinishPreset::Technicolor1940s,
             focus_actor_id: None,
             color_harmony_strength: 0.10,
@@ -2459,6 +2591,7 @@ mod tests {
             fx_speed_lines: true,
             fx_action_sparks: true,
             fx_sweat_drops: true,
+            fx_ink_splashes: false,
             film_finish: FilmFinishPreset::Technicolor1940s,
             focus_actor_id: None,
             color_harmony_strength: 0.10,
@@ -2523,7 +2656,7 @@ mod tests {
             title: "sub_test".into(), width: 1280, height: 720, fps: 24,
             bg_image_path: None, fg_image_path: None, camera_mode: CameraDirectorMode::TwoShotAutoFrame,
             min_actor_spacing_px: 295.0, fx_dust_puffs: true, fx_speed_lines: true,
-            fx_action_sparks: true, fx_sweat_drops: true, film_finish: FilmFinishPreset::AnimeCel,
+            fx_action_sparks: true, fx_sweat_drops: true, fx_ink_splashes: false, film_finish: FilmFinishPreset::AnimeCel,
             focus_actor_id: None, color_harmony_strength: 0.04, cel_cadence: CelCadence::Auto,
             walkable_x_range: Some([20.0, 680.0]), ground_profile: Vec::new(),
             actors: vec![ActorRigSpec {
