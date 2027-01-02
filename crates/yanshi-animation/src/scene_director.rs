@@ -179,6 +179,9 @@ pub struct ActionCelBankSpec {
     /// 可选原画帧索引子集（0-based，如 `[0, 1]` 仅取起手与冲刺，`[3]` 仅定格收剑终势；空则使用整张原画表）。
     #[serde(default)]
     pub cel_indices: Vec<usize>,
+    /// 原画表身体透视朝向标签（`"side"` / `"front_3q"` / `"back_3q"`），用于前置质检防“螃蟹横移”物理违和！
+    #[serde(default)]
+    pub pose_view_angle: Option<String>,
 }
 
 fn default_two() -> u32 {
@@ -2420,6 +2423,34 @@ pub fn audit_tv_episode_qc(
                     warnings.push(format!(
                         "动作姿态过少预警: 镜头 {} 角色 {} 动作 {} 仅配置 {} 张姿态（<4 张），易产生幻灯片跳变感",
                         cut.cut_id, actor.id, act_name, effective_poses
+                    ));
+                }
+            }
+        }
+    }
+
+    // Shift-Left Anti-Crab-Walk 3D Perspective Facing Gate:
+    // Moving strongly TOWARD camera (end_scale > 1.25*scale & end_ground_y > ground_y+40) MUST use front_3q poses;
+    // Moving strongly AWAY into vanishing point (end_scale < 0.80*scale & end_ground_y < ground_y-40) MUST use back_3q poses!
+    for cut in &ep.cuts {
+        for actor in &cut.scene.actors {
+            let egy = actor.end_ground_y.unwrap_or(actor.ground_y);
+            let esc = actor.end_scale.unwrap_or(actor.scale);
+            let strong_approach = esc > actor.scale * 1.25 && egy > actor.ground_y + 40.0;
+            let strong_retreat = esc < actor.scale * 0.80 && egy < actor.ground_y - 40.0;
+            if !strong_approach && !strong_retreat { continue; }
+            if let Some(bank) = actor.action_cel_sheets.get("run") {
+                let angle = bank.pose_view_angle.as_deref().unwrap_or("side");
+                if strong_approach && angle != "front_3q" {
+                    warnings.push(format!(
+                        "三维透视朝向违和预警(防螃蟹横移): 镜头 {} 角色 {} 正在迎面纵深冲向镜头，但奔跑原画朝向为 '{}'（需使用 'front_3q' 正面/四分之三迎面原画表）",
+                        cut.cut_id, actor.id, angle
+                    ));
+                }
+                if strong_retreat && angle != "back_3q" {
+                    warnings.push(format!(
+                        "三维透视朝向违和预警(防螃蟹横移): 镜头 {} 角色 {} 正在背向消失点远遁，但奔跑原画朝向为 '{}'（需使用 'back_3q' 背面/四分之三背影原画表）",
+                        cut.cut_id, actor.id, angle
                     ));
                 }
             }
