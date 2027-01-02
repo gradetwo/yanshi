@@ -119,6 +119,15 @@ pub struct ActorRigSpec {
     /// 可选高空入场垂直偏移（像素，如 `-260.0` 表示蒙面女侠从夜空屋檐斜向俯冲落地）。
     #[serde(default)]
     pub start_air_y: Option<f32>,
+    /// 可选真实人物身高像素锁定（按实测头顶到脚底像素高度自动换算缩放，彻底根治长枪/披风原画表比例失调！）。
+    #[serde(default)]
+    pub target_height_px: Option<f32>,
+    /// 可选 3D 纵深终点人物身高像素（配合 `target_height_px` 实现精确近大远小透视比例）。
+    #[serde(default)]
+    pub end_target_height_px: Option<f32>,
+    /// 可选位移结束进度（0.1..=1.0，默认 1.0；如设为 0.45 则前半段带缓出冲刺/飞降到位，后半段双脚稳稳钉地打斗/收招零滑步！）。
+    #[serde(default)]
+    pub move_end_frac: Option<f32>,
 }
 
 /// 2D 地形起伏与透视景深缩放路径点（让角色沿拱桥、山路、楼梯真实起伏并随景深自动近大远小！）。
@@ -182,6 +191,9 @@ pub struct ActionCelBankSpec {
     /// 原画表身体透视朝向标签（`"side"` / `"front_3q"` / `"back_3q"`），用于前置质检防“螃蟹横移”物理违和！
     #[serde(default)]
     pub pose_view_angle: Option<String>,
+    /// 传统动画律表（X-Sheet）逐姿态可变停留帧数（如 `[14, 3, 2, 2, 7, 2, 16]` 实现 蓄势静停→一拍二爆发→拼刀顿帧Hitstop→收招定格！）。
+    #[serde(default)]
+    pub cel_holds: Vec<u32>,
 }
 
 fn default_two() -> u32 {
@@ -1067,7 +1079,7 @@ pub fn build_multi_actor_studio_project(
             } else {
                 Vec::new()
             };
-            let mut action_banks: HashMap<String, (Vec<String>, u32, bool, f32)> = HashMap::new();
+            let mut action_banks: HashMap<String, (Vec<String>, u32, Vec<u32>, bool, f32, f32)> = HashMap::new();
             for (act_key, bank) in &actor.action_cel_sheets {
                 let (mut paths, mut fy, mut hy, mut x0, mut x1) = extract_bank(
                     &bank.path,
@@ -1109,7 +1121,7 @@ pub fn build_multi_actor_studio_project(
                     calibrated_cx = (x0 + x1) * 0.5;
                 }
                 let eff_hold = if bank.inbetween_on_ones { 1 } else { bank.hold.max(1) };
-                action_banks.insert(act_key.to_ascii_lowercase(), (paths, eff_hold, bank.preserve_airborne_y, fy));
+                action_banks.insert(act_key.to_ascii_lowercase(), (paths, eff_hold, bank.cel_holds.clone(), bank.preserve_airborne_y, fy, (fy - hy).max(32.0)));
             }
             let calibrated_fg_h = (calibrated_foot_y - calibrated_head_y).max(80.0);
             actor_visual_dims.insert(actor.id.clone(), (calibrated_fg_w, calibrated_fg_h, calibrated_head_y, calibrated_cx));
@@ -1174,8 +1186,28 @@ pub fn build_multi_actor_studio_project(
                     RigActionPreset::IdleWave => "idle",
                 };
                 let mut used_airborne_bank = false;
-                if let Some((b_paths, b_hold, b_air, _b_fy)) = action_banks.get(bank_key) {
-                    let bi = ((lf / (*b_hold).max(1)) as usize) % b_paths.len();
+                let mut bank_body_h = (calibrated_foot_y - calibrated_head_y).max(32.0);
+                if let Some((b_paths, b_hold, b_holds, b_air, _b_fy, b_bh)) = action_banks.get(bank_key) {
+                    bank_body_h = *b_bh;
+                    let bi = if !b_holds.is_empty() {
+                        let cycle_len: u32 = b_paths.iter().enumerate()
+                            .map(|(i, _)| b_holds.get(i).copied().unwrap_or(*b_hold).max(1))
+                            .sum::<u32>()
+                            .max(1);
+                        let mut rem = lf % cycle_len;
+                        let mut chosen = 0usize;
+                        for i in 0..b_paths.len() {
+                            let h_i = b_holds.get(i).copied().unwrap_or(*b_hold).max(1);
+                            if rem < h_i {
+                                chosen = i;
+                                break;
+                            }
+                            rem -= h_i;
+                        }
+                        chosen
+                    } else {
+                        ((lf / (*b_hold).max(1)) as usize) % b_paths.len()
+                    };
                     frame_paths.push(b_paths[bi].clone());
                     used_airborne_bank = *b_air;
                 } else if !cel_png_paths.is_empty() {
@@ -1217,20 +1249,31 @@ pub fn build_multi_actor_studio_project(
                     _ => (0.0, 0.0),
                 };
                 let t_cut = if max_total_frames > 1 { f as f32 / (max_total_frames - 1) as f32 } else { 0.0 };
+                let move_frac = actor.move_end_frac.unwrap_or(1.0).clamp(0.08, 1.0);
+                let t_move_raw = (t_cut / move_frac).clamp(0.0, 1.0);
+                let t_move = if move_frac < 0.99 {
+                    1.0 - (1.0 - t_move_raw) * (1.0 - t_move_raw)
+                } else {
+                    t_move_raw
+                };
                 if let Some(ex) = actor.end_x {
-                    cur_x = actor.start_x + (ex - actor.start_x) * t_cut;
+                    cur_x = actor.start_x + (ex - actor.start_x) * t_move;
                 } else if f > 0 {
                     cur_x += vx * actor.scale;
                 }
 
-                // True 2.5D/3D Perspective Depth Trajectory: interpolate ground_y & scale toward/away from camera!
+                // True 2.5D/3D Perspective Depth Trajectory + Exact Body-Height Proportion Calibration!
                 let interp_gy = if let Some(egy) = actor.end_ground_y {
-                    actor.ground_y + (egy - actor.ground_y) * t_cut
+                    actor.ground_y + (egy - actor.ground_y) * t_move
                 } else {
                     actor.ground_y
                 };
-                let interp_scale = if let Some(es) = actor.end_scale {
-                    actor.scale + (es - actor.scale) * t_cut
+                let interp_scale = if let Some(th0) = actor.target_height_px {
+                    let th1 = actor.end_target_height_px.unwrap_or(th0);
+                    let cur_th = th0 + (th1 - th0) * t_move;
+                    (cur_th / bank_body_h).clamp(0.25, 3.5)
+                } else if let Some(es) = actor.end_scale {
+                    actor.scale + (es - actor.scale) * t_move
                 } else {
                     actor.scale
                 };
@@ -2408,10 +2451,15 @@ pub fn audit_tv_episode_qc(
                 if !(act_name.eq_ignore_ascii_case("run") || act_name.eq_ignore_ascii_case("jump")) {
                     continue;
                 }
-                if bank.hold > 6 {
+                let min_burst_hold = if !bank.cel_holds.is_empty() {
+                    bank.cel_holds.iter().copied().min().unwrap_or(bank.hold)
+                } else {
+                    bank.hold
+                };
+                if min_burst_hold > 6 {
                     warnings.push(format!(
-                        "动作原画卡顿预警: 镜头 {} 角色 {} 动作 {} 单帧停留 hold={}f（<4 张/秒），建议增补原画姿态并将 hold 降至 2~4f（一拍二/一拍三）",
-                        cut.cut_id, actor.id, act_name, bank.hold
+                        "动作原画卡顿预警: 镜头 {} 角色 {} 动作 {} 最快帧停留 {}f（<4 张/秒），建议增补原画姿态并将爆发段 hold 降至 2~4f（一拍二/一拍三）",
+                        cut.cut_id, actor.id, act_name, min_burst_hold
                     ));
                 }
                 let effective_poses = if !bank.cel_indices.is_empty() {
@@ -2435,9 +2483,13 @@ pub fn audit_tv_episode_qc(
     for cut in &ep.cuts {
         for actor in &cut.scene.actors {
             let egy = actor.end_ground_y.unwrap_or(actor.ground_y);
-            let esc = actor.end_scale.unwrap_or(actor.scale);
-            let strong_approach = esc > actor.scale * 1.25 && egy > actor.ground_y + 40.0;
-            let strong_retreat = esc < actor.scale * 0.80 && egy < actor.ground_y - 40.0;
+            let (s0, s1) = if let Some(th0) = actor.target_height_px {
+                (th0, actor.end_target_height_px.unwrap_or(th0))
+            } else {
+                (actor.scale, actor.end_scale.unwrap_or(actor.scale))
+            };
+            let strong_approach = s1 > s0 * 1.25 && egy > actor.ground_y + 40.0;
+            let strong_retreat = s1 < s0 * 0.80 && egy < actor.ground_y - 40.0;
             if !strong_approach && !strong_retreat { continue; }
             if let Some(bank) = actor.action_cel_sheets.get("run") {
                 let angle = bank.pose_view_angle.as_deref().unwrap_or("side");
@@ -2736,7 +2788,7 @@ mod tests {
                 cel_cols: 4,
                 cel_hold: 0,
                 action_cel_sheets: HashMap::new(),
-                cast_shadow: true, z_layer: None, end_x: None, end_ground_y: None, end_scale: None, start_air_y: None,
+                cast_shadow: true, z_layer: None, end_x: None, end_ground_y: None, end_scale: None, start_air_y: None, target_height_px: None, end_target_height_px: None, move_end_frac: None,
             }],
         };
         let evs = synthesize_scene_foley_wav(&spec, 72, None, &fw).expect("foley wav");
@@ -2845,7 +2897,7 @@ mod tests {
                 id: "hero".into(), image_path: String::new(), profile: CharacterProfile::CartoonMascot,
                 flip_x: false, start_x: 100.0, ground_y: 690.0, scale: 1.0, actions: "run:24".into(),
                 facial_acting: false, audio_wav_path: None, cel_sheet_path: None,
-                cel_rows: 4, cel_cols: 4, cel_hold: 0, action_cel_sheets: HashMap::new(), cast_shadow: true, z_layer: None, end_x: None, end_ground_y: None, end_scale: None, start_air_y: None,
+                cel_rows: 4, cel_cols: 4, cel_hold: 0, action_cel_sheets: HashMap::new(), cast_shadow: true, z_layer: None, end_x: None, end_ground_y: None, end_scale: None, start_air_y: None, target_height_px: None, end_target_height_px: None, move_end_frac: None,
             }],
         };
         let bad_ep = TvEpisodeSpec {
