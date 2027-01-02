@@ -107,52 +107,68 @@ pub fn normalize_mosaic(frame: &RawFrame) -> Result<Vec<f32>> {
     }
     let period = frame.cfa.period();
     let count = period * period;
-    let mut denoms = Vec::with_capacity(count);
+    let mut inv_denoms = Vec::with_capacity(count);
     for phase in 0..count {
-        denoms.push(frame.white_levels[phase] - frame.black_levels[phase]);
+        inv_denoms.push(1.0 / (frame.white_levels[phase] - frame.black_levels[phase]));
     }
-    if period == 2 {
-        for (y, (dst_row, src_row)) in out
-            .chunks_exact_mut(width)
-            .zip(frame.mosaic.chunks_exact(width))
-            .enumerate()
-        {
-            let row_base = (y & 1) * 2;
-            let b0 = frame.black_levels[row_base];
-            let d0 = denoms[row_base];
-            let b1 = frame.black_levels[row_base + 1];
-            let d1 = denoms[row_base + 1];
-            let mut dst_chunks = dst_row.chunks_exact_mut(2);
-            let mut src_chunks = src_row.chunks_exact(2);
-            for (d, s) in dst_chunks.by_ref().zip(src_chunks.by_ref()) {
-                d[0] = ((s[0] - b0) / d0).min(1.0);
-                d[1] = ((s[1] - b1) / d1).min(1.0);
-            }
-            if let (Some(d_rem), Some(&s_rem)) = (
-                dst_chunks.into_remainder().first_mut(),
-                src_chunks.remainder().first(),
-            ) {
-                *d_rem = ((s_rem - b0) / d0).min(1.0);
-            }
-        }
+    let bands = if width.saturating_mul(height) >= 65_536 {
+        grid_band_count(height)
     } else {
-        for (y, (dst_row, src_row)) in out
-            .chunks_exact_mut(width)
-            .zip(frame.mosaic.chunks_exact(width))
-            .enumerate()
-        {
-            let row_base = (y % period) * period;
-            let mut px = 0usize;
-            for (d, &raw) in dst_row.iter_mut().zip(src_row.iter()) {
-                let phase = row_base + px;
-                *d = ((raw - frame.black_levels[phase]) / denoms[phase]).min(1.0);
-                px += 1;
-                if px == period {
-                    px = 0;
+        1
+    };
+    let rows_per_band = height.div_ceil(bands.max(1));
+    let dst_bands: Vec<&mut [f32]> = out.chunks_mut(rows_per_band * width).collect();
+    let mosaic = &frame.mosaic;
+    let blacks = &frame.black_levels;
+    run_row_bands(dst_bands, |band_dst, band_idx| {
+        let y_start = band_idx * rows_per_band;
+        let band_rows = band_dst.len() / width;
+        let band_src = &mosaic[y_start * width..(y_start + band_rows) * width];
+        if period == 2 {
+            for (local_y, (dst_row, src_row)) in band_dst
+                .chunks_exact_mut(width)
+                .zip(band_src.chunks_exact(width))
+                .enumerate()
+            {
+                let y = y_start + local_y;
+                let row_base = (y & 1) * 2;
+                let b0 = blacks[row_base];
+                let id0 = inv_denoms[row_base];
+                let b1 = blacks[row_base + 1];
+                let id1 = inv_denoms[row_base + 1];
+                let mut dst_chunks = dst_row.chunks_exact_mut(2);
+                let mut src_chunks = src_row.chunks_exact(2);
+                for (d, s) in dst_chunks.by_ref().zip(src_chunks.by_ref()) {
+                    d[0] = ((s[0] - b0) * id0).min(1.0);
+                    d[1] = ((s[1] - b1) * id1).min(1.0);
+                }
+                if let (Some(d_rem), Some(&s_rem)) = (
+                    dst_chunks.into_remainder().first_mut(),
+                    src_chunks.remainder().first(),
+                ) {
+                    *d_rem = ((s_rem - b0) * id0).min(1.0);
+                }
+            }
+        } else {
+            for (local_y, (dst_row, src_row)) in band_dst
+                .chunks_exact_mut(width)
+                .zip(band_src.chunks_exact(width))
+                .enumerate()
+            {
+                let y = y_start + local_y;
+                let row_base = (y % period) * period;
+                let mut px = 0usize;
+                for (d, &raw) in dst_row.iter_mut().zip(src_row.iter()) {
+                    let phase = row_base + px;
+                    *d = ((raw - blacks[phase]) * inv_denoms[phase]).min(1.0);
+                    px += 1;
+                    if px == period {
+                        px = 0;
+                    }
                 }
             }
         }
-    }
+    });
     Ok(out)
 }
 
@@ -943,6 +959,15 @@ const TONE_SEG_DY: [f32; 7] = [
     0.885 - 0.725,
     1.000 - 0.885,
 ];
+const TONE_SEG_SLOPE: [f32; 7] = [
+    TONE_SEG_DY[0] / TONE_SEG_DX[0],
+    TONE_SEG_DY[1] / TONE_SEG_DX[1],
+    TONE_SEG_DY[2] / TONE_SEG_DX[2],
+    TONE_SEG_DY[3] / TONE_SEG_DX[3],
+    TONE_SEG_DY[4] / TONE_SEG_DX[4],
+    TONE_SEG_DY[5] / TONE_SEG_DX[5],
+    TONE_SEG_DY[6] / TONE_SEG_DX[6],
+];
 
 #[inline]
 pub fn tone_curve_value(x: f32, strength: f32) -> f32 {
@@ -956,10 +981,9 @@ pub fn tone_curve_value(x: f32, strength: f32) -> f32 {
             + usize::from(x > 0.40)
             + usize::from(x > 0.70)
             + usize::from(x > 0.90);
-        let t = (x - TONE_SEG_X0[idx]) / TONE_SEG_DX[idx];
-        TONE_SEG_Y0[idx] + t * TONE_SEG_DY[idx]
+        TONE_SEG_Y0[idx] + (x - TONE_SEG_X0[idx]) * TONE_SEG_SLOPE[idx]
     } else {
-        1.000 + (x - 1.00) * TONE_SEG_DY[6] / TONE_SEG_DX[6]
+        1.000 + (x - 1.00) * TONE_SEG_SLOPE[6]
     };
     x + (curved - x) * strength
 }
@@ -1024,24 +1048,116 @@ pub fn develop_with_lens(
         )));
     }
     let mut notes = Vec::new();
-    let mut plane = normalize_mosaic(frame)?;
     let vig_field: Option<Vec<f32>> = lens_plan.and_then(|plan| {
         plan.vignette
             .as_ref()
             .map(|model| crate::lens::vignette_gain_field(model, frame.width, frame.height))
     });
-    if let Some(field) = &vig_field {
-        for (value, gain) in plane.iter_mut().zip(field.iter()) {
-            *value *= gain;
-        }
-    }
     if options.wb == crate::frame::WbMode::Auto {
         notes.push(
             "wb=auto 当前未实现独立自动白平衡估计，已回退使用文件 as-shot 白平衡乘子".to_string(),
         );
     }
     let multipliers = renormalized_wb_multipliers(frame)?;
-    apply_wb(&mut plane, frame, multipliers);
+    // 融合 ① 归一化 + ② 暗角 + ③ 白平衡 为单遍并行带状扫描（消除 2× 全帧 DRAM 读写）
+    let plane = {
+        validate_levels(frame)?;
+        let width = frame.width;
+        let height = frame.height;
+        let period = frame.cfa.period();
+        let count = period * period;
+        let mut inv_denoms = Vec::with_capacity(count);
+        for phase in 0..count {
+            inv_denoms.push(1.0 / (frame.white_levels[phase] - frame.black_levels[phase]));
+        }
+        let mut wb_table = Vec::with_capacity(count);
+        for py in 0..period {
+            for px in 0..period {
+                wb_table.push(multipliers[frame.cfa.channel_at(px, py).index()]);
+            }
+        }
+        let mut out = vec![0.0f32; frame.mosaic.len()];
+        let bands = if width.saturating_mul(height) >= 65_536 {
+            grid_band_count(height)
+        } else {
+            1
+        };
+        let rows_per_band = height.div_ceil(bands.max(1));
+        let dst_bands: Vec<&mut [f32]> = out.chunks_mut(rows_per_band * width).collect();
+        let mosaic = &frame.mosaic;
+        let blacks = &frame.black_levels;
+        let vig_ref = vig_field.as_deref();
+        run_row_bands(dst_bands, |band_dst, band_idx| {
+            let y_start = band_idx * rows_per_band;
+            let band_rows = band_dst.len() / width;
+            let band_src = &mosaic[y_start * width..(y_start + band_rows) * width];
+            let band_vig = vig_ref.map(|f| &f[y_start * width..(y_start + band_rows) * width]);
+            if period == 2 {
+                for (local_y, (dst_row, src_row)) in band_dst
+                    .chunks_exact_mut(width)
+                    .zip(band_src.chunks_exact(width))
+                    .enumerate()
+                {
+                    let y = y_start + local_y;
+                    let row_base = (y & 1) * 2;
+                    let b0 = blacks[row_base];
+                    let id0 = inv_denoms[row_base];
+                    let m0 = wb_table[row_base];
+                    let b1 = blacks[row_base + 1];
+                    let id1 = inv_denoms[row_base + 1];
+                    let m1 = wb_table[row_base + 1];
+                    if let Some(v_all) = band_vig {
+                        let v_row = &v_all[local_y * width..(local_y + 1) * width];
+                        let mut d_it = dst_row.chunks_exact_mut(2);
+                        let mut s_it = src_row.chunks_exact(2);
+                        let mut v_it = v_row.chunks_exact(2);
+                        for ((d, s), v) in d_it.by_ref().zip(s_it.by_ref()).zip(v_it.by_ref()) {
+                            d[0] = ((s[0] - b0) * id0).min(1.0) * v[0] * m0;
+                            d[1] = ((s[1] - b1) * id1).min(1.0) * v[1] * m1;
+                        }
+                        if let (Some(dr), Some(&sr)) = (d_it.into_remainder().first_mut(), s_it.remainder().first()) {
+                            let vr = v_it.remainder()[0];
+                            *dr = ((sr - b0) * id0).min(1.0) * vr * m0;
+                        }
+                    } else {
+                        let mut d_it = dst_row.chunks_exact_mut(2);
+                        let mut s_it = src_row.chunks_exact(2);
+                        for (d, s) in d_it.by_ref().zip(s_it.by_ref()) {
+                            d[0] = ((s[0] - b0) * id0).min(1.0) * m0;
+                            d[1] = ((s[1] - b1) * id1).min(1.0) * m1;
+                        }
+                        if let (Some(dr), Some(&sr)) = (d_it.into_remainder().first_mut(), s_it.remainder().first()) {
+                            *dr = ((sr - b0) * id0).min(1.0) * m0;
+                        }
+                    }
+                }
+            } else {
+                for (local_y, (dst_row, src_row)) in band_dst
+                    .chunks_exact_mut(width)
+                    .zip(band_src.chunks_exact(width))
+                    .enumerate()
+                {
+                    let y = y_start + local_y;
+                    let row_base = (y % period) * period;
+                    let v_row = band_vig.map(|v| &v[local_y * width..(local_y + 1) * width]);
+                    let mut px = 0usize;
+                    for (x, (d, &raw)) in dst_row.iter_mut().zip(src_row.iter()).enumerate() {
+                        let phase = row_base + px;
+                        let mut v = ((raw - blacks[phase]) * inv_denoms[phase]).min(1.0);
+                        if let Some(vr) = v_row {
+                            v *= vr[x];
+                        }
+                        *d = v * wb_table[phase];
+                        px += 1;
+                        if px == period {
+                            px = 0;
+                        }
+                    }
+                }
+            }
+        });
+        out
+    };
     let quick_grid = options.max_output_edge.is_some() && frame.cfa.bayer().is_none();
     if quick_grid {
         notes.push(
@@ -1096,64 +1212,141 @@ pub fn develop_with_lens(
         }
     };
     let gain = libm::powf(2.0, baseline + options.pre_exposure_ev);
+    let m_scaled = [
+        [m_total[0][0] * gain, m_total[0][1] * gain, m_total[0][2] * gain],
+        [m_total[1][0] * gain, m_total[1][1] * gain, m_total[1][2] * gain],
+        [m_total[2][0] * gain, m_total[2][1] * gain, m_total[2][2] * gain],
+    ];
     let mut rgb = rgb_camera;
+    let orientation = effective_orientation(frame.orientation);
+    let do_tone = options.tone == ToneMode::Standard && options.tone_strength != 0.0;
+    let tone_s = options.tone_strength;
+    let can_fuse_exit = orientation == 1 && options.max_output_edge.is_none();
+
     let ccm_bands = if rgb.len() >= 192_000 {
         grid_band_count(rgb.len() / 1024)
     } else {
         1
     };
-    if ccm_bands <= 1 {
-        for pixel in rgb.chunks_exact_mut(3) {
-            let out = mat3_mul_vec(&m_total, [pixel[0], pixel[1], pixel[2]]);
-            pixel[0] = out[0] * gain;
-            pixel[1] = out[1] * gain;
-            pixel[2] = out[2] * gain;
-        }
-    } else {
-        let pixels_per_band = (rgb.len() / 3).div_ceil(ccm_bands);
+
+    let (out_w, out_h, rgb) = if can_fuse_exit {
+        // 融合 ⑦ CCM*gain + ⑧' 基调曲线 + ⑨ 出口截零守门 为单遍并行扫描（3× DRAM 带宽削减）
+        let inf_idx = std::sync::atomic::AtomicUsize::new(usize::MAX);
+        let pixels_per_band = (rgb.len() / 3).div_ceil(ccm_bands.max(1));
         let chunks: Vec<&mut [f32]> = rgb.chunks_mut(pixels_per_band * 3).collect();
-        run_row_bands(chunks, |band, _| {
-            for pixel in band.chunks_exact_mut(3) {
-                let out = mat3_mul_vec(&m_total, [pixel[0], pixel[1], pixel[2]]);
-                pixel[0] = out[0] * gain;
-                pixel[1] = out[1] * gain;
-                pixel[2] = out[2] * gain;
+        let inf_ref = &inf_idx;
+        run_row_bands(chunks, |band, band_idx| {
+            let base = band_idx * pixels_per_band * 3;
+            let mut local_inf = usize::MAX;
+            if do_tone {
+                for (pi, pixel) in band.chunks_exact_mut(3).enumerate() {
+                    let out = mat3_mul_vec(&m_scaled, [pixel[0], pixel[1], pixel[2]]);
+                    let r = tone_curve_value(out[0], tone_s).max(0.0);
+                    let g = tone_curve_value(out[1], tone_s).max(0.0);
+                    let b = tone_curve_value(out[2], tone_s).max(0.0);
+                    if (!r.is_finite() || !g.is_finite() || !b.is_finite()) && local_inf == usize::MAX {
+                        let off = base + pi * 3;
+                        local_inf = if !r.is_finite() { off } else if !g.is_finite() { off + 1 } else { off + 2 };
+                    }
+                    pixel[0] = r;
+                    pixel[1] = g;
+                    pixel[2] = b;
+                }
+            } else {
+                for (pi, pixel) in band.chunks_exact_mut(3).enumerate() {
+                    let out = mat3_mul_vec(&m_scaled, [pixel[0], pixel[1], pixel[2]]);
+                    let r = out[0].max(0.0);
+                    let g = out[1].max(0.0);
+                    let b = out[2].max(0.0);
+                    if (!r.is_finite() || !g.is_finite() || !b.is_finite()) && local_inf == usize::MAX {
+                        let off = base + pi * 3;
+                        local_inf = if !r.is_finite() { off } else if !g.is_finite() { off + 1 } else { off + 2 };
+                    }
+                    pixel[0] = r;
+                    pixel[1] = g;
+                    pixel[2] = b;
+                }
+            }
+            if local_inf != usize::MAX {
+                inf_ref.fetch_min(local_inf, std::sync::atomic::Ordering::Relaxed);
             }
         });
-    }
-    let orientation = effective_orientation(frame.orientation);
-    let (out_w, out_h, mut rgb) = if orientation == 1 {
+        let found_inf = inf_idx.load(std::sync::atomic::Ordering::Relaxed);
+        if found_inf != usize::MAX {
+            return Err(RawError::NonFiniteOutput(format!(
+                "像素分量 #{} = {}",
+                found_inf, rgb[found_inf]
+            )));
+        }
+        if do_tone {
+            notes.push(format!(
+                "基调曲线 standard 已应用（tone_strength={}）",
+                options.tone_strength
+            ));
+        } else if options.tone == ToneMode::Off
+            && options.tone_strength != 0.0
+            && options.tone_strength != 1.0
+        {
+            notes.push(format!(
+                "tone=off：已给 tone_strength={}，已忽略",
+                options.tone_strength
+            ));
+        }
         (frame.width, frame.height, rgb)
     } else {
-        apply_orientation_rgb(&rgb, frame.width, frame.height, orientation)
-    };
-    if options.tone == ToneMode::Standard && options.tone_strength != 0.0 {
-        apply_baseline_tone(&mut rgb, options.tone_strength);
-        notes.push(format!(
-            "基调曲线 standard 已应用（tone_strength={}）",
-            options.tone_strength
-        ));
-    } else if options.tone == ToneMode::Off
-        && options.tone_strength != 0.0
-        && options.tone_strength != 1.0
-    {
-        notes.push(format!(
-            "tone=off：已给 tone_strength={}，已忽略",
-            options.tone_strength
-        ));
-    }
-    let (out_w, out_h, mut rgb) = match options.max_output_edge {
-        Some(edge) => {
-            let shrunk = downscale_rgb_to_edge(rgb, out_w, out_h, edge);
-            notes.push(format!(
-                "预览档展开（max_output_edge={edge}）：输出 {}×{}，预览像素与全档成品不同源，勿当成品用",
-                shrunk.0, shrunk.1
-            ));
-            shrunk
+        if ccm_bands <= 1 {
+            for pixel in rgb.chunks_exact_mut(3) {
+                let out = mat3_mul_vec(&m_scaled, [pixel[0], pixel[1], pixel[2]]);
+                pixel[0] = out[0];
+                pixel[1] = out[1];
+                pixel[2] = out[2];
+            }
+        } else {
+            let pixels_per_band = (rgb.len() / 3).div_ceil(ccm_bands);
+            let chunks: Vec<&mut [f32]> = rgb.chunks_mut(pixels_per_band * 3).collect();
+            run_row_bands(chunks, |band, _| {
+                for pixel in band.chunks_exact_mut(3) {
+                    let out = mat3_mul_vec(&m_scaled, [pixel[0], pixel[1], pixel[2]]);
+                    pixel[0] = out[0];
+                    pixel[1] = out[1];
+                    pixel[2] = out[2];
+                }
+            });
         }
-        None => (out_w, out_h, rgb),
+        let (out_w, out_h, mut rgb) = if orientation == 1 {
+            (frame.width, frame.height, rgb)
+        } else {
+            apply_orientation_rgb(&rgb, frame.width, frame.height, orientation)
+        };
+        if do_tone {
+            apply_baseline_tone(&mut rgb, options.tone_strength);
+            notes.push(format!(
+                "基调曲线 standard 已应用（tone_strength={}）",
+                options.tone_strength
+            ));
+        } else if options.tone == ToneMode::Off
+            && options.tone_strength != 0.0
+            && options.tone_strength != 1.0
+        {
+            notes.push(format!(
+                "tone=off：已给 tone_strength={}，已忽略",
+                options.tone_strength
+            ));
+        }
+        let (out_w, out_h, mut rgb) = match options.max_output_edge {
+            Some(edge) => {
+                let shrunk = downscale_rgb_to_edge(rgb, out_w, out_h, edge);
+                notes.push(format!(
+                    "预览档展开（max_output_edge={edge}）：输出 {}×{}，预览像素与全档成品不同源，勿当成品用",
+                    shrunk.0, shrunk.1
+                ));
+                shrunk
+            }
+            None => (out_w, out_h, rgb),
+        };
+        clamp_exit(&mut rgb)?;
+        (out_w, out_h, rgb)
     };
-    clamp_exit(&mut rgb)?;
     let (lens_match, applied) = match &lens {
         Some(exec) => (
             Some(exec.lens_match.to_string()),

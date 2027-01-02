@@ -350,13 +350,14 @@ fn main() -> Result<()> {
     } else {
         pick_encoder()
     };
+    let pipe_yuv420p = (out_w & 1) == 0 && (out_h & 1) == 0;
     let mut ffmpeg = Command::new("ffmpeg");
     ffmpeg.args([
         "-y",
         "-f",
         "rawvideo",
         "-pix_fmt",
-        "rgb24",
+        if pipe_yuv420p { "yuv420p" } else { "rgb24" },
         "-s",
         &format!("{out_w}x{out_h}"),
         "-framerate",
@@ -395,13 +396,16 @@ fn main() -> Result<()> {
             );
             FrameSink::Raw { dir, next: 0 }
         }
-        None => FrameSink::Pipe(
+        None => FrameSink::new_async_pipe(
             ffmpeg
                 .as_mut()
                 .ok_or_else(|| anyhow!("非落盘模式缺少 ffmpeg 进程句柄"))?
                 .stdin
                 .take()
                 .ok_or_else(|| anyhow!("ffmpeg stdin 管道不可用"))?,
+            out_w as usize,
+            out_h as usize,
+            pipe_yuv420p,
         ),
     };
 
@@ -556,7 +560,7 @@ fn main() -> Result<()> {
         account.render_ns / 1_000_000,
         started.elapsed().as_secs()
     );
-    drop(sink);
+    sink.finish()?;
     let status = match ffmpeg.as_mut() {
         Some(child) => Some(child.wait().context("等 ffmpeg 失败")?),
         None => None,
@@ -735,8 +739,15 @@ struct Account {
 }
 
 enum FrameSink {
-    /// 写进 `ffmpeg` 的 stdin（正常出片 ✓）。
-    Pipe(ChildStdin),
+    /// 异步有界管道写入 `ffmpeg` stdin（AVX2 RGB24→YUV420p + 零 `mmap` 缓冲池，2× 管道带宽削减且渲染与编码并行）。
+    AsyncPipe {
+        tx: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+        writer: Option<std::thread::JoinHandle<std::io::Result<()>>>,
+        pool: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+        w: usize,
+        h: usize,
+        yuv420p: bool,
+    },
     /// 按帧落盘：`<dir>/frame-0001.rgb`（**RGB24，尺寸 = 输出尺寸** ✓）。
     Raw {
         dir: std::path::PathBuf,
@@ -745,11 +756,46 @@ enum FrameSink {
 }
 
 impl FrameSink {
+    fn new_async_pipe(mut pipe: ChildStdin, w: usize, h: usize, yuv420p: bool) -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(8);
+        let pool: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::with_capacity(10)));
+        let pool_bg = std::sync::Arc::clone(&pool);
+        let writer = std::thread::spawn(move || -> std::io::Result<()> {
+            while let Ok(buf) = rx.recv() {
+                pipe.write_all(&buf)?;
+                if let Ok(mut p) = pool_bg.lock() {
+                    if p.len() < 10 {
+                        p.push(buf);
+                    }
+                }
+            }
+            pipe.flush()
+        });
+        Self::AsyncPipe {
+            tx: Some(tx),
+            writer: Some(writer),
+            pool,
+            w,
+            h,
+            yuv420p,
+        }
+    }
+
     /// 交一帧；返回**这一帧的路径**（管道时是 `None` ✓）。
     fn write(&mut self, rgb: &[u8]) -> Result<Option<std::path::PathBuf>> {
         match self {
-            Self::Pipe(pipe) => {
-                pipe.write_all(rgb).context("写帧失败")?;
+            Self::AsyncPipe { tx, pool, w, h, yuv420p, .. } => {
+                let mut buf = pool.lock().ok().and_then(|mut p| p.pop()).unwrap_or_default();
+                if *yuv420p {
+                    yanshi_timelapse::rgb24_to_yuv420p_bt601_tv_into(rgb, *w, *h, &mut buf);
+                } else {
+                    buf.clear();
+                    buf.extend_from_slice(rgb);
+                }
+                if let Some(sender) = tx.as_ref() {
+                    sender.send(buf).map_err(|_| anyhow!("写帧失败：ffmpeg 写入线程提前退出"))?;
+                }
                 Ok(None)
             }
             Self::Raw { dir, next } => {
@@ -760,6 +806,19 @@ impl FrameSink {
                 Ok(Some(path))
             }
         }
+    }
+
+    fn finish(self) -> Result<()> {
+        if let Self::AsyncPipe { mut tx, mut writer, .. } = self {
+            drop(tx.take());
+            if let Some(handle) = writer.take() {
+                handle
+                    .join()
+                    .map_err(|_| anyhow!("ffmpeg 异步写线程异常终止"))?
+                    .context("写帧失败")?;
+            }
+        }
+        Ok(())
     }
 }
 

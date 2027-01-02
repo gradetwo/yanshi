@@ -658,3 +658,268 @@ mod scaled_bench {
         );
     }
 }
+
+
+/// 将 RGB24 帧直接转换为 BT.601 TV-range (`16..235` / `16..240`) YUV420p 平面缓冲（长度 `w*h*3/2`），
+/// 复用 `out` 缓冲避免逐帧 `mmap`，在 x86_64 上使用显式 AVX2 每轮处理 2×8=16 像素（比向 ffmpeg 推送 3bpp RGB24 减少 2× 管道带宽并跳过 `swscale`）。
+pub fn rgb24_to_yuv420p_bt601_tv_into(rgb: &[u8], w: usize, h: usize, out: &mut Vec<u8>) {
+    let y_len = w * h;
+    let cw = w / 2;
+    let uv_len = cw * (h / 2);
+    let need = y_len + uv_len * 2;
+    if out.len() != need {
+        out.resize(need, 0);
+    }
+    if w < 2 || h < 2 || (w & 1) != 0 || (h & 1) != 0 || rgb.len() < y_len * 3 {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            unsafe {
+                rgb24_to_yuv420p_bt601_tv_avx2(rgb, w, h, out);
+            }
+            return;
+        }
+    }
+    rgb24_to_yuv420p_bt601_tv_scalar(rgb, w, h, out);
+}
+
+fn rgb24_to_yuv420p_bt601_tv_scalar(rgb: &[u8], w: usize, h: usize, out: &mut [u8]) {
+    let y_len = w * h;
+    let cw = w / 2;
+    let uv_len = cw * (h / 2);
+    let (y_plane, uv_rest) = out.split_at_mut(y_len);
+    let (u_plane, v_plane) = uv_rest.split_at_mut(uv_len);
+    for by in 0..(h / 2) {
+        let y0 = by * 2;
+        let y1 = y0 + 1;
+        let r0_off = y0 * w * 3;
+        let r1_off = y1 * w * 3;
+        let y0_off = y0 * w;
+        let y1_off = y1 * w;
+        let uv_row = by * cw;
+        for bx in 0..cw {
+            let x0 = bx * 2;
+            let p00 = r0_off + x0 * 3;
+            let p10 = p00 + 3;
+            let p01 = r1_off + x0 * 3;
+            let p11 = p01 + 3;
+            let r00 = rgb[p00] as i32;
+            let g00 = rgb[p00 + 1] as i32;
+            let b00 = rgb[p00 + 2] as i32;
+            let r10 = rgb[p10] as i32;
+            let g10 = rgb[p10 + 1] as i32;
+            let b10 = rgb[p10 + 2] as i32;
+            let r01 = rgb[p01] as i32;
+            let g01 = rgb[p01 + 1] as i32;
+            let b01 = rgb[p01 + 2] as i32;
+            let r11 = rgb[p11] as i32;
+            let g11 = rgb[p11 + 1] as i32;
+            let b11 = rgb[p11 + 2] as i32;
+
+            y_plane[y0_off + x0] = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16).clamp(16, 235) as u8;
+            y_plane[y0_off + x0 + 1] = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16).clamp(16, 235) as u8;
+            y_plane[y1_off + x0] = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16).clamp(16, 235) as u8;
+            y_plane[y1_off + x0 + 1] = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16).clamp(16, 235) as u8;
+
+            let ra = (r00 + r10 + r01 + r11 + 2) >> 2;
+            let ga = (g00 + g10 + g01 + g11 + 2) >> 2;
+            let ba = (b00 + b10 + b01 + b11 + 2) >> 2;
+            u_plane[uv_row + bx] = (((-38 * ra - 74 * ga + 112 * ba + 128) >> 8) + 128).clamp(16, 240) as u8;
+            v_plane[uv_row + bx] = (((112 * ra - 94 * ga - 18 * ba + 128) >> 8) + 128).clamp(16, 240) as u8;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn rgb24_to_yuv420p_bt601_tv_avx2(rgb: &[u8], w: usize, h: usize, out: &mut [u8]) {
+    use std::arch::x86_64::*;
+    let y_len = w * h;
+    let cw = w / 2;
+    let uv_len = cw * (h / 2);
+    let (y_plane, uv_rest) = out.split_at_mut(y_len);
+    let (u_plane, v_plane) = uv_rest.split_at_mut(uv_len);
+
+    let v_yr = _mm256_set1_epi32(66);
+    let v_yg = _mm256_set1_epi32(129);
+    let v_yb = _mm256_set1_epi32(25);
+    let v_128 = _mm256_set1_epi32(128);
+    let v_16 = _mm256_set1_epi32(16);
+    let v_235 = _mm256_set1_epi32(235);
+
+    let v_ur = _mm_set1_epi32(-38);
+    let v_ug = _mm_set1_epi32(-74);
+    let v_ub = _mm_set1_epi32(112);
+    let v_vr = _mm_set1_epi32(112);
+    let v_vg = _mm_set1_epi32(-94);
+    let v_vb = _mm_set1_epi32(-18);
+    let v_128_128 = _mm_set1_epi32(128);
+    let v_16_128 = _mm_set1_epi32(16);
+    let v_240_128 = _mm_set1_epi32(240);
+    let v_2_128 = _mm_set1_epi32(2);
+
+    // 从 12 字节 (4×RGB24) 解包 4×R, 4×G, 4×B 到 4×i32 的 shuffle 掩码
+    let shuf_r = _mm_setr_epi8(0, -1, -1, -1, 3, -1, -1, -1, 6, -1, -1, -1, 9, -1, -1, -1);
+    let shuf_g = _mm_setr_epi8(1, -1, -1, -1, 4, -1, -1, -1, 7, -1, -1, -1, 10, -1, -1, -1);
+    let shuf_b = _mm_setr_epi8(2, -1, -1, -1, 5, -1, -1, -1, 8, -1, -1, -1, 11, -1, -1, -1);
+    let pack4_lo = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+
+    // 每次读 16 字节以覆盖 12 字节 RGB24（留出末尾至少 2 像素余量防止越界读）
+    let simd_w = if w >= 10 { (w - 2) & !7 } else { 0 };
+    let src_ptr = rgb.as_ptr();
+    let y_ptr = y_plane.as_mut_ptr();
+    let u_ptr = u_plane.as_mut_ptr();
+    let v_ptr = v_plane.as_mut_ptr();
+
+    for by in 0..(h / 2) {
+        let y0 = by * 2;
+        let y1 = y0 + 1;
+        let r0_ptr = src_ptr.add(y0 * w * 3);
+        let r1_ptr = src_ptr.add(y1 * w * 3);
+        let y0_ptr = y_ptr.add(y0 * w);
+        let y1_ptr = y_ptr.add(y1 * w);
+        let u_row_ptr = u_ptr.add(by * cw);
+        let v_row_ptr = v_ptr.add(by * cw);
+
+        let mut x = 0usize;
+        while x < simd_w {
+            let p0_lo = _mm_loadu_si128(r0_ptr.add(x * 3) as *const __m128i);
+            let p0_hi = _mm_loadu_si128(r0_ptr.add((x + 4) * 3) as *const __m128i);
+            let p1_lo = _mm_loadu_si128(r1_ptr.add(x * 3) as *const __m128i);
+            let p1_hi = _mm_loadu_si128(r1_ptr.add((x + 4) * 3) as *const __m128i);
+
+            let r0 = _mm256_set_m128i(_mm_shuffle_epi8(p0_hi, shuf_r), _mm_shuffle_epi8(p0_lo, shuf_r));
+            let g0 = _mm256_set_m128i(_mm_shuffle_epi8(p0_hi, shuf_g), _mm_shuffle_epi8(p0_lo, shuf_g));
+            let b0 = _mm256_set_m128i(_mm_shuffle_epi8(p0_hi, shuf_b), _mm_shuffle_epi8(p0_lo, shuf_b));
+
+            let r1 = _mm256_set_m128i(_mm_shuffle_epi8(p1_hi, shuf_r), _mm_shuffle_epi8(p1_lo, shuf_r));
+            let g1 = _mm256_set_m128i(_mm_shuffle_epi8(p1_hi, shuf_g), _mm_shuffle_epi8(p1_lo, shuf_g));
+            let b1 = _mm256_set_m128i(_mm_shuffle_epi8(p1_hi, shuf_b), _mm_shuffle_epi8(p1_lo, shuf_b));
+
+            let yv0 = _mm256_add_epi32(
+                _mm256_srli_epi32::<8>(_mm256_add_epi32(
+                    _mm256_add_epi32(_mm256_mullo_epi32(r0, v_yr), _mm256_mullo_epi32(g0, v_yg)),
+                    _mm256_add_epi32(_mm256_mullo_epi32(b0, v_yb), v_128),
+                )),
+                v_16,
+            );
+            let yv0 = _mm256_min_epi32(_mm256_max_epi32(yv0, v_16), v_235);
+
+            let yv1 = _mm256_add_epi32(
+                _mm256_srli_epi32::<8>(_mm256_add_epi32(
+                    _mm256_add_epi32(_mm256_mullo_epi32(r1, v_yr), _mm256_mullo_epi32(g1, v_yg)),
+                    _mm256_add_epi32(_mm256_mullo_epi32(b1, v_yb), v_128),
+                )),
+                v_16,
+            );
+            let yv1 = _mm256_min_epi32(_mm256_max_epi32(yv1, v_16), v_235);
+
+            let y0_lo = _mm_shuffle_epi8(_mm256_castsi256_si128(yv0), pack4_lo);
+            let y0_hi = _mm_shuffle_epi8(_mm256_extracti128_si256::<1>(yv0), pack4_lo);
+            let y0_8 = _mm_unpacklo_epi32(y0_lo, y0_hi);
+            std::ptr::write_unaligned(y0_ptr.add(x) as *mut u64, _mm_cvtsi128_si64(y0_8) as u64);
+
+            let y1_lo = _mm_shuffle_epi8(_mm256_castsi256_si128(yv1), pack4_lo);
+            let y1_hi = _mm_shuffle_epi8(_mm256_extracti128_si256::<1>(yv1), pack4_lo);
+            let y1_8 = _mm_unpacklo_epi32(y1_lo, y1_hi);
+            std::ptr::write_unaligned(y1_ptr.add(x) as *mut u64, _mm_cvtsi128_si64(y1_8) as u64);
+
+            let r_h = _mm256_hadd_epi32(_mm256_add_epi32(r0, r1), _mm256_add_epi32(r0, r1));
+            let g_h = _mm256_hadd_epi32(_mm256_add_epi32(g0, g1), _mm256_add_epi32(g0, g1));
+            let b_h = _mm256_hadd_epi32(_mm256_add_epi32(b0, b1), _mm256_add_epi32(b0, b1));
+
+            let r4 = _mm_srai_epi32::<2>(_mm_add_epi32(
+                _mm_unpacklo_epi64(_mm256_castsi256_si128(r_h), _mm256_extracti128_si256::<1>(r_h)),
+                v_2_128,
+            ));
+            let g4 = _mm_srai_epi32::<2>(_mm_add_epi32(
+                _mm_unpacklo_epi64(_mm256_castsi256_si128(g_h), _mm256_extracti128_si256::<1>(g_h)),
+                v_2_128,
+            ));
+            let b4 = _mm_srai_epi32::<2>(_mm_add_epi32(
+                _mm_unpacklo_epi64(_mm256_castsi256_si128(b_h), _mm256_extracti128_si256::<1>(b_h)),
+                v_2_128,
+            ));
+
+            let u4 = _mm_add_epi32(
+                _mm_srai_epi32::<8>(_mm_add_epi32(
+                    _mm_add_epi32(_mm_mullo_epi32(r4, v_ur), _mm_mullo_epi32(g4, v_ug)),
+                    _mm_add_epi32(_mm_mullo_epi32(b4, v_ub), v_128_128),
+                )),
+                v_128_128,
+            );
+            let u4 = _mm_min_epi32(_mm_max_epi32(u4, v_16_128), v_240_128);
+            std::ptr::write_unaligned(
+                u_row_ptr.add(x / 2) as *mut u32,
+                _mm_cvtsi128_si32(_mm_shuffle_epi8(u4, pack4_lo)) as u32,
+            );
+
+            let v4 = _mm_add_epi32(
+                _mm_srai_epi32::<8>(_mm_add_epi32(
+                    _mm_add_epi32(_mm_mullo_epi32(r4, v_vr), _mm_mullo_epi32(g4, v_vg)),
+                    _mm_add_epi32(_mm_mullo_epi32(b4, v_vb), v_128_128),
+                )),
+                v_128_128,
+            );
+            let v4 = _mm_min_epi32(_mm_max_epi32(v4, v_16_128), v_240_128);
+            std::ptr::write_unaligned(
+                v_row_ptr.add(x / 2) as *mut u32,
+                _mm_cvtsi128_si32(_mm_shuffle_epi8(v4, pack4_lo)) as u32,
+            );
+
+            x += 8;
+        }
+
+        while x < w {
+            let bx = x / 2;
+            let p00 = (y0 * w + x) * 3;
+            let p10 = p00 + 3;
+            let p01 = (y1 * w + x) * 3;
+            let p11 = p01 + 3;
+            let r00 = *src_ptr.add(p00) as i32;
+            let g00 = *src_ptr.add(p00 + 1) as i32;
+            let b00 = *src_ptr.add(p00 + 2) as i32;
+            let r10 = *src_ptr.add(p10) as i32;
+            let g10 = *src_ptr.add(p10 + 1) as i32;
+            let b10 = *src_ptr.add(p10 + 2) as i32;
+            let r01 = *src_ptr.add(p01) as i32;
+            let g01 = *src_ptr.add(p01 + 1) as i32;
+            let b01 = *src_ptr.add(p01 + 2) as i32;
+            let r11 = *src_ptr.add(p11) as i32;
+            let g11 = *src_ptr.add(p11 + 1) as i32;
+            let b11 = *src_ptr.add(p11 + 2) as i32;
+            *y0_ptr.add(x) = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16).clamp(16, 235) as u8;
+            *y0_ptr.add(x + 1) = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16).clamp(16, 235) as u8;
+            *y1_ptr.add(x) = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16).clamp(16, 235) as u8;
+            *y1_ptr.add(x + 1) = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16).clamp(16, 235) as u8;
+            let ra = (r00 + r10 + r01 + r11 + 2) >> 2;
+            let ga = (g00 + g10 + g01 + g11 + 2) >> 2;
+            let ba = (b00 + b10 + b01 + b11 + 2) >> 2;
+            *u_row_ptr.add(bx) = (((-38 * ra - 74 * ga + 112 * ba + 128) >> 8) + 128).clamp(16, 240) as u8;
+            *v_row_ptr.add(bx) = (((112 * ra - 94 * ga - 18 * ba + 128) >> 8) + 128).clamp(16, 240) as u8;
+            x += 2;
+        }
+    }
+}
+
+#[cfg(test)]
+mod yuv_simd_tests {
+    use super::*;
+
+    #[test]
+    fn rgb24_to_yuv420p_bt601_simd_matches_scalar() {
+        let w = 42usize;
+        let h = 16usize;
+        let mut rgb = vec![0u8; w * h * 3];
+        for (i, b) in rgb.iter_mut().enumerate() {
+            *b = ((i * 71 + 13) % 256) as u8;
+        }
+        let mut simd_out = Vec::new();
+        rgb24_to_yuv420p_bt601_tv_into(&rgb, w, h, &mut simd_out);
+        let mut scalar_out = vec![0u8; w * h * 3 / 2];
+        rgb24_to_yuv420p_bt601_tv_scalar(&rgb, w, h, &mut scalar_out);
+        assert_eq!(simd_out, scalar_out);
+    }
+}

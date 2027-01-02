@@ -798,6 +798,7 @@ pub fn export_animation_with_audio(
         }
     }
 
+    let pipe_yuv420p = opts.format == ExportFormat::Mp4H264 && (out_w & 1) == 0 && (out_h & 1) == 0;
     let mut cmd = Command::new("ffmpeg");
     cmd.args([
         "-y",
@@ -807,7 +808,7 @@ pub fn export_animation_with_audio(
         "-f",
         "rawvideo",
         "-pixel_format",
-        "rgba",
+        if pipe_yuv420p { "yuv420p" } else { "rgba" },
         "-video_size",
         &format!("{out_w}x{out_h}"),
         "-framerate",
@@ -835,34 +836,111 @@ pub fn export_animation_with_audio(
             .stdin
             .take()
             .ok_or_else(|| ExportError::FfmpegSpawn("无法获取 ffmpeg stdin".to_owned()))?;
+        let yuv_pool: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::with_capacity(20)));
+        let rgba_pool: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::with_capacity(12)));
         let can_parallel = !engine.has_ink_physics() && !opts.onion_skin.enabled && frames_to_render > 1;
         if can_parallel {
+            let total_local = (range_end_excl - range_start) as usize;
             let threads = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(2)
-                .clamp(2, 8);
-            let batch_size = (threads * 2).min(16) as u32;
-            // 双缓冲流水线：独立写线程向 ffmpeg stdin 送帧，同时工作线程池渲染下一批次
-            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<Vec<u8>>>(2);
+                .min(total_local)
+                .max(1);
+            let next_idx = std::sync::atomic::AtomicUsize::new(0);
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(16);
+            let (wtx, wrx) = std::sync::mpsc::sync_channel::<(usize, Vec<u8>)>(threads * 4);
+            let recycle_pool = if pipe_yuv420p {
+                std::sync::Arc::clone(&yuv_pool)
+            } else {
+                std::sync::Arc::clone(&rgba_pool)
+            };
+            let src_w = engine.project().width;
+            let src_h = engine.project().height;
+            let same_size = src_w == out_w && src_h == out_h;
+
             let write_res: std::io::Result<()> = std::thread::scope(|scope| {
                 let writer = scope.spawn(move || -> std::io::Result<()> {
-                    while let Ok(frames) = rx.recv() {
-                        for rgba in frames {
-                            stdin.write_all(&rgba)?;
+                    while let Ok(frame) = rx.recv() {
+                        stdin.write_all(&frame)?;
+                        if let Ok(mut pool) = recycle_pool.lock() {
+                            if pool.len() < 20 {
+                                pool.push(frame);
+                            }
                         }
                     }
                     stdin.flush()
                 });
-                let mut start = range_start;
-                while start < range_end_excl {
-                    let end = (start + batch_size).min(range_end_excl);
-                    let frames =
-                        render_batch_parallel(engine, start, end, out_w, out_h, opts, threads);
-                    if tx.send(frames).is_err() {
-                        break;
-                    }
-                    start = end;
+
+                for _ in 0..threads {
+                    let counter = &next_idx;
+                    let tx_clone = wtx.clone();
+                    let pool_ref = std::sync::Arc::clone(&rgba_pool);
+                    let eng_ref: &AnimationEngine = engine;
+                    scope.spawn(move || {
+                        loop {
+                            let off = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if off >= total_local {
+                                break;
+                            }
+                            let frame = range_start + off as u32;
+                            let buf = if opts.motion_blur_samples <= 1 && same_size {
+                                let mut reused = pool_ref.lock().ok().and_then(|mut p| p.pop()).unwrap_or_default();
+                                eng_ref.render_frame_at_readonly_into(frame as f32, &mut reused);
+                                reused
+                            } else {
+                                render_frame_maybe_scaled_readonly(eng_ref, frame, out_w, out_h, opts)
+                            };
+                            if tx_clone.send((off, buf)).is_err() {
+                                break;
+                            }
+                        }
+                    });
                 }
+                drop(wtx);
+
+                let mut reorder: std::collections::BTreeMap<usize, Vec<u8>> =
+                    std::collections::BTreeMap::new();
+                let mut expected = 0usize;
+                let send_frame = |frame_buf: Vec<u8>| -> bool {
+                    let payload = if pipe_yuv420p {
+                        let mut yuv = yuv_pool.lock().ok().and_then(|mut p| p.pop()).unwrap_or_default();
+                        crate::simd_kernels::rgba_to_yuv420p_bt709_tv_into(
+                            &frame_buf,
+                            out_w as usize,
+                            out_h as usize,
+                            &mut yuv,
+                        );
+                        if let Ok(mut pool) = rgba_pool.lock() {
+                            if pool.len() < 12 {
+                                pool.push(frame_buf);
+                            }
+                        }
+                        yuv
+                    } else {
+                        frame_buf
+                    };
+                    tx.send(payload).is_ok()
+                };
+
+                while let Ok((off, buf)) = wrx.recv() {
+                    if off == expected {
+                        if !send_frame(buf) {
+                            break;
+                        }
+                        expected += 1;
+                        while let Some(next_buf) = reorder.remove(&expected) {
+                            if !send_frame(next_buf) {
+                                break;
+                            }
+                            expected += 1;
+                        }
+                    } else {
+                        reorder.insert(off, buf);
+                    }
+                }
+                let _ = send_frame;
                 drop(tx);
                 writer
                     .join()
@@ -870,19 +948,38 @@ pub fn export_animation_with_audio(
             });
             write_res?;
         } else {
-            // 顺序物理轨道（如 ink_physics / onion_skin）也启用双缓冲异步写入，
-            // 让 ffmpeg 编码与下一帧渲染并发执行，显著缩短 1080p/4K 导出耗时。
-            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+            // 顺序物理轨道（如 ink_physics / onion_skin）也启用 AVX2 YUV420p 直推与双缓冲异步写入
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(8);
+            let recycle_pool = std::sync::Arc::clone(&yuv_pool);
             let write_res: std::io::Result<()> = std::thread::scope(|scope| {
                 let writer = scope.spawn(move || -> std::io::Result<()> {
-                    while let Ok(rgba) = rx.recv() {
-                        stdin.write_all(&rgba)?;
+                    while let Ok(frame) = rx.recv() {
+                        stdin.write_all(&frame)?;
+                        if pipe_yuv420p {
+                            if let Ok(mut pool) = recycle_pool.lock() {
+                                if pool.len() < 16 {
+                                    pool.push(frame);
+                                }
+                            }
+                        }
                     }
                     stdin.flush()
                 });
                 for frame in range_start..range_end_excl {
                     let rgba = render_frame_maybe_scaled(engine, frame, out_w, out_h, opts);
-                    if tx.send(rgba).is_err() {
+                    let payload = if pipe_yuv420p {
+                        let mut yuv = yuv_pool.lock().ok().and_then(|mut p| p.pop()).unwrap_or_default();
+                        crate::simd_kernels::rgba_to_yuv420p_bt709_tv_into(
+                            &rgba,
+                            out_w as usize,
+                            out_h as usize,
+                            &mut yuv,
+                        );
+                        yuv
+                    } else {
+                        rgba
+                    };
+                    if tx.send(payload).is_err() {
                         break;
                     }
                 }
@@ -910,6 +1007,7 @@ pub fn export_animation_with_audio(
     })
 }
 
+#[allow(dead_code)]
 fn render_batch_parallel(
     engine: &AnimationEngine,
     start: u32,
