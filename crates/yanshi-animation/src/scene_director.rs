@@ -104,9 +104,21 @@ pub struct ActorRigSpec {
     /// 是否生成地面接触阴影（默认 `true`；飞鸟/仙鹤/空中浮物设为 `false` 避免空中出现黑影！）。
     #[serde(default = "default_true")]
     pub cast_shadow: bool,
-    /// 可选自定义景深图层顺序（如远景飞鹤设为 `5` 置于近景人物 `20` 之后，防止远景物体叠到主角头上）。
+    /// 可选自定义景深图层顺序（如远景飞鹤设为 `5` 置于近景人物 `20` 之后；留空时按 `ground_y` 景深自动排序）。
     #[serde(default)]
     pub z_layer: Option<i32>,
+    /// 可选 3D 透视运动终点 X（像素）。设定后角色沿精确 3D 轨迹从 `start_x` 运动至 `end_x`（设为等于 `start_x` 可实现原地拼杀/跪地零滑步）。
+    #[serde(default)]
+    pub end_x: Option<f32>,
+    /// 可选 3D 景深终点地面 Y（像素，越大越靠近镜头，越小越远向消失点，彻底打破 2D 横版皮影戏感）。
+    #[serde(default)]
+    pub end_ground_y: Option<f32>,
+    /// 可选 3D 透视终点缩放倍率（配合 `end_ground_y` 实现近大远小的真实三维纵深奔跑/扑杀/远遁）。
+    #[serde(default)]
+    pub end_scale: Option<f32>,
+    /// 可选高空入场垂直偏移（像素，如 `-260.0` 表示蒙面女侠从夜空屋檐斜向俯冲落地）。
+    #[serde(default)]
+    pub start_air_y: Option<f32>,
 }
 
 /// 2D 地形起伏与透视景深缩放路径点（让角色沿拱桥、山路、楼梯真实起伏并随景深自动近大远小！）。
@@ -1201,19 +1213,41 @@ pub fn build_multi_actor_studio_project(
                     }
                     _ => (0.0, 0.0),
                 };
-                if f > 0 { cur_x += vx * actor.scale; }
+                let t_cut = if max_total_frames > 1 { f as f32 / (max_total_frames - 1) as f32 } else { 0.0 };
+                if let Some(ex) = actor.end_x {
+                    cur_x = actor.start_x + (ex - actor.start_x) * t_cut;
+                } else if f > 0 {
+                    cur_x += vx * actor.scale;
+                }
 
-                // Sample terrain elevation & perspective depth scale along ground_profile (for arched bridges/paths!)
-                let foot_center_x = cur_x + calibrated_cx * actor.scale;
-                let (dyn_gy, depth_mul) = if actor.cast_shadow && !spec.ground_profile.is_empty() {
-                    sample_ground_profile(&spec.ground_profile, foot_center_x, actor.ground_y)
+                // True 2.5D/3D Perspective Depth Trajectory: interpolate ground_y & scale toward/away from camera!
+                let interp_gy = if let Some(egy) = actor.end_ground_y {
+                    actor.ground_y + (egy - actor.ground_y) * t_cut
                 } else {
-                    (actor.ground_y, 1.0)
+                    actor.ground_y
                 };
-                let eff_scale = actor.scale * depth_mul;
+                let interp_scale = if let Some(es) = actor.end_scale {
+                    actor.scale + (es - actor.scale) * t_cut
+                } else {
+                    actor.scale
+                };
+                let foot_center_x = cur_x + calibrated_cx * interp_scale;
+                let (dyn_gy, depth_mul) = if actor.cast_shadow && !spec.ground_profile.is_empty() {
+                    sample_ground_profile(&spec.ground_profile, foot_center_x, interp_gy)
+                } else {
+                    (interp_gy, 1.0)
+                };
+                let eff_scale = interp_scale * depth_mul;
                 let dyn_base_y = dyn_gy - calibrated_foot_y * eff_scale;
-                // Subtle organic breath/bounce scale (zero mesh distortion!)
-                let (sx_b, sy_b) = if seg.action == RigActionPreset::JumpAnticipate && u < 0.22 {
+                // Optional high-altitude diagonal swoop entry (e.g. start_air_y = -280px -> lands smoothly by 35% of cut!)
+                let swoop_y = if let Some(say) = actor.start_air_y {
+                    let t_air = (t_cut / 0.35).clamp(0.0, 1.0);
+                    say * (1.0 - t_air) * (1.0 - t_air)
+                } else {
+                    0.0
+                };
+                let eff_jump_y = if actor.start_air_y.is_some() { swoop_y } else { jump_y * depth_mul };
+                let (sx_b, sy_b) = if seg.action == RigActionPreset::JumpAnticipate && u < 0.22 && actor.start_air_y.is_none() {
                     (eff_scale * 1.04, eff_scale * 0.95)
                 } else {
                     (eff_scale, eff_scale)
@@ -1221,11 +1255,11 @@ pub fn build_multi_actor_studio_project(
                 tf_kfs.push(Keyframe {
                     frame: f as f32,
                     value: Transform2D {
-                        tx: cur_x, ty: dyn_base_y + jump_y * depth_mul, sx: sx_b, sy: sy_b, ..Transform2D::default()
+                        tx: cur_x, ty: dyn_base_y + eff_jump_y, sx: sx_b, sy: sy_b, ..Transform2D::default()
                     },
                     easing: Easing::Linear,
                 });
-                let air_t = (-jump_y / 110.0).clamp(0.0, 1.0);
+                let air_t = (-eff_jump_y / 140.0).clamp(0.0, 1.0);
                 let sh_sc = (1.0 - 0.42 * air_t) * eff_scale;
                 sh_kfs.push(Keyframe {
                     frame: f as f32,
@@ -1440,7 +1474,8 @@ pub fn build_multi_actor_studio_project(
     }
 
     // Multi-actor anti-overlap chase spacing pass: prevent trailing actors from overtaking & clipping through lead actor!
-    if spec.actors.len() >= 2 && spec.min_actor_spacing_px > 10.0 {
+    let has_explicit_3d_traj = spec.actors.iter().any(|a| a.end_x.is_some() || a.end_ground_y.is_some());
+    if !has_explicit_3d_traj && spec.actors.len() >= 2 && spec.min_actor_spacing_px > 10.0 {
         let lead_id = format!("rig_{}", spec.actors[0].id);
         let lead_track = master_tracks.iter().find(|t| t.id == lead_id).cloned();
         if let Some(lead_tr) = lead_track {
@@ -2670,7 +2705,7 @@ mod tests {
                 cel_cols: 4,
                 cel_hold: 0,
                 action_cel_sheets: HashMap::new(),
-                cast_shadow: true, z_layer: None,
+                cast_shadow: true, z_layer: None, end_x: None, end_ground_y: None, end_scale: None, start_air_y: None,
             }],
         };
         let evs = synthesize_scene_foley_wav(&spec, 72, None, &fw).expect("foley wav");
@@ -2779,7 +2814,7 @@ mod tests {
                 id: "hero".into(), image_path: String::new(), profile: CharacterProfile::CartoonMascot,
                 flip_x: false, start_x: 100.0, ground_y: 690.0, scale: 1.0, actions: "run:24".into(),
                 facial_acting: false, audio_wav_path: None, cel_sheet_path: None,
-                cel_rows: 4, cel_cols: 4, cel_hold: 0, action_cel_sheets: HashMap::new(), cast_shadow: true, z_layer: None,
+                cel_rows: 4, cel_cols: 4, cel_hold: 0, action_cel_sheets: HashMap::new(), cast_shadow: true, z_layer: None, end_x: None, end_ground_y: None, end_scale: None, start_air_y: None,
             }],
         };
         let bad_ep = TvEpisodeSpec {
