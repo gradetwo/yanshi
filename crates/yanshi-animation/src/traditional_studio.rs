@@ -153,6 +153,11 @@ pub fn extract_cel_grid_preserve_parts(
     let mut raw_cells = Vec::with_capacity(rows * cols);
     let mut global_max_foot_y = 0usize;
 
+    // Detect native transparent RGBA PNG sprite sheets (>= 15% transparent pixels) so we preserve
+    // exact model-generated alpha (including enclosed armpit/elbow/leg/weapon gaps!) with zero white-keying artifacts!
+    let total_px = (sheet_w * sheet_h).max(1);
+    let transparent_px = sheet_rgba.chunks_exact(4).filter(|p| p[3] < 16).count();
+    let has_native_alpha = transparent_px * 100 >= total_px * 15;
     // Sample sheet corner paper RGB so adaptive row & column white-valley splits work on pure white AND warm Xuan paper!
     let (sp_r, sp_g, sp_b) = (sheet_rgba[0] as i32, sheet_rgba[1] as i32, sheet_rgba[2] as i32);
     // Shift-Left adaptive white-valley ROW splits for dense 4x4 / 3x4 sheets so raised weapons/feet never clip across rows!
@@ -174,7 +179,7 @@ pub fn extract_cel_grid_preserve_parts(
                 let max_c = pr.max(pg).max(pb);
                 let near_white = min_c >= 228 && (max_c - min_c) <= 18;
                 let near_paper = (pr - sp_r).abs() <= 26 && (pg - sp_g).abs() <= 26 && (pb - sp_b).abs() <= 26 && min_c >= 180;
-                if pa > 24 && !near_white && !near_paper {
+                if pa > 24 && (has_native_alpha || (!near_white && !near_paper)) {
                     fg_cnt += 1;
                 }
             }
@@ -210,7 +215,7 @@ pub fn extract_cel_grid_preserve_parts(
                     let max_c = pr.max(pg).max(pb);
                     let near_white = min_c >= 228 && (max_c - min_c) <= 18;
                     let near_paper = (pr - sp_r).abs() <= 26 && (pg - sp_g).abs() <= 26 && (pb - sp_b).abs() <= 26 && min_c >= 180;
-                    if pa > 24 && !near_white && !near_paper {
+                    if pa > 24 && (has_native_alpha || (!near_white && !near_paper)) {
                         fg_cnt += 1;
                     }
                 }
@@ -236,12 +241,13 @@ pub fn extract_cel_grid_preserve_parts(
                     let si = (sy * sheet_w + sx) * 4;
                     let di = (y * w + x) * 4;
                     // Mask out bottom-right corner watermark region of full sheet if present
-                    let in_wm = sheet_w >= 512 && sheet_h >= 512 && sx + 85 >= sheet_w && sy + 85 >= sheet_h;
+                    let wm_pad = ((sheet_w.max(sheet_h) * 8) / 100).max(90);
+                    let in_wm = sheet_w >= 512 && sheet_h >= 512 && sx + wm_pad >= sheet_w && sy + wm_pad >= sheet_h;
                     if in_wm {
                         buf[di] = 255;
                         buf[di + 1] = 255;
                         buf[di + 2] = 255;
-                        buf[di + 3] = 255;
+                        buf[di + 3] = if has_native_alpha { 0 } else { 255 };
                     } else {
                         buf[di..di + 4].copy_from_slice(&sheet_rgba[si..si + 4]);
                     }
@@ -263,6 +269,13 @@ pub fn extract_cel_grid_preserve_parts(
                 (255, 255, 255)
             };
             let mut is_bg = vec![false; w * h];
+            if has_native_alpha {
+                for i in 0..(w * h) {
+                    if buf[i * 4 + 3] < 24 {
+                        is_bg[i] = true;
+                    }
+                }
+            }
             let mut q = VecDeque::new();
             let is_white_bg = |idx: usize, b: &[u8]| -> bool {
                 let o = idx * 4;
@@ -275,6 +288,7 @@ pub fn extract_cel_grid_preserve_parts(
                 near_white || near_paper
             };
 
+            if !has_native_alpha {
             for x in 0..w {
                 for y in [0, h - 1] {
                     let idx = y * w + x;
@@ -307,6 +321,7 @@ pub fn extract_cel_grid_preserve_parts(
                         }
                     }
                 }
+            }
             }
 
             // Shift-Left neighbor-bleed pruner: drop tiny disconnected fragments (< 8% of main body)
@@ -423,7 +438,9 @@ pub fn extract_cel_grid_preserve_parts(
                             }
                         }
                     }
-                    let alpha = if n_fg >= 7 {
+                    let alpha = if has_native_alpha {
+                        buf[idx * 4 + 3]
+                    } else if n_fg >= 7 {
                         255u8
                     } else if n_fg >= 5 {
                         215u8
