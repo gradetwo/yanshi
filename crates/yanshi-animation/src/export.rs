@@ -514,7 +514,7 @@ pub(crate) fn append_ffmpeg_video_args(cmd: &mut Command, opts: ExportOptions) -
         ExportFormat::Mp4H264 => {
             cmd.args(["-c:v", enc]);
             if enc == "libx264" {
-                cmd.args(["-preset", "fast"]);
+                cmd.args(["-preset", "veryfast"]);
                 if let Some(kbps) = opts.video_bitrate_kbps.filter(|&b| b > 0) {
                     let max_k = (kbps as f32 * 1.5).round() as u32;
                     let buf_k = kbps.saturating_mul(2);

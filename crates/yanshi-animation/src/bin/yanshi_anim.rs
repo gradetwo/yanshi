@@ -292,6 +292,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
+        let t_setup = Instant::now();
         let (seq, qc) = match yanshi_animation::build_tv_episode_sequence(&ep, &work_dir) {
             Ok(v) => v,
             Err(e) => {
@@ -312,9 +313,16 @@ fn main() -> ExitCode {
             scale: 1.0,
             ..Default::default()
         };
-        let cache_dir = work_dir.join("shot_cache");
-        match yanshi_animation::export_shot_sequence(&seq, &out_mp4, opts, Some(&cache_dir)) {
+        let setup_ms = t_setup.elapsed().as_millis();
+        let t_render = Instant::now();
+        match yanshi_animation::export_shot_sequence(&seq, &out_mp4, opts, None) {
             Ok(rep) => {
+                let render_ms = t_render.elapsed().as_millis();
+                let per_f = render_ms as f64 / qc.total_frames.max(1) as f64;
+                println!(
+                    "[direct-episode][PERF] setup={}ms | render+encode={}ms ({:.2} ms/frame, {:.1} fps) | total={}ms",
+                    setup_ms, render_ms, per_f, 1000.0 / per_f.max(0.001), setup_ms + render_ms
+                );
                 println!(
                     "[direct-episode] 剧集成片渲染完成: {} ({}x{} @{}fps, {} 帧, {} 个镜头)",
                     out_mp4.display(), rep.width, rep.height, rep.fps, rep.total_frames, rep.total_shots

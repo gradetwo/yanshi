@@ -550,7 +550,7 @@ pub fn write_cel_dust_puff_png(path: &Path) -> Result<(u32, u32), String> {
             }
         }
     }
-    let png = yanshi_render::png::encode_png(w as u32, h as u32, &buf)
+    let png = yanshi_render::png::encode_png_fast(w as u32, h as u32, &buf)
         .ok_or_else(|| "编码 fx_dust_puff.png 失败".to_string())?;
     std::fs::write(path, png).map_err(|e| format!("写入 fx_dust_puff.png 失败: {e}"))?;
     Ok((w as u32, h as u32))
@@ -594,7 +594,7 @@ pub fn write_cel_speed_lines_png(path: &Path) -> Result<(u32, u32), String> {
             }
         }
     }
-    let png = yanshi_render::png::encode_png(w as u32, h as u32, &buf)
+    let png = yanshi_render::png::encode_png_fast(w as u32, h as u32, &buf)
         .ok_or_else(|| "编码 fx_speed_lines.png 失败".to_string())?;
     std::fs::write(path, png).map_err(|e| format!("写入 fx_speed_lines.png 失败: {e}"))?;
     Ok((w as u32, h as u32))
@@ -665,7 +665,7 @@ pub fn write_cel_ink_splash_png(path: &Path) -> Result<(u32, u32), String> {
             }
         }
     }
-    let png = yanshi_render::png::encode_png(w as u32, h as u32, &buf)
+    let png = yanshi_render::png::encode_png_fast(w as u32, h as u32, &buf)
         .ok_or_else(|| "编码 fx_ink_splash.png 失败".to_string())?;
     std::fs::write(path, png).map_err(|e| format!("写入 fx_ink_splash.png 失败: {e}"))?;
     Ok((w as u32, h as u32))
@@ -701,7 +701,7 @@ pub fn write_lianhuanhua_frame_png(path: &Path, width: u32, height: u32) -> Resu
             }
         }
     }
-    let png = yanshi_render::png::encode_png(width, height, &buf)
+    let png = yanshi_render::png::encode_png_fast(width, height, &buf)
         .ok_or_else(|| "编码 lianhuanhua_frame.png 失败".to_string())?;
     std::fs::write(path, png).map_err(|e| format!("写入 lianhuanhua_frame.png 失败: {e}"))?;
     Ok((width, height))
@@ -752,7 +752,7 @@ pub fn write_cel_action_spark_png(path: &Path) -> Result<(u32, u32), String> {
             }
         }
     }
-    let png = yanshi_render::png::encode_png(w as u32, h as u32, &buf)
+    let png = yanshi_render::png::encode_png_fast(w as u32, h as u32, &buf)
         .ok_or_else(|| "编码 fx_action_spark.png 失败".to_string())?;
     std::fs::write(path, png).map_err(|e| format!("写入 fx_action_spark.png 失败: {e}"))?;
     Ok((w as u32, h as u32))
@@ -787,7 +787,7 @@ pub fn write_cel_sweat_drops_png(path: &Path) -> Result<(u32, u32), String> {
             }
         }
     }
-    let png = yanshi_render::png::encode_png(w as u32, h as u32, &buf)
+    let png = yanshi_render::png::encode_png_fast(w as u32, h as u32, &buf)
         .ok_or_else(|| "编码 fx_sweat_drops.png 失败".to_string())?;
     std::fs::write(path, png).map_err(|e| format!("写入 fx_sweat_drops.png 失败: {e}"))?;
     Ok((w as u32, h as u32))
@@ -1142,7 +1142,7 @@ pub fn build_multi_actor_studio_project(
                     max_fg_x = max_fg_x.max(bb[2]);
                     max_foot_y = max_foot_y.max(bb[3]);
                     let cp = actor_dir.join(format!("cel_{tag}_{ci:02}.png"));
-                    let png = yanshi_render::png::encode_png(cw, ch, &rgba)
+                    let png = yanshi_render::png::encode_png_fast(cw, ch, &rgba)
                         .ok_or_else(|| format!("编码 cel_{tag}_{ci:02}.png 失败"))?;
                     std::fs::write(&cp, png).map_err(|e| format!("写入 cel_{tag}_{ci:02}.png 失败: {e}"))?;
                     paths.push(cp.to_string_lossy().to_string());
@@ -1224,10 +1224,10 @@ pub fn build_multi_actor_studio_project(
                             );
                             let m_path = work_dir.join(format!("fog_mid_{}_{}_{}.png", actor.id, act_key, pi));
                             let f_path = work_dir.join(format!("fog_far_{}_{}_{}.png", actor.id, act_key, pi));
-                            if let Some(enc) = yanshi_render::png::encode_png(img.width, img.height, &m_rgba) {
+                            if let Some(enc) = yanshi_render::png::encode_png_fast(img.width, img.height, &m_rgba) {
                                 let _ = std::fs::write(&m_path, enc);
                             }
-                            if let Some(enc) = yanshi_render::png::encode_png(img.width, img.height, &f_rgba) {
+                            if let Some(enc) = yanshi_render::png::encode_png_fast(img.width, img.height, &f_rgba) {
                                 let _ = std::fs::write(&f_path, enc);
                             }
                             mp.push(m_path.to_string_lossy().to_string());
@@ -2279,7 +2279,7 @@ pub fn build_multi_actor_studio_project(
             }
         }
         let cleaned_path = work_dir.join(format!("mid_prop_{}.png", prop.id));
-        if let Some(enc) = yanshi_render::png::encode_png(p_img.width, p_img.height, &p_rgba) {
+        if let Some(enc) = yanshi_render::png::encode_png_fast(p_img.width, p_img.height, &p_rgba) {
             let _ = std::fs::write(&cleaned_path, enc);
         }
         let z_prop = ((prop.ground_y - 400.0).clamp(0.0, 400.0) * 0.2) as i32 + 10;

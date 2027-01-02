@@ -406,7 +406,12 @@ pub fn export_shot_sequence(
 
     let total_frames = all_frames.len() as u32;
 
-    // 2. 应用跨镜头转场 + 全局双语字幕
+    // 2. 应用跨镜头转场 + 全局双语字幕（按当前激活字幕条预光栅化复用，7条字幕不再重复光栅化420次！）
+    let mut last_cue_key: Option<Vec<String>> = None;
+    let mut cached_overlay: Vec<u8> = Vec::new();
+    let mut cached_y0: usize = 0;
+    let mut cached_y1: usize = 0;
+    let sub_row_bytes = (out_w as usize) * 4;
     for (idx, frame_buf) in all_frames.iter_mut().enumerate() {
         if !transitions_global.is_empty() {
             apply_transitions_slice_in_place(
@@ -419,24 +424,61 @@ pub fn export_shot_sequence(
         }
         if let Some(sub_cfg) = &seq.global_subtitle {
             if !global_cues.is_empty() {
-                rasterize_subtitle_rgba(
-                    frame_buf,
-                    out_w,
-                    out_h,
-                    &global_cues,
-                    idx as f32 / fps as f32,
-                    sub_cfg.font_size,
-                    sub_cfg.secondary_font_size,
-                    sub_cfg.font_family.as_deref(),
-                    sub_cfg.font_path.as_deref(),
-                    sub_cfg.color,
-                    sub_cfg.secondary_color,
-                    Some(sub_cfg.stroke_color),
-                    sub_cfg.stroke_width,
-                    sub_cfg.bg_box_color,
-                    sub_cfg.bottom_margin_px,
-                    6.0,
-                );
+                let t_sec = idx as f32 / fps as f32;
+                if let Some(cue) = global_cues.iter().find(|c| t_sec >= c.start_sec && t_sec <= c.end_sec) {
+                    let key = cue.lines.clone();
+                    if last_cue_key.as_ref() != Some(&key) {
+                        cached_overlay.clear();
+                        cached_overlay.resize((out_w as usize) * (out_h as usize) * 4, 0);
+                        rasterize_subtitle_rgba(
+                            &mut cached_overlay,
+                            out_w,
+                            out_h,
+                            &global_cues,
+                            t_sec,
+                            sub_cfg.font_size,
+                            sub_cfg.secondary_font_size,
+                            sub_cfg.font_family.as_deref(),
+                            sub_cfg.font_path.as_deref(),
+                            sub_cfg.color,
+                            sub_cfg.secondary_color,
+                            Some(sub_cfg.stroke_color),
+                            sub_cfg.stroke_width,
+                            sub_cfg.bg_box_color,
+                            sub_cfg.bottom_margin_px,
+                            6.0,
+                        );
+                        cached_y0 = out_h as usize;
+                        cached_y1 = 0;
+                        for y in 0..(out_h as usize) {
+                            let row = &cached_overlay[y * sub_row_bytes..(y + 1) * sub_row_bytes];
+                            if row.chunks_exact(4).any(|p| p[3] > 0) {
+                                cached_y0 = cached_y0.min(y);
+                                cached_y1 = cached_y1.max(y + 1);
+                            }
+                        }
+                        last_cue_key = Some(key);
+                    }
+                    if cached_y0 < cached_y1 {
+                        for y in cached_y0..cached_y1 {
+                            let off = y * sub_row_bytes;
+                            let dst_r = &mut frame_buf[off..off + sub_row_bytes];
+                            let src_r = &cached_overlay[off..off + sub_row_bytes];
+                            for (dp, sp) in dst_r.chunks_exact_mut(4).zip(src_r.chunks_exact(4)) {
+                                let sa = sp[3] as u32;
+                                if sa == 0 { continue; }
+                                if sa == 255 {
+                                    dp.copy_from_slice(sp);
+                                } else {
+                                    let inv_sa = 255 - sa;
+                                    dp[0] = (((sp[0] as u32 * sa + dp[0] as u32 * inv_sa + 128) * 257) >> 16) as u8;
+                                    dp[1] = (((sp[1] as u32 * sa + dp[1] as u32 * inv_sa + 128) * 257) >> 16) as u8;
+                                    dp[2] = (((sp[2] as u32 * sa + dp[2] as u32 * inv_sa + 128) * 257) >> 16) as u8;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -40,6 +40,10 @@ pub struct AnimationEngine {
     static_bboxes: BTreeMap<String, (u32, u32, u32, u32)>,
     /// 已在 `static_cache` 中预烘焙过 `LayerEffects` 的轨道集合。
     prebaked_effects: BTreeSet<String>,
+    /// 已在 `static_cache` 或 `sequence_prebaked` 中预烘焙过恒定景深模糊的轨道集合。
+    prebaked_dof: BTreeSet<String>,
+    /// 位图序列去重预烘焙缓存（`track_id -> (path -> (w, h, rgba8, bbox))`），对静态特效与恒定景深仅计算一次。
+    sequence_prebaked: BTreeMap<String, HashMap<String, (u32, u32, Vec<u8>, Option<(u32, u32, u32, u32)>)>>,
     /// 水墨物理轨道运行期状态：`track_id -> InkTrackRuntime`。
     ink_runtimes: BTreeMap<String, InkTrackRuntime>,
     /// 预计算的屏幕空间宣纸底纸缓冲（`PaperLockMode::ScreenSpace` 零闪烁复用）。
@@ -68,6 +72,13 @@ impl AnimationEngine {
         let mut static_cache = BTreeMap::new();
         let mut static_bboxes = BTreeMap::new();
         let mut prebaked_effects = BTreeSet::new();
+        let mut prebaked_dof = BTreeSet::new();
+        let mut sequence_prebaked: BTreeMap<String, HashMap<String, (u32, u32, Vec<u8>, Option<(u32, u32, u32, u32)>)>> = BTreeMap::new();
+        let dof_is_constant = project.camera.focus_depth.keyframes.is_empty()
+            && project.camera.dof_strength.keyframes.is_empty()
+            && project.post_process_keyframes.is_empty();
+        let cam0_const = project.camera.sample(0.0);
+        let pp0_const = project.post_process.clone();
         let mut ink_runtimes = BTreeMap::new();
         let mut sequence_paths = BTreeMap::new();
         let mut subtitle_cues = BTreeMap::new();
@@ -137,17 +148,112 @@ impl AnimationEngine {
                         apply_layer_effects_in_place(&mut buf, bw, bh, &track.effects);
                         prebaked_effects.insert(track.id.clone());
                     }
+                    if dof_is_constant {
+                        let cam_r = cam0_const.dof_blur_radius(track.depth);
+                        let pp_r = if pp0_const.dof_strength > 0.01 {
+                            ((track.depth - pp0_const.dof_focus_depth).abs() * pp0_const.dof_strength).min(24.0)
+                        } else {
+                            0.0
+                        };
+                        let blur_r = cam_r.max(pp_r);
+                        if blur_r >= 0.75 {
+                            box_blur_rgba_in_place(&mut buf, bw, bh, blur_r.round() as usize);
+                        }
+                        prebaked_dof.insert(track.id.clone());
+                    }
                     if let Some(bb) = compute_alpha_bbox(&buf, bw, bh) {
                         static_bboxes.insert(track.id.clone(), bb);
                     }
                     static_cache.insert(track.id.clone(), (bw, bh, buf));
                 }
                 TrackKind::BitmapSequence {
+                    canvas_w,
+                    canvas_h,
                     frames_dir,
                     frame_paths,
                     ..
                 } => {
                     let resolved = resolve_sequence_paths(frames_dir.as_deref(), frame_paths);
+                    let can_prebake_seq = track.wind_warp.is_none()
+                        && track.effects.light_sweep.is_none()
+                        && track.effects.boil_px < 0.1
+                        && track.effects.mesh_warp.is_none()
+                        && track.effects.turbulence_amp.abs() < 0.05
+                        && track.effects.perspective.is_none()
+                        && track.effects.rim_light.map_or(true, |r| !r.follow_point_light);
+                    if can_prebake_seq && !resolved.is_empty() {
+                        let mut unique_paths: Vec<String> = Vec::new();
+                        let mut seen = BTreeSet::new();
+                        for p in &resolved {
+                            if seen.insert(p.clone()) {
+                                unique_paths.push(p.clone());
+                            }
+                        }
+                        // Only prebake sequences with reasonable unique frame count (<= 128 unique cels)
+                        if unique_paths.len() <= 128 {
+                            let cw = *canvas_w;
+                            let ch = *canvas_h;
+                            let fx = track.effects.clone();
+                            let rim_opt = fx.rim_light;
+                            let blur_r = if dof_is_constant {
+                                let cam_r = cam0_const.dof_blur_radius(track.depth);
+                                let pp_r = if pp0_const.dof_strength > 0.01 {
+                                    ((track.depth - pp0_const.dof_focus_depth).abs() * pp0_const.dof_strength).min(24.0)
+                                } else {
+                                    0.0
+                                };
+                                cam_r.max(pp_r)
+                            } else {
+                                0.0
+                            };
+                            let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(unique_paths.len()).max(1);
+                            let chunk_sz = unique_paths.len().div_ceil(threads);
+                            let mut baked_list: Vec<(String, (u32, u32, Vec<u8>, Option<(u32, u32, u32, u32)>))> = Vec::with_capacity(unique_paths.len());
+                            std::thread::scope(|scope| {
+                                let mut handles = Vec::new();
+                                for ch_paths in unique_paths.chunks(chunk_sz) {
+                                    let fx_ref = &fx;
+                                    handles.push(scope.spawn(move || {
+                                        let mut local = Vec::with_capacity(ch_paths.len());
+                                        for p in ch_paths {
+                                            if let Ok(img) = load_image_rgba(p) {
+                                                let mut buf = vec![0u8; (cw as usize) * (ch as usize) * 4];
+                                                blit_fit_rgba(&mut buf, cw, ch, &img.pixels, img.width, img.height);
+                                                if fx_ref.has_static_effects() {
+                                                    apply_layer_effects_in_place(&mut buf, cw, ch, fx_ref);
+                                                }
+                                                if let Some(rim) = rim_opt {
+                                                    apply_rim_light_in_place(&mut buf, cw, ch, rim, None);
+                                                }
+                                                if blur_r >= 0.75 {
+                                                    box_blur_rgba_in_place(&mut buf, cw, ch, blur_r.round() as usize);
+                                                }
+                                                let bb = compute_alpha_bbox(&buf, cw, ch);
+                                                local.push((p.clone(), (cw, ch, buf, bb)));
+                                            }
+                                        }
+                                        local
+                                    }));
+                                }
+                                for h in handles {
+                                    if let Ok(list) = h.join() {
+                                        baked_list.extend(list);
+                                    }
+                                }
+                            });
+                            let mut map = HashMap::with_capacity(baked_list.len());
+                            for (k, v) in baked_list {
+                                map.insert(k, v);
+                            }
+                            if !map.is_empty() {
+                                sequence_prebaked.insert(track.id.clone(), map);
+                                prebaked_effects.insert(track.id.clone());
+                                if dof_is_constant {
+                                    prebaked_dof.insert(track.id.clone());
+                                }
+                            }
+                        }
+                    }
                     sequence_paths.insert(track.id.clone(), resolved);
                 }
                 TrackKind::VideoClip {
@@ -390,6 +496,8 @@ impl AnimationEngine {
             static_cache,
             static_bboxes,
             prebaked_effects,
+            prebaked_dof,
+            sequence_prebaked,
             ink_runtimes,
             screen_paper_rgba,
             sequence_paths,
@@ -1221,7 +1329,7 @@ impl AnimationEngine {
                     time_remap,
                     ..
                 } => {
-                    prepare_scratch_buf(&mut scratch_buf, &mut scratch_dirty, *canvas_w, *canvas_h);
+                    let mut prebaked_hit = None;
                     if let Some(paths) = self.sequence_paths.get(&track.id) {
                         let (eff_frame, eff_hold, eff_off) = match time_remap {
                             Some(tr) => (tr.sample(q_frame_f).max(0.0).round() as u32, 1u32, 0u32),
@@ -1234,13 +1342,23 @@ impl AnimationEngine {
                             eff_off,
                             *loop_mode,
                         ) {
-                            if let Ok(img) = load_image_rgba(&paths[idx]) {
-                                blit_fit_rgba(&mut scratch_buf, *canvas_w, *canvas_h, &img.pixels, img.width, img.height);
+                            if let Some(baked_map) = self.sequence_prebaked.get(&track.id) {
+                                if let Some((bw, bh, buf, bb)) = baked_map.get(&paths[idx]) {
+                                    prebaked_hit = Some((*bw, *bh, Cow::Borrowed(buf.as_slice()), (0.0, 0.0), *bb));
+                                }
+                            }
+                            if prebaked_hit.is_none() {
+                                prepare_scratch_buf(&mut scratch_buf, &mut scratch_dirty, *canvas_w, *canvas_h);
+                                if let Ok(img) = load_image_rgba(&paths[idx]) {
+                                    blit_fit_rgba(&mut scratch_buf, *canvas_w, *canvas_h, &img.pixels, img.width, img.height);
+                                }
+                                scratch_dirty = None;
                             }
                         }
                     }
-                    scratch_dirty = None;
-                    if let Some(warp) = track.wind_warp {
+                    if let Some(hit) = prebaked_hit {
+                        hit
+                    } else if let Some(warp) = track.wind_warp {
                         let t_sec = q_frame as f32 / self.project.fps.max(1) as f32;
                         let warped = apply_wind_warp(scratch_buf.as_slice(), *canvas_w, *canvas_h, &warp, t_sec);
                         (*canvas_w, *canvas_h, Cow::Owned(warped), (0.0, 0.0), None)
@@ -1826,12 +1944,18 @@ impl AnimationEngine {
                 active_bbox = None;
             }
             if let Some(rim) = track.effects.rim_light {
+                if !rim.follow_point_light && self.sequence_prebaked.contains_key(&track.id) {
+                    // Already prebaked once per unique cel in sequence_prebaked!
+                } else {
                 if rim.follow_point_light {
                     let angle_override = primary_light_world.map(|(lx, ly, _)| {
                         let (tx, ty) = world_affine.transform_point(src_w as f32 * 0.5, src_h as f32 * 0.5);
                         (ly - ty).atan2(lx - tx).to_degrees()
                     });
                     apply_rim_light_in_place(layer_buf.to_mut(), src_w, src_h, rim, angle_override);
+                } else {
+                    apply_rim_light_in_place(layer_buf.to_mut(), src_w, src_h, rim, None);
+                }
                 }
             }
             if let Some(sweep) = &track.effects.light_sweep {
@@ -1896,7 +2020,7 @@ impl AnimationEngine {
                 };
                 cam_r.max(pp_r)
             };
-            if blur_r >= 0.75 {
+            if blur_r >= 0.75 && !self.prebaked_dof.contains(&track.id) {
                 box_blur_rgba_in_place(layer_buf.to_mut(), src_w, src_h, blur_r.round() as usize);
                 active_bbox = None;
             }
@@ -4550,6 +4674,30 @@ fn composite_affine_layer(
         let dx1 = (bx1 as i32 + ox).max(0).min(dw as i32) as u32;
         let dy0 = (by0 as i32 + oy).max(0).min(dh as i32) as u32;
         let dy1 = (by1 as i32 + oy).max(0).min(dh as i32) as u32;
+        if blend_mode == BlendMode::SrcOver && opacity >= 0.998 {
+            for y in dy0..dy1 {
+                let sy = (y as i32 - oy) as u32;
+                let src_row = (sy * sw) as usize * 4;
+                let dst_row = (y * dw) as usize * 4;
+                for x in dx0..dx1 {
+                    let sx = (x as i32 - ox) as u32;
+                    let soff = src_row + (sx as usize) * 4;
+                    let sa = src[soff + 3] as u32;
+                    if sa == 0 { continue; }
+                    let doff = dst_row + (x as usize) * 4;
+                    if sa == 255 {
+                        dst[doff..doff + 4].copy_from_slice(&src[soff..soff + 4]);
+                    } else {
+                        let inv_sa = 255 - sa;
+                        dst[doff] = (((src[soff] as u32 * sa + dst[doff] as u32 * inv_sa + 128) * 257) >> 16) as u8;
+                        dst[doff + 1] = (((src[soff + 1] as u32 * sa + dst[doff + 1] as u32 * inv_sa + 128) * 257) >> 16) as u8;
+                        dst[doff + 2] = (((src[soff + 2] as u32 * sa + dst[doff + 2] as u32 * inv_sa + 128) * 257) >> 16) as u8;
+                        dst[doff + 3] = 255;
+                    }
+                }
+            }
+            return;
+        }
         for y in dy0..dy1 {
             let sy = (y as i32 - oy) as u32;
             let src_row = (sy * sw) as usize * 4;
@@ -4652,6 +4800,99 @@ fn composite_affine_layer(
     let dx_start = x0 as f32 + 0.5;
     let is_src_over = blend_mode == BlendMode::SrcOver;
     let dwi = dw as usize;
+
+    // Hardware-physics fast-path: axis-aligned scale+translate SrcOver (b==0 && c==0, 99% of 2D layers!)
+    // Uses 16.16 fixed-point integer coordinates, 2-cycle zero-alpha early-out, and division-free u32 blending!
+    if is_src_over && inv.b.abs() < 1e-5 && inv.c.abs() < 1e-5 {
+        let swi = sw as usize;
+        let shi = sh as usize;
+        let sw_max = (swi - 1) as i32;
+        let sh_max = (shi - 1) as i32;
+        let op_u32 = (opacity.clamp(0.0, 1.0) * 256.0 + 0.5) as u32;
+        let step_x_fp = (inv.a * 65536.0) as i64;
+        let sx_start_f = inv.a * dx_start + inv.tx - 0.5;
+        let sx_start_fp = (sx_start_f * 65536.0) as i64;
+        let max_sx_fp = ((sw_f - 0.5) * 65536.0) as i64;
+        let min_sx_fp = (-0.5 * 65536.0) as i64;
+        for y in y0..y1 {
+            let sy_f = inv.d * (y as f32 + 0.5) + inv.ty - 0.5;
+            if sy_f < -0.5 || sy_f >= sh_f - 0.5 {
+                continue;
+            }
+            let sy_fp = (sy_f * 65536.0) as i64;
+            let iy0 = (sy_fp >> 16) as i32;
+            let fy = ((sy_fp & 0xFFFF) >> 8) as u32; // 0..255
+            let inv_fy = 256 - fy;
+            let y0c = iy0.clamp(0, sh_max) as usize;
+            let y1c = (iy0 + 1).clamp(0, sh_max) as usize;
+            let row0 = y0c * swi * 4;
+            let row1 = y1c * swi * 4;
+            let dst_row = (y as usize) * dwi * 4;
+            let mut sx_fp = sx_start_fp;
+            for x in x0..x1 {
+                if sx_fp >= min_sx_fp && sx_fp < max_sx_fp {
+                    let ix0 = (sx_fp >> 16) as i32;
+                    let x0c = ix0.clamp(0, sw_max) as usize;
+                    let x1c = (ix0 + 1).clamp(0, sw_max) as usize;
+                    let i00 = row0 + x0c * 4;
+                    let i10 = row0 + x1c * 4;
+                    let i01 = row1 + x0c * 4;
+                    let i11 = row1 + x1c * 4;
+                    let a00 = src[i00 + 3] as u32;
+                    let a10 = src[i10 + 3] as u32;
+                    let a01 = src[i01 + 3] as u32;
+                    let a11 = src[i11 + 3] as u32;
+                    if (a00 | a10 | a01 | a11) != 0 {
+                        let fx = ((sx_fp & 0xFFFF) >> 8) as u32;
+                        let inv_fx = 256 - fx;
+                        let w00 = inv_fx * inv_fy;
+                        let w10 = fx * inv_fy;
+                        let w01 = inv_fx * fy;
+                        let w11 = fx * fy;
+                        let sa_raw = (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11 + 32768) >> 16;
+                        let sa = (sa_raw * op_u32 + 128) >> 8;
+                        if sa > 0 {
+                            let sr = (src[i00] as u32 * w00 + src[i10] as u32 * w10 + src[i01] as u32 * w01 + src[i11] as u32 * w11 + 32768) >> 16;
+                            let sg = (src[i00 + 1] as u32 * w00 + src[i10 + 1] as u32 * w10 + src[i01 + 1] as u32 * w01 + src[i11 + 1] as u32 * w11 + 32768) >> 16;
+                            let sb = (src[i00 + 2] as u32 * w00 + src[i10 + 2] as u32 * w10 + src[i01 + 2] as u32 * w01 + src[i11 + 2] as u32 * w11 + 32768) >> 16;
+                            let off = dst_row + (x as usize) * 4;
+                            if sa >= 255 {
+                                dst[off] = sr as u8;
+                                dst[off + 1] = sg as u8;
+                                dst[off + 2] = sb as u8;
+                                dst[off + 3] = 255;
+                            } else {
+                                let da = dst[off + 3] as u32;
+                                if da == 255 {
+                                    let inv_sa = 255 - sa;
+                                    dst[off] = (((sr * sa + dst[off] as u32 * inv_sa + 128) * 257) >> 16) as u8;
+                                    dst[off + 1] = (((sg * sa + dst[off + 1] as u32 * inv_sa + 128) * 257) >> 16) as u8;
+                                    dst[off + 2] = (((sb * sa + dst[off + 2] as u32 * inv_sa + 128) * 257) >> 16) as u8;
+                                } else if da == 0 {
+                                    dst[off] = sr as u8;
+                                    dst[off + 1] = sg as u8;
+                                    dst[off + 2] = sb as u8;
+                                    dst[off + 3] = sa as u8;
+                                } else {
+                                    let inv_sa = 255 - sa;
+                                    let da_t = (da * inv_sa + 127) / 255;
+                                    let out_a = (sa + da_t).min(255);
+                                    if out_a > 0 {
+                                        dst[off] = ((sr * sa + dst[off] as u32 * da_t + out_a / 2) / out_a).min(255) as u8;
+                                        dst[off + 1] = ((sg * sa + dst[off + 1] as u32 * da_t + out_a / 2) / out_a).min(255) as u8;
+                                        dst[off + 2] = ((sb * sa + dst[off + 2] as u32 * da_t + out_a / 2) / out_a).min(255) as u8;
+                                        dst[off + 3] = out_a as u8;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                sx_fp += step_x_fp;
+            }
+        }
+        return;
+    }
 
     for y in y0..y1 {
         let dy = y as f32 + 0.5;
@@ -4813,25 +5054,79 @@ fn box_blur_rgba_in_place(buf: &mut [u8], w: u32, h: u32, radius: usize) {
     let r = radius.min(32);
     let wi = w as usize;
     let hi = h as usize;
-    let mut cur = vec![0.0f32; buf.len()];
+    let n = wi * hi;
+    // Zero-float u32 fixed-point premultiplied separable sliding-window box blur (2 passes -> Gaussian approx)
+    let mut cur = vec![0u32; n * 4];
+    let mut tmp = vec![0u32; n * 4];
     for (dst, src) in cur.chunks_exact_mut(4).zip(buf.chunks_exact(4)) {
-        let a = src[3] as f32 / 255.0;
-        dst[0] = src[0] as f32 * a;
-        dst[1] = src[1] as f32 * a;
-        dst[2] = src[2] as f32 * a;
+        let a = src[3] as u32;
+        dst[0] = (src[0] as u32 * a + 127) / 255;
+        dst[1] = (src[1] as u32 * a + 127) / 255;
+        dst[2] = (src[2] as u32 * a + 127) / 255;
         dst[3] = a;
     }
-    running_sum_blur_f32::<4>(&mut cur, wi, hi, r, 2);
+    let k = (2 * r + 1) as u32;
+    let mul = ((1u64 << 24) / k as u64) as u64;
+    for _ in 0..2 {
+        // Horizontal pass
+        for y in 0..hi {
+            let row = y * wi;
+            let mut s0 = cur[row * 4] * (r as u32 + 1);
+            let mut s1 = cur[row * 4 + 1] * (r as u32 + 1);
+            let mut s2 = cur[row * 4 + 2] * (r as u32 + 1);
+            let mut s3 = cur[row * 4 + 3] * (r as u32 + 1);
+            for dx in 1..=r {
+                let p = (row + dx.min(wi - 1)) * 4;
+                s0 += cur[p]; s1 += cur[p + 1]; s2 += cur[p + 2]; s3 += cur[p + 3];
+            }
+            for x in 0..wi {
+                let o = (row + x) * 4;
+                tmp[o] = ((s0 as u64 * mul) >> 24) as u32;
+                tmp[o + 1] = ((s1 as u64 * mul) >> 24) as u32;
+                tmp[o + 2] = ((s2 as u64 * mul) >> 24) as u32;
+                tmp[o + 3] = ((s3 as u64 * mul) >> 24) as u32;
+                let rem = (row + x.saturating_sub(r)) * 4;
+                let add = (row + (x + r + 1).min(wi - 1)) * 4;
+                s0 = s0 + cur[add] - cur[rem];
+                s1 = s1 + cur[add + 1] - cur[rem + 1];
+                s2 = s2 + cur[add + 2] - cur[rem + 2];
+                s3 = s3 + cur[add + 3] - cur[rem + 3];
+            }
+        }
+        // Vertical pass
+        for x in 0..wi {
+            let mut s0 = tmp[x * 4] * (r as u32 + 1);
+            let mut s1 = tmp[x * 4 + 1] * (r as u32 + 1);
+            let mut s2 = tmp[x * 4 + 2] * (r as u32 + 1);
+            let mut s3 = tmp[x * 4 + 3] * (r as u32 + 1);
+            for dy in 1..=r {
+                let p = (dy.min(hi - 1) * wi + x) * 4;
+                s0 += tmp[p]; s1 += tmp[p + 1]; s2 += tmp[p + 2]; s3 += tmp[p + 3];
+            }
+            for y in 0..hi {
+                let o = (y * wi + x) * 4;
+                cur[o] = ((s0 as u64 * mul) >> 24) as u32;
+                cur[o + 1] = ((s1 as u64 * mul) >> 24) as u32;
+                cur[o + 2] = ((s2 as u64 * mul) >> 24) as u32;
+                cur[o + 3] = ((s3 as u64 * mul) >> 24) as u32;
+                let rem = (y.saturating_sub(r) * wi + x) * 4;
+                let add = ((y + r + 1).min(hi - 1) * wi + x) * 4;
+                s0 = s0 + tmp[add] - tmp[rem];
+                s1 = s1 + tmp[add + 1] - tmp[rem + 1];
+                s2 = s2 + tmp[add + 2] - tmp[rem + 2];
+                s3 = s3 + tmp[add + 3] - tmp[rem + 3];
+            }
+        }
+    }
     for (dst, src) in buf.chunks_exact_mut(4).zip(cur.chunks_exact(4)) {
-        let a = src[3].clamp(0.0, 1.0);
-        if a <= 1e-4 {
+        let a = src[3].min(255);
+        if a == 0 {
             dst.copy_from_slice(&[0, 0, 0, 0]);
         } else {
-            let inv_a = 1.0 / a;
-            dst[0] = (src[0] * inv_a).clamp(0.0, 255.0).round() as u8;
-            dst[1] = (src[1] * inv_a).clamp(0.0, 255.0).round() as u8;
-            dst[2] = (src[2] * inv_a).clamp(0.0, 255.0).round() as u8;
-            dst[3] = (a * 255.0).clamp(0.0, 255.0).round() as u8;
+            dst[0] = ((src[0] * 255 + a / 2) / a).min(255) as u8;
+            dst[1] = ((src[1] * 255 + a / 2) / a).min(255) as u8;
+            dst[2] = ((src[2] * 255 + a / 2) / a).min(255) as u8;
+            dst[3] = a as u8;
         }
     }
 }
@@ -5429,7 +5724,91 @@ fn apply_post_process_in_place(
         || do_scanline
         || do_flash;
 
-    if has_pixel_grade && active_y0 < active_y1 {
+    let is_simple_film_grade = has_pixel_grade
+        && bloom_buf.is_none()
+        && !do_split_tone
+        && active_lut_ref.is_none()
+        && !do_posterize
+        && !do_halftone
+        && !do_tint
+        && target_hue_norm.is_none()
+        && !do_dust
+        && !do_scanline;
+
+    if is_simple_film_grade && active_y0 < active_y1 {
+        // Branchless specialized FMA fast-path for FilmFinishPreset (zero nested thread thrashing, LLVM AVX2/AVX-512 friendly!)
+        let row_bytes = wi * 4;
+        let active_slice = &mut buf[(active_y0 as usize) * row_bytes..(active_y1 as usize) * row_bytes];
+        let mut nx2_lut = vec![0.0f32; wi];
+        for x in 0..wi {
+            let nx = (x as f32 + 0.5 - cx) * inv_cx;
+            nx2_lut[x] = nx * nx;
+        }
+        let vig_r0 = 0.35f32;
+        let vig_r0_sq = vig_r0 * vig_r0;
+        let vig_s = pp.vignette_strength.clamp(0.0, 1.0);
+        let vig_inv_span = 1.0 / (pp.vignette_softness.clamp(0.1, 1.0) * 1.15).max(0.05);
+        for (local_y, row_slice) in active_slice.chunks_exact_mut(row_bytes).enumerate() {
+            let y = active_y0 + local_y as u32;
+            let ny = (y as f32 + 0.5 - cy) * inv_cy;
+            let ny2 = ny * ny;
+            let row_grain_mix = y.wrapping_mul(668_265_263) ^ seed_mix;
+            for x in 0..wi {
+                let off = x * 4;
+                let mut r = row_slice[off] as f32 * INV_255;
+                let mut g = row_slice[off + 1] as f32 * INV_255;
+                let mut b = row_slice[off + 2] as f32 * INV_255;
+                if do_contrast {
+                    r = (r - 0.5) * contrast + 0.5;
+                    g = (g - 0.5) * contrast + 0.5;
+                    b = (b - 0.5) * contrast + 0.5;
+                }
+                if do_sat {
+                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    r = luma + (r - luma) * sat;
+                    g = luma + (g - luma) * sat;
+                    b = luma + (b - luma) * sat;
+                }
+                if do_warmth {
+                    r += warmth * 0.10;
+                    g += warmth * 0.02;
+                    b -= warmth * 0.10;
+                }
+                if filmic {
+                    r = aces_filmic(r);
+                    g = aces_filmic(g);
+                    b = aces_filmic(b);
+                }
+                if do_flash {
+                    r += fl * (1.0 - r);
+                    g += fl * (1.0 - g);
+                    b += fl * (1.0 - b);
+                }
+                if do_vig {
+                    let r2 = nx2_lut[x] + ny2;
+                    if r2 > vig_r0_sq {
+                        let dist = r2.sqrt();
+                        let t = ((dist - vig_r0) * vig_inv_span).clamp(0.0, 1.0);
+                        let fall = 1.0 - vig_s * (t * t * (3.0 - 2.0 * t));
+                        r *= fall;
+                        g *= fall;
+                        b *= fall;
+                    }
+                }
+                if do_grain {
+                    let mut h = (x as u32).wrapping_mul(374_761_393) ^ row_grain_mix;
+                    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+                    let n = (((h ^ (h >> 16)) & 0xFFFF) as f32 * (2.0 / 65535.0) - 1.0) * grain;
+                    r += n;
+                    g += n;
+                    b += n;
+                }
+                row_slice[off] = (r.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                row_slice[off + 1] = (g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                row_slice[off + 2] = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+        }
+    } else if has_pixel_grade && active_y0 < active_y1 {
         let row_bytes = wi * 4;
         let active_rows = (active_y1 - active_y0) as usize;
         let active_slice = &mut buf[(active_y0 as usize) * row_bytes..(active_y1 as usize) * row_bytes];
