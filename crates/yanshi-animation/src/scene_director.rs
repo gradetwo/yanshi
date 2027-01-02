@@ -18,7 +18,7 @@ use crate::sequencer::{CrossTransition, CrossTransitionKind, GlobalSubtitleConfi
 use crate::cel_pipeline::{synthesize_cel_inbetween, AlignedCel};
 use crate::traditional_studio::extract_cel_grid_preserve_parts;
 use crate::keyframe::{AnimTrack, Easing, Keyframe, Transform2D};
-use crate::text_and_fx::LayerEffects;
+use crate::text_and_fx::{CastShadow, LayerEffects, RimLight};
 use crate::media::load_image_rgba;
 use crate::part_splitter::{
     auto_split_character_parts, build_sequenced_skinned_rig_project_ex, generate_facial_swap_frames,
@@ -291,6 +291,72 @@ impl FilmFinishPreset {
     }
 }
 
+/// 中景可穿插遮挡道具规格（如北宋石灯笼、庭院石柱、木桩；按 `ground_y` 与人物自动前后遮挡）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MidgroundPropSpec {
+    pub id: String,
+    pub path: String,
+    pub x: f32,
+    pub ground_y: f32,
+    #[serde(default = "default_one")]
+    pub scale: f32,
+    #[serde(default = "default_one")]
+    pub parallax_factor: f32,
+}
+
+fn default_one() -> f32 { 1.0 }
+fn default_rim_angle() -> f32 { -55.0 }
+
+/// 对原画帧施加空气透视雾效（近深远浅、降低远景暗部对比度）与远景线稿抗闪烁预滤波。
+pub fn apply_atmospheric_fog_and_prefilter(
+    rgba: &[u8],
+    w: usize,
+    h: usize,
+    fog_rgb: [f32; 3],
+    fog_strength: f32,
+    prefilter: bool,
+) -> Vec<u8> {
+    let f = fog_strength.clamp(0.0, 0.75);
+    let mut out = rgba.to_vec();
+    if prefilter && w >= 3 && h >= 3 {
+        for y in 1..(h - 1) {
+            for x in 1..(w - 1) {
+                let i = (y * w + x) * 4;
+                if rgba[i + 3] < 16 { continue; }
+                let (mut sr, mut sg, mut sb, mut wt) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        let ni = ((y as isize + dy) as usize * w + (x as isize + dx) as usize) * 4;
+                        let na = rgba[ni + 3] as f32 / 255.0;
+                        if na < 0.06 { continue; }
+                        let w_k = if dx == 0 && dy == 0 { 4.0 } else if dx == 0 || dy == 0 { 1.0 } else { 0.5 };
+                        let ww = w_k * na;
+                        sr += rgba[ni] as f32 * ww;
+                        sg += rgba[ni + 1] as f32 * ww;
+                        sb += rgba[ni + 2] as f32 * ww;
+                        wt += ww;
+                    }
+                }
+                if wt > 0.0 {
+                    out[i] = (sr / wt).clamp(0.0, 255.0) as u8;
+                    out[i + 1] = (sg / wt).clamp(0.0, 255.0) as u8;
+                    out[i + 2] = (sb / wt).clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+    if f > 0.005 {
+        for px in out.chunks_exact_mut(4) {
+            if px[3] < 8 { continue; }
+            for c in 0..3 {
+                let v = px[c] as f32;
+                px[c] = (v * (1.0 - f) + fog_rgb[c] * f).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
 /// 多角色互动场景导演工程规格。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StudioSceneSpec {
@@ -304,9 +370,30 @@ pub struct StudioSceneSpec {
     pub fps: u32,
     #[serde(default)]
     pub bg_image_path: Option<String>,
-    /// 可选多平面前景视差层路径（如前景桌沿、门框、竹枝，自动以 1.32x 前景视差叠于最上层）。
+    /// 可选多平面远景视差层路径（如远山/月夜云层，以 0.35x 远景视差与深景深置于最底层）。
+    #[serde(default)]
+    pub far_bg_image_path: Option<String>,
+    /// 可选多平面前景视差层路径（如前景桌沿、门框、竹枝，自动以 1.32x 前景视差与前景景深虚化叠于最上层）。
     #[serde(default)]
     pub fg_image_path: Option<String>,
+    /// 可选中景动态遮挡道具列表（如石灯笼/石柱/树干，按 `ground_y` 与角色实时前后交错遮挡！）。
+    #[serde(default)]
+    pub midground_props: Vec<MidgroundPropSpec>,
+    /// 自动光学景深虚化强度（像素倍率，0.0=关闭，推荐 3.0..5.5：中景主角锐利，远景与极近前景松枝自然光学虚化）。
+    #[serde(default)]
+    pub auto_dof_strength: f32,
+    /// 空气透视雾效与远景抗闪烁柔化强度（0.0=关闭，推荐 0.25..0.45：远处人物线稿自然变淡融入夜雾，走近逐渐清晰锐利）。
+    #[serde(default)]
+    pub atmospheric_fog_strength: f32,
+    /// 是否启用人物真实轮廓斜向地面投影（基于 compositor CastShadow 投射真实奔跑/兵器剪影）。
+    #[serde(default)]
+    pub real_cast_shadow: bool,
+    /// 轮廓方向边光强度（如月光/逆光细边光，0.0=关闭，推荐 0.35..0.70）。
+    #[serde(default)]
+    pub rim_light_strength: f32,
+    /// 轮廓边光来向角度（度，默认 -55.0 右上方月光）。
+    #[serde(default = "default_rim_angle")]
+    pub rim_light_angle_deg: f32,
     #[serde(default)]
     pub camera_mode: CameraDirectorMode,
     /// 多角色最小防重叠间距（像素，默认 295.0，防止追逐时后方角色穿模叠到前方角色身上）。
@@ -1079,7 +1166,7 @@ pub fn build_multi_actor_studio_project(
             } else {
                 Vec::new()
             };
-            let mut action_banks: HashMap<String, (Vec<String>, u32, Vec<u32>, bool, f32, f32)> = HashMap::new();
+            let mut action_banks: HashMap<String, (Vec<String>, Vec<String>, Vec<String>, u32, Vec<u32>, bool, f32, f32)> = HashMap::new();
             for (act_key, bank) in &actor.action_cel_sheets {
                 let (mut paths, mut fy, mut hy, mut x0, mut x1) = extract_bank(
                     &bank.path,
@@ -1121,13 +1208,88 @@ pub fn build_multi_actor_studio_project(
                     calibrated_cx = (x0 + x1) * 0.5;
                 }
                 let eff_hold = if bank.inbetween_on_ones { 1 } else { bank.hold.max(1) };
-                action_banks.insert(act_key.to_ascii_lowercase(), (paths, eff_hold, bank.cel_holds.clone(), bank.preserve_airborne_y, fy, (fy - hy).max(32.0)));
+                let (mid_fog_paths, far_fog_paths) = if spec.atmospheric_fog_strength > 0.01 {
+                    let fog_rgb = bg_ambient_rgb.unwrap_or([218.0, 212.0, 198.0]);
+                    let mut mp = Vec::with_capacity(paths.len());
+                    let mut fp = Vec::with_capacity(paths.len());
+                    for (pi, pp) in paths.iter().enumerate() {
+                        if let Ok(img) = load_image_rgba(pp) {
+                            let m_rgba = apply_atmospheric_fog_and_prefilter(
+                                &img.pixels, img.width as usize, img.height as usize,
+                                fog_rgb, spec.atmospheric_fog_strength * 0.45, false,
+                            );
+                            let f_rgba = apply_atmospheric_fog_and_prefilter(
+                                &img.pixels, img.width as usize, img.height as usize,
+                                fog_rgb, spec.atmospheric_fog_strength, true,
+                            );
+                            let m_path = work_dir.join(format!("fog_mid_{}_{}_{}.png", actor.id, act_key, pi));
+                            let f_path = work_dir.join(format!("fog_far_{}_{}_{}.png", actor.id, act_key, pi));
+                            if let Some(enc) = yanshi_render::png::encode_png(img.width, img.height, &m_rgba) {
+                                let _ = std::fs::write(&m_path, enc);
+                            }
+                            if let Some(enc) = yanshi_render::png::encode_png(img.width, img.height, &f_rgba) {
+                                let _ = std::fs::write(&f_path, enc);
+                            }
+                            mp.push(m_path.to_string_lossy().to_string());
+                            fp.push(f_path.to_string_lossy().to_string());
+                        } else {
+                            mp.push(pp.clone());
+                            fp.push(pp.clone());
+                        }
+                    }
+                    (mp, fp)
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                action_banks.insert(act_key.to_ascii_lowercase(), (paths, mid_fog_paths, far_fog_paths, eff_hold, bank.cel_holds.clone(), bank.preserve_airborne_y, fy, (fy - hy).max(32.0)));
             }
             let calibrated_fg_h = (calibrated_foot_y - calibrated_head_y).max(80.0);
             actor_visual_dims.insert(actor.id.clone(), (calibrated_fg_w, calibrated_fg_h, calibrated_head_y, calibrated_cx));
 
             // Ensure BG track is added once (on idx == 0)
             if idx == 0 {
+                if let Some(ref far_path) = spec.far_bg_image_path {
+                    let far_img = load_image_rgba(far_path)
+                        .map_err(|e| format!("读取远景多平面图层失败: {e}"))?;
+                    let overscan = 1.12f32;
+                    let sx = (spec.width as f32 * overscan) / far_img.width.max(1) as f32;
+                    let sy = (spec.height as f32 * overscan) / far_img.height.max(1) as f32;
+                    let tx = -(spec.width as f32 * (overscan - 1.0)) * 0.5;
+                    let ty = -(spec.height as f32 * (overscan - 1.0)) * 0.5;
+                    let far_tf = Transform2D { tx, ty, sx, sy, ..Transform2D::default() };
+                    master_tracks.push(Track {
+                        id: "far_bg_multiplane".into(),
+                        name: "多平面远景视差层".into(),
+                        parent_id: None,
+                        z_index: -20,
+                        depth: if spec.auto_dof_strength > 0.01 { -0.90 } else { 0.0 },
+                        parallax_factor: 0.35,
+                        screen_space: false,
+                        blend_mode: BlendMode::SrcOver,
+                        exposure: ExposureMode::OnOnes,
+                        transform: AnimTrack::constant(far_tf),
+                        visible: true,
+                        in_frame: None,
+                        out_frame: None,
+                        motion_path: None,
+                        reveal_mask: None,
+                        effects: LayerEffects::default(),
+                        oscillate: None,
+                        matte_track_id: None,
+                        matte_inverted: false,
+                        matte_feather_px: 0.0,
+                        matte_mode: Default::default(),
+                        time_remap: None,
+                        wind_warp: None,
+                        content: TrackKind::BitmapRgba {
+                            width: far_img.width,
+                            height: far_img.height,
+                            rgba_b64: String::new(),
+                            file_path: Some(far_path.clone()),
+                            source_layer_id: None,
+                        },
+                    });
+                }
                 if let Some(ref bg_p) = spec.bg_image_path {
                     let bg_im = load_image_rgba(bg_p)
                         .map_err(|e| format!("读取背景画作失败: {e}"))?;
@@ -1138,7 +1300,7 @@ pub fn build_multi_actor_studio_project(
                     let bty = -(spec.height as f32) * (ov - 1.0) * 0.5;
                     master_tracks.push(Track {
                         id: "bg_scene".into(), name: "背景画作".into(), parent_id: None,
-                        z_index: 0, depth: 0.0, parallax_factor: 0.85, screen_space: false,
+                        z_index: 0, depth: if spec.auto_dof_strength > 0.01 { -0.22 } else { 0.0 }, parallax_factor: 0.85, screen_space: false,
                         blend_mode: BlendMode::SrcOver, exposure: ExposureMode::OnOnes,
                         transform: AnimTrack::constant(Transform2D { tx: btx, ty: bty, sx: bsx, sy: bsy, ..Transform2D::default() }),
                         visible: true, in_frame: None, out_frame: None, motion_path: None,
@@ -1187,7 +1349,7 @@ pub fn build_multi_actor_studio_project(
                 };
                 let mut used_airborne_bank = false;
                 let mut bank_body_h = (calibrated_foot_y - calibrated_head_y).max(32.0);
-                if let Some((b_paths, b_hold, b_holds, b_air, _b_fy, b_bh)) = action_banks.get(bank_key) {
+                if let Some((b_paths, b_mid, b_far, b_hold, b_holds, b_air, _b_fy, b_bh)) = action_banks.get(bank_key) {
                     bank_body_h = *b_bh;
                     let bi = if !b_holds.is_empty() {
                         let cycle_len: u32 = b_paths.iter().enumerate()
@@ -1208,7 +1370,18 @@ pub fn build_multi_actor_studio_project(
                     } else {
                         ((lf / (*b_hold).max(1)) as usize) % b_paths.len()
                     };
-                    frame_paths.push(b_paths[bi].clone());
+                    let t_preview = if max_total_frames > 1 { f as f32 / (max_total_frames - 1) as f32 } else { 0.0 };
+                    let mf_prev = actor.move_end_frac.unwrap_or(1.0).clamp(0.08, 1.0);
+                    let tm_prev = (t_preview / mf_prev).clamp(0.0, 1.0);
+                    let cur_gy_prev = actor.ground_y + (actor.end_ground_y.unwrap_or(actor.ground_y) - actor.ground_y) * tm_prev;
+                    let chosen_path = if !b_far.is_empty() && cur_gy_prev < 548.0 {
+                        b_far[bi].clone()
+                    } else if !b_mid.is_empty() && cur_gy_prev < 595.0 {
+                        b_mid[bi].clone()
+                    } else {
+                        b_paths[bi].clone()
+                    };
+                    frame_paths.push(chosen_path);
                     used_airborne_bank = *b_air;
                 } else if !cel_png_paths.is_empty() {
                     let row = match seg.action {
@@ -1363,11 +1536,45 @@ pub fn build_multi_actor_studio_project(
             master_tracks.push(Track {
                 id: format!("rig_{}", actor.id),
                 name: format!("原画序列角色:{}", actor.id),
-                parent_id: None, z_index: z_base + 5, depth: 0.0, parallax_factor: 1.0,
+                parent_id: None, z_index: z_base + 5,
+                depth: if spec.auto_dof_strength > 0.01 {
+                    let avg_gy = 0.5 * (actor.ground_y + actor.end_ground_y.unwrap_or(actor.ground_y));
+                    ((avg_gy - 615.0) / 180.0).clamp(-0.65, 0.55)
+                } else {
+                    0.0
+                },
+                parallax_factor: 1.0,
                 screen_space: false, blend_mode: BlendMode::SrcOver, exposure: resolved_exposure,
                 transform: AnimTrack::from_keyframes(tf_kfs[0].value, tf_kfs),
                 visible: true, in_frame: None, out_frame: None, motion_path: None,
-                reveal_mask: None, effects: LayerEffects::default(), oscillate: None,
+                reveal_mask: None,
+                effects: LayerEffects {
+                    cast_shadow: if spec.real_cast_shadow && actor.cast_shadow {
+                        Some(CastShadow {
+                            skew_x: 0.52,
+                            scale_y: 0.24,
+                            offset_y: -6.0,
+                            opacity: 0.30,
+                            blur_px: 3.5,
+                            color: [16, 18, 24, 255],
+                        })
+                    } else {
+                        None
+                    },
+                    rim_light: if spec.rim_light_strength > 0.01 {
+                        Some(RimLight {
+                            angle_deg: spec.rim_light_angle_deg,
+                            follow_point_light: false,
+                            color: [248, 244, 226, 255],
+                            width_px: 3.5,
+                            intensity: spec.rim_light_strength,
+                        })
+                    } else {
+                        None
+                    },
+                    ..LayerEffects::default()
+                },
+                oscillate: None,
                 matte_track_id: None, matte_inverted: false, matte_feather_px: 0.0,
                 matte_mode: Default::default(), time_remap: None, wind_warp: None,
                 content: TrackKind::BitmapSequence {
@@ -2047,6 +2254,90 @@ pub fn build_multi_actor_studio_project(
         });
     }
 
+    // Optional midground depth-occlusion props (sorted by ground_y so far actors pass BEHIND & near actors pass IN FRONT!)
+    for prop in &spec.midground_props {
+        let p_img = load_image_rgba(&prop.path)
+            .map_err(|e| format!("读取中景遮挡道具 '{}' 失败: {e}", prop.id))?;
+        let mut p_rgba = p_img.pixels.clone();
+        let (pw, ph) = (p_img.width as usize, p_img.height as usize);
+        let wm_pad = ((pw.max(ph) * 8) / 100).max(72);
+        for y in ph.saturating_sub(wm_pad)..ph {
+            for x in pw.saturating_sub(wm_pad)..pw {
+                p_rgba[(y * pw + x) * 4 + 3] = 0;
+            }
+        }
+        if let Some(bg_rgb) = bg_ambient_rgb {
+            apply_env_color_harmony(&mut p_rgba, bg_rgb, spec.color_harmony_strength);
+        }
+        let mut max_y = ph.saturating_sub(1);
+        'find_bot: for y in (0..ph).rev() {
+            for x in 0..pw {
+                if p_rgba[(y * pw + x) * 4 + 3] > 24 {
+                    max_y = y;
+                    break 'find_bot;
+                }
+            }
+        }
+        let cleaned_path = work_dir.join(format!("mid_prop_{}.png", prop.id));
+        if let Some(enc) = yanshi_render::png::encode_png(p_img.width, p_img.height, &p_rgba) {
+            let _ = std::fs::write(&cleaned_path, enc);
+        }
+        let z_prop = ((prop.ground_y - 400.0).clamp(0.0, 400.0) * 0.2) as i32 + 10;
+        let prop_depth = if spec.auto_dof_strength > 0.01 {
+            ((prop.ground_y - 615.0) / 180.0).clamp(-0.55, 0.55)
+        } else {
+            0.0
+        };
+        let tx = prop.x - (pw as f32 * prop.scale) * 0.5;
+        let ty = prop.ground_y - (max_y as f32 * prop.scale);
+        master_tracks.push(Track {
+            id: format!("mid_prop_{}", prop.id),
+            name: format!("中景遮挡道具:{}", prop.id),
+            parent_id: None,
+            z_index: z_prop,
+            depth: prop_depth,
+            parallax_factor: prop.parallax_factor,
+            screen_space: false,
+            blend_mode: BlendMode::SrcOver,
+            exposure: ExposureMode::OnOnes,
+            transform: AnimTrack::constant(Transform2D { tx, ty, sx: prop.scale, sy: prop.scale, ..Transform2D::default() }),
+            visible: true,
+            in_frame: None,
+            out_frame: None,
+            motion_path: None,
+            reveal_mask: None,
+            effects: LayerEffects {
+                cast_shadow: if spec.real_cast_shadow {
+                    Some(CastShadow {
+                        skew_x: 0.48,
+                        scale_y: 0.22,
+                        offset_y: -4.0,
+                        opacity: 0.26,
+                        blur_px: 3.0,
+                        color: [16, 18, 24, 255],
+                    })
+                } else {
+                    None
+                },
+                ..LayerEffects::default()
+            },
+            oscillate: None,
+            matte_track_id: None,
+            matte_inverted: false,
+            matte_feather_px: 0.0,
+            matte_mode: Default::default(),
+            time_remap: None,
+            wind_warp: None,
+            content: TrackKind::BitmapRgba {
+                width: p_img.width,
+                height: p_img.height,
+                rgba_b64: String::new(),
+                file_path: Some(cleaned_path.to_string_lossy().to_string()),
+                source_layer_id: None,
+            },
+        });
+    }
+
     // Optional multiplane foreground parallax layer (1.32x parallax above all characters)
     if let Some(ref fg_path) = spec.fg_image_path {
         let fg_img = load_image_rgba(fg_path)
@@ -2059,7 +2350,7 @@ pub fn build_multi_actor_studio_project(
             name: "多平面前景视差层".into(),
             parent_id: None,
             z_index: 200,
-            depth: 1.0,
+            depth: if spec.auto_dof_strength > 0.01 { 0.90 } else { 0.0 },
             parallax_factor: 1.32,
             screen_space: false,
             blend_mode: BlendMode::SrcOver,
@@ -2125,6 +2416,10 @@ pub fn build_multi_actor_studio_project(
     }
 
     let mut camera = Camera2D::centered(spec.width, spec.height);
+    if spec.auto_dof_strength > 0.01 {
+        camera.focus_depth = AnimTrack::constant(0.0);
+        camera.dof_strength = AnimTrack::constant(spec.auto_dof_strength.clamp(0.0, 12.0));
+    }
     let cx0 = spec.width as f32 * 0.5;
     let cy0 = spec.height as f32 * 0.5;
     match spec.camera_mode {
@@ -2787,7 +3082,14 @@ mod tests {
             height: 720,
             fps: 24,
             bg_image_path: None,
+            far_bg_image_path: None,
             fg_image_path: None,
+            midground_props: Vec::new(),
+            auto_dof_strength: 0.0,
+            atmospheric_fog_strength: 0.0,
+            real_cast_shadow: false,
+            rim_light_strength: 0.0,
+            rim_light_angle_deg: -55.0,
             camera_mode: CameraDirectorMode::TwoShotAutoFrame,
             min_actor_spacing_px: 295.0,
             fx_dust_puffs: true,
@@ -2846,7 +3148,14 @@ mod tests {
             height: 720,
             fps: 24,
             bg_image_path: None,
+            far_bg_image_path: None,
             fg_image_path: None,
+            midground_props: Vec::new(),
+            auto_dof_strength: 0.0,
+            atmospheric_fog_strength: 0.0,
+            real_cast_shadow: false,
+            rim_light_strength: 0.0,
+            rim_light_angle_deg: -55.0,
             camera_mode: CameraDirectorMode::TwoShotAutoFrame,
             min_actor_spacing_px: 295.0,
             fx_dust_puffs: true,
@@ -2916,7 +3225,7 @@ mod tests {
         // 2) Actor ground_y=690 inside 720p subtitle zone must be flagged by broadcast QC!
         let mut bad_scene = StudioSceneSpec {
             title: "sub_test".into(), width: 1280, height: 720, fps: 24,
-            bg_image_path: None, fg_image_path: None, camera_mode: CameraDirectorMode::TwoShotAutoFrame,
+            bg_image_path: None, far_bg_image_path: None, fg_image_path: None, midground_props: Vec::new(), auto_dof_strength: 0.0, atmospheric_fog_strength: 0.0, real_cast_shadow: false, rim_light_strength: 0.0, rim_light_angle_deg: -55.0, camera_mode: CameraDirectorMode::TwoShotAutoFrame,
             min_actor_spacing_px: 295.0, fx_dust_puffs: true, fx_speed_lines: true,
             fx_action_sparks: true, fx_sweat_drops: true, fx_ink_splashes: false, film_finish: FilmFinishPreset::AnimeCel,
             focus_actor_id: None, color_harmony_strength: 0.04, cel_cadence: CelCadence::Auto,
