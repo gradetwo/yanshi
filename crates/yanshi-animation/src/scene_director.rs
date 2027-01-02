@@ -2508,6 +2508,34 @@ pub fn audit_tv_episode_qc(
             }
         }
     }
+    // Shift-Left Anti-Moonwalk Horizontal Vector Gate:
+    // Forward running (non-recoil) with horizontal displacement |end_x - start_x| > 55px MUST match flip_x!
+    for cut in &ep.cuts {
+        for actor in &cut.scene.actors {
+            let Some(ex) = actor.end_x else { continue; };
+            let dx = ex - actor.start_x;
+            if dx.abs() <= 55.0 { continue; }
+            if let Some(bank) = actor.action_cel_sheets.get("run") {
+                // Skip knockback/recoil sequences (e.g. soldiers staggered backward while facing attacker)
+                let is_recoil = !bank.cel_indices.is_empty() && bank.cel_indices.iter().all(|&i| i >= 12);
+                if is_recoil { continue; }
+                let moving_left = dx < -55.0;
+                let moving_right = dx > 55.0;
+                // Only enforce when horizontal drift is clearly diagonal/lateral (not pure dead-center approach)
+                if moving_left && !actor.flip_x {
+                    warnings.push(format!(
+                        "运动方向与朝向矛盾预警(防太空步/反跑): 镜头 {} 角色 {} 向左位移 {:.0}px 但 flip_x=false（面朝右）",
+                        cut.cut_id, actor.id, dx
+                    ));
+                } else if moving_right && actor.flip_x {
+                    warnings.push(format!(
+                        "运动方向与朝向矛盾预警(防太空步/反跑): 镜头 {} 角色 {} 向右位移 {:.0}px 但 flip_x=true（面朝左）",
+                        cut.cut_id, actor.id, dx
+                    ));
+                }
+            }
+        }
+    }
 
     TvBroadcastQcReport {
         title: ep.title.clone(),
