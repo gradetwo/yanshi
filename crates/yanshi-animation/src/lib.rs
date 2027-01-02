@@ -24,6 +24,7 @@ pub mod production_pipeline;
 pub mod cel_pipeline;
 pub mod cel_rig;
 pub mod compositor;
+mod simd_kernels;
 pub mod export;
 pub mod foley;
 pub mod gait_library;

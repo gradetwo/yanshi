@@ -783,7 +783,14 @@ impl AnimationEngine {
     /// 在任意连续浮点时刻 `frame_f` 以只读方式渲染 RGBA8 画面（可安全跨线程并行调用；不含 `InkPhysics` 推进）。
     #[must_use]
     pub fn render_frame_at_readonly(&self, frame_f: f32) -> Vec<u8> {
-        self.render_frame_at_impl(frame_f, None)
+        let mut buf = Vec::new();
+        self.render_frame_at_impl_into(frame_f, None, &mut buf);
+        buf
+    }
+
+    /// 零 `mmap` 复用调用方 `out` 缓冲渲染单帧 RGBA8（消除高频 3.7MB `mmap`/`munmap` 与缺页中断）。
+    pub fn render_frame_at_readonly_into(&self, frame_f: f32, out: &mut Vec<u8>) {
+        self.render_frame_at_impl_into(frame_f, None, out);
     }
 
     /// 在任意连续浮点时刻 `frame_f` 渲染 RGBA8 画面（支持子帧运动模糊采样与多水墨轨道并行物理推进）。
@@ -809,8 +816,19 @@ impl AnimationEngine {
     fn render_frame_at_impl(
         &self,
         frame_f: f32,
-        mut ink_runtimes: Option<&mut BTreeMap<String, InkTrackRuntime>>,
+        ink_runtimes: Option<&mut BTreeMap<String, InkTrackRuntime>>,
     ) -> Vec<u8> {
+        let mut buf = Vec::new();
+        self.render_frame_at_impl_into(frame_f, ink_runtimes, &mut buf);
+        buf
+    }
+
+    fn render_frame_at_impl_into(
+        &self,
+        frame_f: f32,
+        mut ink_runtimes: Option<&mut BTreeMap<String, InkTrackRuntime>>,
+        mut out: &mut Vec<u8>,
+    ) {
         let frame = frame_f.max(0.0).round() as u32;
         let w = self.project.width;
         let h = self.project.height;
@@ -877,26 +895,56 @@ impl AnimationEngine {
             cam.y += sy;
         }
 
-        // 1. 初始化底纸 / 背景（命中静态底层预合并缓存时直接 memcpy）
-        let mut out = if let Some(base) = &self.flattened_base {
-            base.clone()
+        // 1. 初始化底纸 / 背景（复用调用方 `out` 缓冲，零 `mmap`/缺页开销）
+        let need_bytes = (w as usize) * (h as usize) * 4;
+        if let Some(base) = &self.flattened_base {
+            if out.len() != base.len() {
+                out.resize(base.len(), 0);
+            }
+            out.copy_from_slice(base);
         } else {
             match self.project.paper_lock {
-                PaperLockMode::ScreenSpace => self
-                    .screen_paper_rgba
-                    .clone()
-                    .unwrap_or_else(|| fill_solid_rgba(w, h, self.project.background_rgba)),
-                PaperLockMode::WorldSpace => generate_xuan_paper_rgba(
-                    w,
-                    h,
-                    self.project.background_rgba,
-                    self.project.paper_grain_strength,
-                    cam.x - w as f32 * 0.5,
-                    cam.y - h as f32 * 0.5,
-                ),
-                PaperLockMode::None => fill_solid_rgba(w, h, self.project.background_rgba),
+                PaperLockMode::ScreenSpace => {
+                    if let Some(paper) = &self.screen_paper_rgba {
+                        if out.len() != paper.len() {
+                            out.resize(paper.len(), 0);
+                        }
+                        out.copy_from_slice(paper);
+                    } else {
+                        if out.len() != need_bytes {
+                            out.resize(need_bytes, 0);
+                        }
+                        let bg = self.project.background_rgba;
+                        for px in out.chunks_exact_mut(4) {
+                            px.copy_from_slice(&bg);
+                        }
+                    }
+                }
+                PaperLockMode::WorldSpace => {
+                    let generated = generate_xuan_paper_rgba(
+                        w,
+                        h,
+                        self.project.background_rgba,
+                        self.project.paper_grain_strength,
+                        cam.x - w as f32 * 0.5,
+                        cam.y - h as f32 * 0.5,
+                    );
+                    if out.len() != generated.len() {
+                        out.resize(generated.len(), 0);
+                    }
+                    out.copy_from_slice(&generated);
+                }
+                PaperLockMode::None => {
+                    if out.len() != need_bytes {
+                        out.resize(need_bytes, 0);
+                    }
+                    let bg = self.project.background_rgba;
+                    for px in out.chunks_exact_mut(4) {
+                        px.copy_from_slice(&bg);
+                    }
+                }
             }
-        };
+        }
 
         // 2. 递归求值所有轨道与元素组的层级世界变换、不透明度与可见性
         let track_map: BTreeMap<&str, &Track> = self
@@ -2338,9 +2386,7 @@ impl AnimationEngine {
             );
         }
 
-        out
-    }
-
+     }
     /// 计算指定蒙版轨道在屏幕空间的 Alpha 遮罩（0..1），支持隐藏蒙版轨（`visible: false`）。
     fn eval_matte_screen_alpha(
         &self,
@@ -4675,6 +4721,20 @@ fn composite_affine_layer(
         let dy0 = (by0 as i32 + oy).max(0).min(dh as i32) as u32;
         let dy1 = (by1 as i32 + oy).max(0).min(dh as i32) as u32;
         if blend_mode == BlendMode::SrcOver && opacity >= 0.998 {
+            if crate::simd_kernels::composite_int_translate_src_over_simd(
+                dst,
+                dw as usize,
+                src,
+                sw as usize,
+                dx0 as usize,
+                dx1 as usize,
+                dy0 as usize,
+                dy1 as usize,
+                ox,
+                oy,
+            ) {
+                return;
+            }
             for y in dy0..dy1 {
                 let sy = (y as i32 - oy) as u32;
                 let src_row = (sy * sw) as usize * 4;
@@ -4804,6 +4864,24 @@ fn composite_affine_layer(
     // Hardware-physics fast-path: axis-aligned scale+translate SrcOver (b==0 && c==0, 99% of 2D layers!)
     // Uses 16.16 fixed-point integer coordinates, 2-cycle zero-alpha early-out, and division-free u32 blending!
     if is_src_over && inv.b.abs() < 1e-5 && inv.c.abs() < 1e-5 {
+        if crate::simd_kernels::composite_axis_aligned_bilinear_src_over_simd(
+            dst,
+            dwi,
+            src,
+            sw as usize,
+            sh as usize,
+            x0 as usize,
+            x1 as usize,
+            y0 as usize,
+            y1 as usize,
+            inv.a,
+            inv.d,
+            inv.tx,
+            inv.ty,
+            opacity,
+        ) {
+            return;
+        }
         let swi = sw as usize;
         let shi = sh as usize;
         let sw_max = (swi - 1) as i32;
@@ -5748,6 +5826,35 @@ fn apply_post_process_in_place(
         let vig_r0_sq = vig_r0 * vig_r0;
         let vig_s = pp.vignette_strength.clamp(0.0, 1.0);
         let vig_inv_span = 1.0 / (pp.vignette_softness.clamp(0.1, 1.0) * 1.15).max(0.05);
+        let simd_params = crate::simd_kernels::SimpleFilmGradeParams::new(
+            do_contrast,
+            contrast,
+            do_sat,
+            sat,
+            do_warmth,
+            warmth,
+            filmic,
+            do_flash,
+            fl,
+            do_vig,
+            vig_r0,
+            vig_s,
+            vig_inv_span,
+            do_grain,
+            grain,
+            seed_mix,
+        );
+        if crate::simd_kernels::post_process_simple_film_grade_simd(
+            active_slice,
+            wi,
+            active_y0,
+            cy,
+            inv_cy,
+            &nx2_lut,
+            &simd_params,
+        ) {
+            // 已由 AVX2+FMA 8 像素并行路径完成
+        } else {
         for (local_y, row_slice) in active_slice.chunks_exact_mut(row_bytes).enumerate() {
             let y = active_y0 + local_y as u32;
             let ny = (y as f32 + 0.5 - cy) * inv_cy;
@@ -5807,6 +5914,7 @@ fn apply_post_process_in_place(
                 row_slice[off + 1] = (g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                 row_slice[off + 2] = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
             }
+        }
         }
     } else if has_pixel_grade && active_y0 < active_y1 {
         let row_bytes = wi * 4;
